@@ -23,6 +23,7 @@ const { cleanEmojiFavorites } = require('../builtinEmojis');
 const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
+const { registerRoleViews } = require('./roleViews');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
 const emitChannelRead = require('./channelReadEvents');
@@ -419,6 +420,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
 
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
+    registerRoleViews(socket, on, db, permissions);
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
@@ -464,14 +466,6 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
   on('get-connections', async () => socket.emit('connections', {
     connections: [], available: { steam: false, spotify: false, lastfm: false },
   }));
-  on('get-roles', async (data, callback) => {
-    const roles = await db.prepare('SELECT * FROM roles ORDER BY level DESC').all();
-    const rows = await db.prepare('SELECT * FROM role_permissions').all();
-    for (const role of roles) role.permissions = rows.filter(row => row.role_id === role.id).map(row => row.permission);
-    if (typeof callback === 'function') callback({ roles });
-    else if (typeof data === 'function') data({ roles });
-    else socket.emit('roles-list', roles);
-  });
   on('get-recovery-notice-state', async () => {
     const codes = await db.prepare('SELECT COUNT(*) AS c FROM account_recovery_codes WHERE user_id = ? AND used = 0').get(socket.user.id);
     const pref = await db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'recovery_notice_seen'").get(socket.user.id);

@@ -1277,6 +1277,84 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const older = await audit(moderator, { ...filter, beforeId: page.rows[0].id });
     assert.equal(JSON.parse(older.rows[0].details).setting, 'topic');
   });
+  await t.test('role management views respect ranks, inherited room levels and per-person exceptions', async st => {
+    const editor = await fixtureAccount('RoleViewEditor');
+    const target = await fixtureAccount('RoleViewMember');
+    await db.prepare("UPDATE users SET display_name = 'Role view member', is_admin = NULL WHERE id = ?").run(target.id);
+    const addRole = db.prepare('INSERT INTO roles (name, level, scope) VALUES (?, ?, ?) RETURNING id');
+    const manager = await addRole.get('Role view manager', 30, 'server');
+    const guide = await addRole.get('Room guide', 5, 'channel');
+    const group = await addRole.get('Room group', 0, 'server');
+    const member = await db.prepare("SELECT id FROM roles WHERE name = 'Member'").get();
+    const allow = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    await allow.run(manager.id, 'manage_roles');
+    await allow.run(guide.id, 'view_channel_members');
+    await allow.run(guide.id, 'manage_tags');
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, custom_level) VALUES (?, ?, ?, ?)');
+    await assign.run(editor.id, manager.id, null, null);
+    await assign.run(target.id, member.id, null, null);
+    const ask = (socket, event, data = {}) => socket.timeout(10000).emitWithAck(event, data);
+    const moderator = (await connect(editor.token)).socket;
+    const visitor = (await connect(target.token)).socket;
+    st.after(() => { moderator.disconnect(); visitor.disconnect(); });
+    const empty = await ask(moderator, 'get-role-assignment-data');
+    assert.deepEqual(empty.users, []);
+    assert.deepEqual(empty.channels, []);
+    assert.equal(empty.callerLevel, 30);
+    assert.ok(empty.roles.some(r => r.id === guide.id));
+
+    const addRoom = db.prepare('INSERT INTO channels (name, code, parent_channel_id, is_private) VALUES (?, ?, ?, 1) RETURNING id, code');
+    const parent = await addRoom.get('Role view parent', 'e501ca01', null);
+    const child = await addRoom.get('Role view child', 'e501ca02', parent.id);
+    st.after(() => db.prepare('DELETE FROM channels WHERE id IN (?, ?)').run(child.id, parent.id));
+    const join = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)');
+    for (const id of [editor.id, target.id]) {
+      await join.run(room.id, id);
+      await join.run(child.id, id);
+    }
+    // A role in the parent outranks the editor in its child, even when
+    // neither person is a member of the parent.
+    await assign.run(target.id, guide.id, parent.id, 40);
+    await assign.run(target.id, guide.id, room.id, null);
+    const override = db.prepare('INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, ?, ?, ?, ?)');
+    await override.run(target.id, member.id, null, 'view_history', 0);
+    await override.run(target.id, guide.id, room.id, 'manage_tags', 0);
+    await override.run(target.id, guide.id, room.id, 'manage_soundboard', 1);
+
+    const panel = await ask(moderator, 'get-perm-panel');
+    assert.ok(!panel.roles.some(r => r.id === group.id));
+    const person = panel.users.find(u => u.id === target.id);
+    assert.equal(person.displayName, 'Role view member');
+    assert.deepEqual(person.roleIds, [member.id]);
+    assert.deepEqual(person.exceptions, { view_history: false });
+    assert.ok(!person.permissions.includes('view_history') && !person.permissions.includes('manage_soundboard'));
+    const roster = await ask(moderator, 'get-channel-member-roles', { code: room.code });
+    const entry = roster.members.find(u => u.id === target.id);
+    assert.equal(entry.loginName, target.username);
+    assert.equal(entry.displayName, person.displayName);
+    assert.deepEqual(entry.roles.filter(r => r.roleId === guide.id).map(r => r.scope), ['channel']);
+    assert.ok(entry.roles.some(r => r.roleId === member.id && r.scope === 'server'));
+
+    const assignment = await ask(moderator, 'get-role-assignment-data');
+    assert.equal(assignment.callerCanServerWide, false);
+    assert.deepEqual(assignment.userChannelMap[target.id], [room.id]);
+    assert.ok(!assignment.users.some(u => u.id === editor.id || u.id === adminAccount.user.id));
+    const held = assignment.users.find(u => u.id === target.id).currentRoles;
+    assert.deepEqual(held.find(r => r.channel_id === parent.id).effectivePerms, ['manage_tags', 'view_channel_members']);
+    assert.deepEqual(held.find(r => r.channel_id === room.id).effectivePerms, ['view_channel_members', 'manage_soundboard']);
+    for (const event of ['get-perm-panel', 'get-role-assignment-data', 'get-channel-member-roles']) {
+      assert.ok((await ask(visitor, event, { code: room.code })).error, event);
+    }
+
+    await db.prepare(`INSERT INTO role_channel_access (role_id, channel_id, grant_on_promote, revoke_on_demote)
+      VALUES (?, ?, 2, 0), (?, ?, 0, 1)`).run(group.id, child.id, group.id, parent.id);
+    const access = await ask(visitor, 'get-role-channel-access', { roleIds: [group.id, group.id] });
+    assert.deepEqual(access.channels.map(c => c.id), [child.id]);
+    assert.deepEqual(access.access.map(a => a.channel_id), [child.id]);
+    assert.ok((await ask(visitor, 'get-role-channel-access', { roleIds: [group.id, manager.id] })).error);
+    assert.equal((await ask(moderator, 'get-role-channel-access', { roleId: group.id })).access.length, 2);
+    assert.ok((await visitor.timeout(10000).emitWithAck('get-roles')).roles.some(r => r.id === group.id));
+  });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');
     await stop();
