@@ -217,6 +217,7 @@
     },
     "theme": {
       "title": "Tema",
+      "seasonal": "Sazonais",
       "layout": "Layout",
       "effect_overlay": "Sobreposição de efeitos",
       "braid_layout": "Layout Braid",
@@ -245,7 +246,26 @@
       "ocean_depth": "Profundezas do oceano",
       "cross_light": "Luz da cruz",
       "stained_glass": "Vitral",
-      "divine_radiance": "Radiância divina"
+      "divine_radiance": "Radiância divina",
+      "picker": {
+        "search": "Buscar temas",
+        "no_match": "Nenhum tema corresponde à sua busca.",
+        "results": "Temas encontrados: {{count}}",
+        "section_community": "Comunidade",
+        "section_available": "Disponíveis para publicação",
+        "section_builtin": "Haven",
+        "available_hint": "Só quem gerencia o servidor vê estes temas. Ative a opção de um tema para exibi-lo no seletor de todos.",
+        "card_by": "{{name}} por {{author}}",
+        "publish_label": "Publicar {{name}} para todos",
+        "publish": "Publicar",
+        "publish_mode": "Publicar",
+        "publish_mode_hint": "Mostrar os temas que você pode publicar e as opções para ativá-los",
+        "published": "Publicado",
+        "published_hint": "Publicado: todos podem escolher este tema",
+        "unpublished_hint": "Não publicado: só quem gerencia o servidor pode ver este tema",
+        "published_toast": "{{name}} agora aparece no seletor de temas de todos",
+        "unpublished_toast": "{{name}} foi removido do seletor de temas de todos"
+      }
     },
     "actions": {
       "logout": "Sair",
