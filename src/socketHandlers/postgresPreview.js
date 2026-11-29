@@ -23,6 +23,7 @@ const { cleanEmojiFavorites } = require('../builtinEmojis');
 const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
+const { registerGroupDms } = require('./groupDms');
 const { registerRoleViews } = require('./roleViews');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
@@ -49,6 +50,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   let listBroadcastAgain = false;
   const viewers = new Map();
   const floods = new Map();
+  const groupState = { groupInviteLog: new Map() };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
@@ -421,6 +423,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
     registerRoleViews(socket, on, db, permissions);
+    registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
@@ -476,20 +479,6 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
     const rows = await db.prepare(`SELECT id, reason, created_at FROM mod_cases
       WHERE user_id = ? AND type = 'warn' AND seen_at IS NULL AND revoked_at IS NULL ORDER BY id`).all(socket.user.id);
     callback({ ok: true, warnings: rows.map(row => ({ id: row.id, reason: row.reason, createdAt: row.created_at })) });
-  });
-  on('get-group-invites', async () => {
-    const rows = await db.prepare(`SELECT c.id, c.code, c.name, i.invited_by, COALESCE(u.display_name, u.username) AS inviter
-      FROM dm_group_invites i JOIN channels c ON c.id = i.channel_id
-      LEFT JOIN users u ON u.id = i.invited_by WHERE i.user_id = ? AND c.is_group = 1`).all(socket.user.id);
-    const invites = [];
-    for (const row of rows) {
-      const members = await db.prepare(`SELECT u.id, COALESCE(u.display_name, u.username) AS username
-        FROM users u JOIN channel_members cm ON cm.user_id = u.id WHERE cm.channel_id = ?`).all(row.id);
-      const pending = await db.prepare(`SELECT u.id, COALESCE(u.display_name, u.username) AS username
-        FROM users u JOIN dm_group_invites i ON i.user_id = u.id WHERE i.channel_id = ?`).all(row.id);
-      invites.push({ id: row.id, code: row.code, name: row.name, is_dm: 1, is_group: 1, members, pending, invitedBy: { id: row.invited_by, username: row.inviter } });
-    }
-    socket.emit('group-dm-invites', { invites });
   });
   on('get-invite-codes', async () => {
     const all = await canManage();

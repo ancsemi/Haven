@@ -1355,6 +1355,197 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.equal((await ask(moderator, 'get-role-channel-access', { roleId: group.id })).access.length, 2);
     assert.ok((await visitor.timeout(10000).emitWithAck('get-roles')).roles.some(r => r.id === group.id));
   });
+  await t.test('encrypted group invitations, epochs and recovery use committed membership', async st => {
+    const people = await Promise.all(['groupowner', 'groupbob', 'groupcarol', 'groupdave'].map(fixtureAccount));
+    const [owner, bob, carol, dave] = people;
+    const clients = await Promise.all(people.map(async p => (await connect(p.token)).socket));
+    const [A, B, C, D] = clients;
+    const second = (await connect(owner.token)).socket;
+    const adminSock = (await connect(adminAccount.token)).socket;
+    const key = () => {
+      const jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
+      return { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
+    };
+    const publicKeys = people.map(key), signingKeys = people.map(key);
+    await Promise.all(clients.map(async (sock, i) => {
+      await emit(sock, 'publish-public-key', 'public-key-published', { jwk: publicKeys[i] });
+      await emit(sock, 'publish-signing-key', 'signing-key-published', { jwk: signingKeys[i] });
+    }));
+    const participants = people.slice(0, 3);
+    const start = { userIds: [carol.id, bob.id], name: 'Group lifecycle' };
+    const opened = await Promise.all([A, second].map(sock => emit(sock, 'start-group-dm', 'group-dm-opened', start)));
+    const { id, code } = opened[0];
+    st.after(async () => {
+      for (const sock of [...clients, second, adminSock]) sock.disconnect();
+      await db.prepare('UPDATE messages SET is_archived = 0 WHERE channel_id = ?').run(id);
+      await db.prepare('DELETE FROM channels WHERE id = ?').run(id);
+    });
+    assert.equal(opened[1].code, code);
+    assert.equal(opened.filter(p => p.existing).length, 1);
+    assert.deepEqual(opened[0].members, [{ id: owner.id, username: owner.username }]);
+    const asks = await emit(B, 'get-group-invites', 'group-dm-invites');
+    assert.equal(asks.invites[0].invitedBy.id, owner.id);
+    assert.deepEqual(asks.invites[0].pending.map(p => p.id), [bob.id, carol.id].sort((a, b) => a - b));
+    const existing = await emit(B, 'start-group-dm', 'group-dm-invite', { userIds: [owner.id, carol.id] });
+    assert.equal(existing.existing, true);
+    assert.equal(existing.code, code);
+    await emit(C, 'decline-group-dm', 'group-dm-declined', { code });
+    const reinvited = packet(C, 'group-dm-invite');
+    await emit(A, 'invite-group-dm', 'group-dm-updated', { code, userIds: [carol.id] });
+    assert.equal((await reinvited).invitedBy.id, owner.id);
+    await Promise.all([B, C].map(sock => emit(sock, 'accept-group-dm', 'group-dm-opened', { code })));
+    assert.match(await emit(B, 'accept-group-dm', 'error-msg', { code }), /No outstanding invite/);
+    const roster = await emit(C, 'get-group-roster', 'group-roster', { code });
+    assert.deepEqual(roster.members.map(p => p.id), participants.map(p => p.id).sort((a, b) => a - b));
+    assert.deepEqual(roster.members.find(p => p.id === bob.id).publicKey, publicKeys[1]);
+    assert.match(await emit(D, 'get-group-keys', 'error-msg', { code }), /Not a member/);
+
+    const epoch = { code, epoch: 1, sig: 'signed',
+      roster: participants.map((p, i) => ({ id: p.id, ecdhJwk: publicKeys[i], signJwk: signingKeys[i] })),
+      keys: participants.map(p => ({ recipientId: p.id, wrappedKey: 'wrapped-' + p.id })) };
+    assert.match(await emit(A, 'publish-group-epoch', 'error-msg', { ...epoch, keys: epoch.keys.slice(1) }), /exactly one key/);
+    const duplicate = await emit(A, 'publish-group-epoch', 'group-epoch-conflict', { ...epoch, keys: [...epoch.keys, epoch.keys[0]] });
+    assert.equal(duplicate.currentEpoch, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_keys WHERE channel_id = ?').get(id)).n, 0);
+    const conflicts = [];
+    for (const sock of [A, C]) sock.on('group-epoch-conflict', p => conflicts.push(p));
+    A.emit('publish-group-epoch', epoch);
+    C.emit('publish-group-epoch', epoch);
+    await Promise.all([drain(A), drain(C)]);
+    assert.deepEqual(conflicts, [{ code, currentEpoch: 1 }]);
+    const ownKeys = await emit(B, 'get-group-keys', 'group-keys', { code });
+    assert.equal(ownKeys.needsRotation, false);
+    assert.deepEqual(ownKeys.keys.map(k => k.wrappedKey), ['wrapped-' + bob.id]);
+    assert.equal(ownKeys.keys[0].publishedBy, ownKeys.keys[0].wrappedBy);
+    assert.deepEqual(ownKeys.keys[0].roster, epoch.roster);
+    assert.deepEqual((await emit(B, 'get-group-keys', 'group-keys', { code, sinceEpoch: 1 })).keys, []);
+
+    const requested = packet(A, 'group-rewrap-requested');
+    B.emit('request-group-rewrap', { code });
+    assert.equal((await requested).userId, bob.id);
+    const rewrap = { code, epoch: 1, recipientId: bob.id, wrappedKey: 'new-wrap', recipientPublicKey: JSON.stringify(publicKeys[1]) };
+    assert.deepEqual((await emit(A, 'rewrap-group-key', 'public-key-conflict', { ...rewrap, recipientPublicKey: '{}' })).existing, publicKeys[1]);
+    const refusals = [];
+    for (const sock of [A, C]) sock.on('error-msg', msg => refusals.push(msg));
+    const delivered = packet(B, 'group-key-rewrapped');
+    A.emit('rewrap-group-key', rewrap);
+    C.emit('rewrap-group-key', rewrap);
+    await Promise.all([delivered, drain(A), drain(C)]);
+    assert.deepEqual(refusals, ['No outstanding rewrap request from that member']);
+    assert.equal((await emit(B, 'get-group-keys', 'group-keys', { code })).keys[0].wrappedKey, 'new-wrap');
+
+    assert.match(await emit(B, 'remove-group-member', 'error-msg', { code, userId: carol.id }), /Only the person/);
+    const kicked = packet(C, 'kicked');
+    await emit(A, 'remove-group-member', 'group-dm-member-removed', { code, userId: carol.id });
+    assert.equal((await kicked).channelCode, code);
+    assert.match(await emit(C, 'get-group-keys', 'error-msg', { code }), /Not a member/);
+    assert.equal((await emit(B, 'get-group-keys', 'group-keys', { code })).needsRotation, true);
+    await emit(B, 'delete-dm', 'group-dm-left', { code, confirmed: true });
+    await emit(A, 'invite-group-dm', 'group-dm-updated', { code, userIds: [dave.id] });
+    const history = await db.prepare("SELECT content FROM messages WHERE channel_id = ? AND type = 'notice' ORDER BY id").all(id);
+    assert.deepEqual(history.map(r => JSON.parse(r.content).event), ['invited', 'invited', 'joined', 'joined', 'removed', 'left', 'invited']);
+
+    const owned = 'group-owned.png', shared = 'group-shared.png', foreign = 'group-foreign.png';
+    for (const [name, user] of [[owned, owner], [shared, owner], [foreign, dave]]) {
+      fs.writeFileSync(path.join(data, 'uploads', name), 'fixture');
+      await db.prepare("INSERT INTO upload_ownership (rel_path, user_id, scope) VALUES (?, ?, 'dm')").run(name, user.id);
+      await db.prepare('INSERT INTO media_objects (rel_path, bytes) VALUES (?, 7)').run(name);
+    }
+    await db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run('/uploads/' + shared, owner.id);
+    await db.prepare("INSERT INTO messages (channel_id, user_id, content, is_archived) VALUES (?, ?, ?, 1)").run(id, owner.id, '/uploads/' + owned);
+    assert.match(await emit(A, 'delete-group-dm-for-everyone', 'error-msg', { code }), /Only the server admin/);
+    assert.match(await emit(adminSock, 'delete-group-dm-for-everyone', 'error-msg', { code }), /protected messages/);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', owned)), true);
+    await db.prepare('UPDATE messages SET is_archived = 0 WHERE channel_id = ?').run(id);
+    const pendingNotified = packet(D, 'group-dm-deleted');
+    await emit(adminSock, 'delete-dm', 'group-dm-deleted', { code, confirmed: true, attachments: ['/uploads/' + shared, '/uploads/' + foreign] });
+    await pendingNotified;
+    await drain(adminSock);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', 'deleted-attachments', owned)), true);
+    assert.equal((await db.prepare('SELECT state FROM media_objects WHERE rel_path = ?').get(owned)).state, 'deleted');
+    for (const file of [shared, foreign]) assert.equal(fs.existsSync(path.join(data, 'uploads', file)), true);
+    assert.equal(await db.prepare('SELECT id FROM channels WHERE id = ?').get(id), undefined);
+    for (const table of ['dm_group_keys', 'dm_group_epochs', 'dm_group_invites', 'dm_group_rewrap_requests']) {
+      assert.equal((await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`).get(id)).n, 0);
+    }
+  });
+  await t.test('group limits and last-member deletion hold across sockets', async st => {
+    const accounts = await Promise.all(['limitowner', 'limitone', 'limittwo', 'limitthree'].map(fixtureAccount));
+    const [owner, first, second, third] = accounts;
+    const adminSock = (await connect(adminAccount.token)).socket;
+    const a = (await connect(owner.token)).socket, otherTab = (await connect(owner.token)).socket;
+    const b = (await connect(first.token)).socket;
+    st.after(async () => {
+      for (const sock of [a, otherTab, b, adminSock]) sock.disconnect();
+      await db.prepare('DELETE FROM dm_group_invites WHERE channel_id IN (SELECT id FROM channels WHERE created_by = ?)').run(owner.id);
+      await db.prepare('DELETE FROM channels WHERE created_by = ?').run(owner.id);
+    });
+    // Published keys are only inspected for presence by the invitation flow.
+    for (const account of accounts) await db.prepare("UPDATE users SET public_key = '{}', signing_key = '{}' WHERE id = ?").run(account.id);
+    const create = { userIds: [first.id, second.id] };
+    const youngSettings = await db.prepare("SELECT key, value FROM server_settings WHERE key IN ('automod_enabled','automod_new_account_post_minutes')").all();
+    try {
+      await setting('automod_enabled', 'true');
+      await setting('automod_new_account_post_minutes', '120');
+      assert.ok((await emit(a, 'start-group-dm', 'new-account-wait', create)).minutes > 0);
+    } finally {
+      await db.prepare("DELETE FROM server_settings WHERE key IN ('automod_enabled','automod_new_account_post_minutes')").run();
+      for (const row of youngSettings) await setting(row.key, row.value);
+    }
+
+    const missed = [], opened = [];
+    for (const sock of [a, otherTab]) {
+      sock.on('error-msg', msg => missed.push(msg));
+      sock.on('group-dm-opened', body => opened.push(body));
+    }
+    await db.prepare(`INSERT INTO channels (name, code, created_by, is_dm, is_group)
+      SELECT 'quota fixture', 'q' || lpad(n::text, 7, '0'), ?, 1, 1 FROM generate_series(1,19) AS n`).run(owner.id);
+    a.emit('start-group-dm', create);
+    otherTab.emit('start-group-dm', { userIds: [first.id, third.id] });
+    await Promise.all([drain(a), drain(otherTab)]);
+    assert.equal(opened.length, 1);
+    assert.equal(missed.length, 1);
+    assert.match(missed[0], /new conversations in the last hour/);
+    const { id, code } = opened[0];
+    // Fill 49 places including the creator and two pending invitations.
+    const extras = await db.prepare(`INSERT INTO users (username, password_hash, signing_key, public_key)
+      SELECT 'groupfiller' || n::text, 'fixture', '{}', '{}' FROM generate_series(1,48) AS n RETURNING id`).all();
+    for (const { id: userId } of extras.slice(0, 46)) {
+      await db.prepare('INSERT INTO dm_group_invites (channel_id, user_id, invited_by) VALUES (?, ?, ?)').run(id, userId, owner.id);
+    }
+    missed.length = 0;
+    a.emit('invite-group-dm', { code, userIds: [extras[46].id] });
+    otherTab.emit('invite-group-dm', { code, userIds: [extras[47].id] });
+    await Promise.all([drain(a), drain(otherTab)]);
+    assert.deepEqual(missed, ['Group DMs are limited to 50 people']);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_invites WHERE channel_id = ?').get(id)).n, 49);
+
+    // If acceptance wins, the remaining member keeps the channel. If the
+    // last departure wins, both the channel and its invitations are gone.
+    const accepted = [], refused = [];
+    b.on('group-dm-opened', p => accepted.push(p));
+    b.on('error-msg', msg => refused.push(msg));
+    a.emit('leave-group-dm', { code });
+    b.emit('accept-group-dm', { code });
+    await Promise.all([drain(a), drain(b)]);
+    const exists = await db.prepare('SELECT id FROM channels WHERE id = ?').get(id);
+    if (exists) {
+      assert.equal(accepted.length, 1);
+      assert.deepEqual(await db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(id), [{ user_id: first.id }]);
+      await emit(b, 'leave-group-dm', 'group-dm-left', { code });
+      await drain(b);
+    } else {
+      assert.deepEqual(refused, ['Group not found']);
+    }
+    assert.equal(await db.prepare('SELECT id FROM channels WHERE id = ?').get(id), undefined);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_invites WHERE channel_id = ?').get(id)).n, 0);
+
+    const dm = await emit(a, 'start-dm', 'dm-opened', { targetUserId: first.id });
+    const ack = (sock, body) => sock.timeout(5000).emitWithAck('delete-dm', body);
+    assert.match((await ack(a, { code: dm.code })).error, /asks before deleting/);
+    assert.deepEqual(await ack(adminSock, { code: dm.code, confirmed: true }), { success: true });
+    assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE action = 'dm_delete' AND target_id = ?").get(dm.id));
+  });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');
     await stop();
