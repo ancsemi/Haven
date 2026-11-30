@@ -500,11 +500,29 @@ _sfpRenderList(type, term) {
   let entries = [];
 
   if (type === 'from') {
-    const seen = new Set();
-    entries = (this._lastOnlineUsers || [])
-      .filter(u => u && u.username && !seen.has(u.username) && seen.add(u.username))
-      .map(u => ({ label: this._getNickname(u.id, u.username), sub: '@' + u.username, token: `from:${u.username}`, key: u.username }))
-      .filter(e => !p || e.key.toLowerCase().startsWith(p) || e.label.toLowerCase().startsWith(p));
+    const seen = new Set(), members = this.channelMembers || [];
+    const logins = new Map(members.map(u => [String(u.username).toLowerCase(), u.loginName]));
+    const add = (name, id, login) => {
+      if (!name) return;
+      const key = String(login || logins.get(String(name).toLowerCase()) || name);
+      if (seen.has(key.toLowerCase())) return;
+      seen.add(key.toLowerCase());
+      entries.push({ label: this._getNickname(id, name), sub: '@' + key, token: `from:${key}`, key, name });
+    };
+    const recents = [...document.querySelectorAll('#messages .message[data-username], #messages .message-compact[data-username]')].reverse();
+    for (const el of recents) add(el.dataset.username, el.dataset.userId);
+    for (const u of [...members, ...(this._lastOnlineUsers || [])]) add(u && u.username, u && u.id, u && u.loginName);
+    if (p) {
+      entries = entries
+        .map(e => {
+          const keys = [e.key, e.label || '', e.name].map(k => String(k).toLowerCase());
+          const rank = keys.some(k => k.startsWith(p)) ? 0 : (keys.some(k => k.includes(p)) ? 1 : -1);
+          return rank < 0 ? null : [rank, e];
+        })
+        .filter(Boolean)
+        .sort((a, b) => a[0] - b[0])
+        .map(x => x[1]);
+    }
   } else if (type === 'in') {
     entries = (this.channels || [])
       .filter(c => c && !c.is_dm)
