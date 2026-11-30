@@ -976,6 +976,10 @@
 .messages.forum-view { display: flex; flex-direction: column; padding: 0.75rem 1rem 1.5rem; }
 .forum-topic-muted { margin-right: 0.375rem; font-size: 0.8em; opacity: 0.7; }
 .forum-toolbar { position: sticky; top: 0; z-index: 3; background: var(--bg-primary); padding: 0.25rem 0.25rem 0.5rem; margin-bottom: 0.5rem; border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; }
+/* The bar sticks below the list's top padding, which left a strip above it
+   where the posts scrolling past showed through. A cap in the bar's own
+   color covers that strip. */
+.forum-toolbar::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 1.5rem; background: var(--bg-primary); pointer-events: none; }
 .forum-toolbar-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .forum-toolbar-row + .forum-toolbar-row { margin-top: 0.5rem; }
 .forum-sort-view { margin-left: auto; display: flex; align-items: center; gap: 0.5rem; }
