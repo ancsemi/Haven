@@ -211,8 +211,11 @@ module.exports = function register(socket, ctx) {
         const myLevel = a && !socket.user.isAdmin ? getUserEffectiveLevel(socket.user.id, ch.id) : Infinity;
         const canAdd = !!a && a.canAdd && !inChannel;
         const canRemove = !!a && inChannel && removable(a, target, myLevel);
-        // Channels they are in are listed when this person can see them.
-        if (canAdd || canRemove || (inChannel && (a || reachableChannelByCode(ctx, socket.user, ch.code) || socket.user.isAdmin))) {
+        // Channels they are in are listed when this person can see them,
+        // and may see who is in them.
+        const seesIn = inChannel && ctx.memberView.canViewChannelMembers(socket.user, ch.id)
+          && (a || reachableChannelByCode(ctx, socket.user, ch.code) || socket.user.isAdmin);
+        if (canAdd || canRemove || seesIn) {
           channels.push({ code: ch.code, name: ch.name, sub: !!ch.parent_channel_id, inChannel, canAdd, canRemove });
         }
       }
