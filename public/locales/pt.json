@@ -350,7 +350,9 @@
       "voice_btn": "Gravar mensagem de voz",
       "plus_btn": "Mais",
       "burn_btn": "Autodestruição após leitura (somente DM)",
-      "burn_btn_armed": "Autodestruição ativada. A próxima mensagem desaparecerá 30 s após ser visualizada"
+      "burn_btn_armed": "Autodestruição ativada. A próxima mensagem desaparecerá 30 s após ser visualizada",
+      "self_destruct_btn": "Mensagem autodestrutiva",
+      "self_destruct_btn_armed": "Autodestruição ativada. A próxima mensagem será excluída automaticamente."
     },
     "profile": {
       "login_username": "Seu nome de usuário de login",
@@ -472,7 +474,9 @@
     "burn_done": "Mensagem destruída",
     "burn_pending_tooltip": "Autodestrói {{seconds}}s depois que o destinatário visualizar",
     "burn_reveal_hint": "({{seconds}}s após visualizar)",
-    "new_messages": "NOVAS MENSAGENS"
+    "new_messages": "NOVAS MENSAGENS",
+    "self_destructing": "Exclusão automática {{time}}",
+    "self_destruct_no_reply": "Não é possível responder a mensagens autodestrutivas nem citá-las."
   },
   "utils": {
     "today_at": "Hoje às {{time}}",
@@ -3702,6 +3706,17 @@
       "forum_mirrors": "Cada publicação e resposta",
       "no_matching_forum": "O bot não enxerga nenhum canal de fórum neste servidor",
       "no_matching_chat": "O bot não enxerga nenhum canal de texto neste servidor"
+    },
+    "self_destruct": {
+      "title": "Mensagem autodestrutiva",
+      "hint": "A mensagem e todos os anexos serão excluídos automaticamente no prazo indicado abaixo. Assim como nas demais mensagens excluídas, um administrador ainda pode recuperar os anexos por um breve período.",
+      "amount_label": "Prazo para exclusão",
+      "unit_label": "Unidade de tempo",
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "preview": "Exclusão em {{time}}",
+      "invalid": "Informe um prazo de 30 segundos a 24 horas.",
+      "send": "Enviar"
     }
   },
   "context_menu": {
