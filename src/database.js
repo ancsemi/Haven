@@ -391,6 +391,7 @@ function initDatabase() {
     'INSERT OR IGNORE INTO server_settings (key, value) VALUES (?, ?)'
   );
   insertSetting.run('member_visibility', 'online');  // 'all', 'online', 'none'
+  insertSetting.run('member_list_needs_permission', 'false'); // src/memberView.js
   insertSetting.run('cleanup_enabled', 'false');       // auto-cleanup toggle
   insertSetting.run('cleanup_max_age_days', '0');      // delete messages older than N days (0 = disabled)
   insertSetting.run('cleanup_max_size_mb', '0');       // delete oldest messages when DB exceeds N MB (0 = disabled)

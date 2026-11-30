@@ -350,7 +350,9 @@
       "voice_btn": "Gravar mensagem de voz",
       "plus_btn": "Mais",
       "burn_btn": "Autodestruição após leitura (somente DM)",
-      "burn_btn_armed": "Autodestruição ativada. A próxima mensagem desaparecerá 30 s após ser visualizada"
+      "burn_btn_armed": "Autodestruição ativada. A próxima mensagem desaparecerá 30 s após ser visualizada",
+      "self_destruct_btn": "Mensagem autodestrutiva",
+      "self_destruct_btn_armed": "Autodestruição ativada. A próxima mensagem será excluída automaticamente."
     },
     "profile": {
       "login_username": "Seu nome de usuário de login",
@@ -472,7 +474,9 @@
     "burn_done": "Mensagem destruída",
     "burn_pending_tooltip": "Autodestrói {{seconds}}s depois que o destinatário visualizar",
     "burn_reveal_hint": "({{seconds}}s após visualizar)",
-    "new_messages": "NOVAS MENSAGENS"
+    "new_messages": "NOVAS MENSAGENS",
+    "self_destructing": "Exclusão automática {{time}}",
+    "self_destruct_no_reply": "Não é possível responder a mensagens autodestrutivas nem citá-las."
   },
   "utils": {
     "today_at": "Hoje às {{time}}",
@@ -1476,7 +1480,8 @@
       "backup": "Backup",
       "audit_log": "Registro de auditoria",
       "extension_updates": "Atualizações de extensões",
-      "whats_new": "Novidades"
+      "whats_new": "Novidades",
+      "call_settings": "Voz e vídeo"
     },
     "pages": {
       "look": "Aparência",
@@ -2864,6 +2869,22 @@
       "off": "Nunca",
       "hint": "Um número de versão tem três partes: uma grande atualização muda a primeira, recursos novos a segunda e correções a terceira. Quando uma parte sublinhada muda, aparecem as notas da versão. Salvo neste dispositivo.",
       "show_now": "Ver as novidades desta versão"
+    },
+    "call": {
+      "title": "Voz e vídeo",
+      "hint": "Estas configurações ficam neste dispositivo. As alterações valem na próxima chamada ou imediatamente se você já estiver em uma.",
+      "test_mic": "Testar microfone",
+      "stop_mic": "Parar teste do microfone",
+      "hear_myself": "Ouvir minha voz durante o teste do microfone",
+      "hear_myself_hint": "Use fones de ouvido para evitar microfonia. Você ouve sua voz como ela seria transmitida em uma chamada, com a redução de ruído que você configurou. O cancelamento de eco fica pausado durante o teste para evitar cortes na sua voz. O teste não reproduz som enquanto o áudio da chamada estiver silenciado para você.",
+      "test_camera": "Testar câmera",
+      "stop_camera": "Parar teste da câmera",
+      "mic_missing": "O microfone escolhido não foi encontrado. O teste está usando o microfone padrão.",
+      "camera_missing": "A câmera escolhida não foi encontrada. A imagem exibida é da câmera padrão.",
+      "output_missing": "O alto-falante escolhido não foi encontrado. O áudio do teste será reproduzido no dispositivo de saída padrão.",
+      "camera_in_call": "Sua câmera já está ligada na chamada. Desligue-a na chamada para testá-la aqui.",
+      "permission_denied": "O navegador não tem permissão para usar este dispositivo. Conceda a permissão nas configurações do site e tente novamente.",
+      "preview_failed": "Não foi possível acessar este dispositivo. Talvez ele esteja sendo usado por outro aplicativo."
     }
   },
   "modals": {
@@ -3702,6 +3723,17 @@
       "forum_mirrors": "Cada publicação e resposta",
       "no_matching_forum": "O bot não enxerga nenhum canal de fórum neste servidor",
       "no_matching_chat": "O bot não enxerga nenhum canal de texto neste servidor"
+    },
+    "self_destruct": {
+      "title": "Mensagem autodestrutiva",
+      "hint": "A mensagem e todos os anexos serão excluídos automaticamente no prazo indicado abaixo. Assim como nas demais mensagens excluídas, um administrador ainda pode recuperar os anexos por um breve período.",
+      "amount_label": "Prazo para exclusão",
+      "unit_label": "Unidade de tempo",
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "preview": "Exclusão em {{time}}",
+      "invalid": "Informe um prazo de 30 segundos a 24 horas.",
+      "send": "Enviar"
     }
   },
   "context_menu": {

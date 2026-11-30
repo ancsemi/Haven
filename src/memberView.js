@@ -7,6 +7,12 @@
 // role that lacks the permission, now really keeps the members out of view
 // until the person is let in.
 //
+// That is a switch the admin turns on (Settings > Admin > Members), off by
+// default. Servers made before 4.10 have a first role without the
+// permission, and applying this to them unasked hid every member from every
+// other. With the switch off the permission covers the Members window only,
+// as it did before.
+//
 // Staff see members as before: the admin, and anyone who can already list
 // every member (view_all_members) or moderate them (kick, ban).
 
@@ -14,9 +20,25 @@
 // every time, so someone who was just given a role sees the members on the
 // next update; the people held back are few, so that costs little.
 const ALLOWED_TTL_MS = 30 * 1000;
+const SETTING = 'member_list_needs_permission';
 
 function createMemberView({ db, userHasPermission, roleGateAllows }) {
   const STAFF_PERMS = ['view_all_members', 'kick_user', 'ban_user'];
+
+  // Read once, then kept current by setHiding when the admin flips it.
+  let hiding = null;
+  function hidingOn() {
+    if (hiding === null) {
+      try {
+        hiding = db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING)?.value === 'true';
+      } catch (err) {
+        console.warn('[members] could not read the member list switch, treating it as on:', err.message);
+        return true;
+      }
+    }
+    return hiding;
+  }
+  function setHiding(on) { hiding = !!on; }
 
   function isStaff(user) {
     return !!user.isAdmin || STAFF_PERMS.some(p => userHasPermission(user.id, p));
@@ -25,6 +47,7 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   /** May this person see who is in this channel? Fails closed. */
   function canViewChannelMembers(user, channelId) {
     if (!user) return false;
+    if (!hidingOn()) return true;
     try {
       return !!user.isAdmin || userHasPermission(user.id, 'view_channel_members', channelId) || isStaff(user);
     } catch (err) {
@@ -58,6 +81,7 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   function canSeeMember(user, targetId) {
     if (!user) return false;
     if (user.id === targetId) return true;
+    if (!hidingOn()) return true;
     try {
       if (user.isAdmin || userHasPermission(user.id, 'view_channel_members') || isStaff(user)) return true;
       const shared = db.prepare(`
@@ -73,7 +97,7 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
     }
   }
 
-  return { canViewChannelMembers, forSocket, canSeeMember };
+  return { canViewChannelMembers, forSocket, canSeeMember, setHiding };
 }
 
-module.exports = { createMemberView, ALLOWED_TTL_MS };
+module.exports = { createMemberView, ALLOWED_TTL_MS, SETTING };
