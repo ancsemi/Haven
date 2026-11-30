@@ -3263,6 +3263,11 @@
               <option value="none" data-i18n="settings.admin.members_hidden">Hidden</option>
             </select>
           </label>
+          <label class="toggle-row" style="margin-top:8px">
+            <span data-i18n="settings.admin.member_list_perm_label">Only people with "View Channel Members" see other members</span>
+            <input type="checkbox" id="member-list-needs-permission">
+          </label>
+          <small class="settings-hint" style="display:block;margin-bottom:8px" data-i18n="settings.admin.member_list_perm_note">Off: the permission only decides who can open a channel's Members window. On: people whose roles lack it also see only themselves in the member sidebar and the @ list, and cannot start a new DM with a member. Use it to keep new arrivals from looking through your members until you give them a role. Check that your regular member role has the permission before turning this on.</small>
           <div class="settings-btn-grid">
             <button class="btn-sm btn-accent" id="view-bans-btn">📋 <span data-i18n="settings.admin.view_bans_btn">View Bans</span></button>
             <button class="btn-sm btn-accent" id="view-ip-bans-btn">🚫 <span data-i18n="settings.admin.view_ip_bans_btn">View IP Bans</span></button>
@@ -5664,7 +5669,7 @@
   <!-- Shared with the server (src/automod.js requires the same file) so both
        sides reach identical verdicts on a link. Must load before app.js. -->
   <script src="/js/automod-rules.js?v=4.29.8"></script>
-  <script type="module" src="/js/app.js?v=4.31.7439"></script>
+  <script type="module" src="/js/app.js?v=4.31.7441"></script>
   <script src="/js/plugin-loader.js?v=4.29.63"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

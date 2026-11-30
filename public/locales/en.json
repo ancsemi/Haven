@@ -2558,6 +2558,8 @@
       "fcm_enabled_label": "Enable Google FCM Push Notifications",
       "fcm_hide_note": "Updated Haven apps get encrypted pushes, so Google, Apple and the push relay only see a sealed blob. Older apps cannot read those, so with this on they only show \"New message\". Turn it off and older apps get the message text, which then passes through Google, Apple and the push relay.",
       "fcm_hide_label": "Hide message text in pushes to older apps",
+      "member_list_perm_label": "Only people with \"View Channel Members\" see other members",
+      "member_list_perm_note": "Off: the permission only decides who can open a channel's Members window. On: people whose roles lack it also see only themselves in the member sidebar and the @ list, and cannot start a new DM with a member. Use it to keep new arrivals from looking through your members until you give them a role. Check that your regular member role has the permission before turning this on.",
       "branding_title": "Server Branding",
       "presence_title": "Presence & Activity",
       "auto_away_visible": "Visible tab (minutes)",
