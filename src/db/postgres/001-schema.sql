@@ -1156,6 +1156,7 @@ CREATE INDEX idx_messages_channel_id
 CREATE INDEX idx_messages_channel_top ON messages(channel_id, id) WHERE thread_id IS NULL;
 
 CREATE INDEX idx_messages_destruct_at ON messages(destruct_at) WHERE destruct_at IS NOT NULL;
+CREATE INDEX idx_messages_burning ON messages(burning_started_at) WHERE burning_started_at IS NOT NULL;
 
 CREATE UNIQUE INDEX idx_messages_discord_chan_id
       ON messages(channel_id, discord_message_id)

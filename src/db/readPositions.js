@@ -27,6 +27,8 @@ function openThreadRead(db, userId, parentId) {
 // Receipt writes keep their membership checks in the same SQL statement or
 // synchronous SQLite transaction. An await between a check and write would
 // let a removal slip between them.
+const latestTopSql = (channel) => `(SELECT MAX(latest.id) FROM messages latest WHERE latest.channel_id = ${channel} AND latest.thread_id IS NULL)`;
+const latestByChannelSql = (count) => `SELECT c.id AS channel_id, COALESCE(${latestTopSql('c.id')}, 0) AS latest_id FROM channels c WHERE c.id IN (${Array(count).fill('?').join(',')})`;
 module.exports = function createReadPositions(db) {
   function upsert(driver) {
     const maximum = driver.kind === 'postgres'
@@ -35,11 +37,9 @@ module.exports = function createReadPositions(db) {
     return `ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read_message_id = ${maximum}`;
   }
   const latestForUser = `
-    SELECT cm.channel_id, MAX(m.id) AS latest
-    FROM channel_members cm
-    JOIN messages m ON m.channel_id = cm.channel_id AND m.thread_id IS NULL
-    WHERE cm.user_id = ?
-    GROUP BY cm.channel_id
+    SELECT channel_id, latest FROM (
+      SELECT cm.channel_id, ${latestTopSql('cm.channel_id')} AS latest FROM channel_members cm WHERE cm.user_id = ?
+    ) per_channel WHERE latest IS NOT NULL
   `;
   return {
     // Used after a send has already passed its checks and stored the message.
@@ -100,10 +100,7 @@ module.exports = function createReadPositions(db) {
         INSERT INTO read_positions (user_id, channel_id, last_read_message_id)
         SELECT cm.user_id, c.id, m.id
         FROM channels c JOIN channel_members cm ON cm.channel_id = c.id
-        JOIN messages m ON m.id = (
-          SELECT MAX(latest.id) FROM messages latest
-          WHERE latest.channel_id = c.id AND latest.thread_id IS NULL
-        )
+        JOIN messages m ON m.id = ${latestTopSql('c.id')}
         WHERE c.code = ? AND cm.user_id = ? AND m.id != 0
         ${upsert(driver)}
       `).run(code, userId);
@@ -173,3 +170,5 @@ module.exports = function createReadPositions(db) {
 
 module.exports.advanceThreadRead = advanceThreadRead;
 module.exports.openThreadRead = openThreadRead;
+module.exports.latestTopSql = latestTopSql;
+module.exports.latestByChannelSql = latestByChannelSql;

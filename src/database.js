@@ -1697,6 +1697,7 @@ function initDatabase() {
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_destruct_at ON messages(destruct_at) WHERE destruct_at IS NOT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_messages_burning ON messages(burning_started_at) WHERE burning_started_at IS NOT NULL");
   // Silent messages: no sound, pop-up or push for anyone (src/silentMessages.js).
   addColumn('messages', 'silent', 'INTEGER NOT NULL DEFAULT 0');
   // Upload tags limited to a role (src/uploadTagRoles.js, #5751). No foreign

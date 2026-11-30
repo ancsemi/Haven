@@ -33,7 +33,7 @@ const storage = require('../storage');
 const { groupHistoryFloor } = require('../groupHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
-const { advanceThreadRead, openThreadRead } = createReadPositions;
+const { advanceThreadRead, openThreadRead, latestTopSql } = createReadPositions;
 const emitChannelRead = require('./channelReadEvents');
 const { mentionsMeCondition } = require('../mentionFilter');
 
@@ -2888,11 +2888,9 @@ module.exports = function register(socket, ctx) {
       const channels = await readPositions.markAllRead(socket.user.id);
       const driver = db.async || db;
       const readChannels = await driver.prepare(`
-        SELECT c.code, MAX(m.id) AS "messageId"
+        SELECT c.code, ${latestTopSql('c.id')} AS "messageId"
         FROM channels c
         JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
-        LEFT JOIN messages m ON m.channel_id = c.id AND m.thread_id IS NULL
-        GROUP BY c.id, c.code
       `).all(socket.user.id);
       emitChannelRead(io, socket.user.id, readChannels
         .filter(channel => channel.messageId)
