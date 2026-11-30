@@ -38,6 +38,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Translation pull requests are no longer merged automatically, and the translation checker refuses markup the English text does not have. A translated command hint such as `<recherche>` is still fine.
 
 ### Fixed
+- In a forum, posts scrolling past showed through a thin strip above the New Post bar.
+- Opening a channel with a very large history was slow, and on small hardware slow enough to drop the connection for a few seconds (reported by TestUser on a Raspberry Pi with a Discord import). The server sorted every message in the channel to show the newest page. It now reads that page straight from an index: a channel with a million messages opens in a few milliseconds where it took over a second on a desktop. The index is built once at the first start after updating.
 - Calendar channels follow the rules messages do: someone in a timeout or still in the new-account wait cannot add events, answers are rate limited, and a calendar cannot be merged into another channel (that would have deleted its events without a word).
 - A screen share or camera that froze for a viewer while the call stayed connected now recovers on its own. After 8 seconds without new frames the viewer asks for a fresh keyframe, and after 14 it reconnects that video. A video the relay paused because its tile is hidden is left alone.
 - A message with a table showed up in push and desktop notifications as raw pipes and dashes. Notifications now read a table as rows of text (cells joined with " · ", the header and first three rows, then "+N more rows") and leave out markdown markers, the way the Android and iOS apps already do.
