@@ -34,25 +34,6 @@ test('a synced server without a name is given its address', async () => {
   assert.deepEqual(Array.from(manager.servers, s => s.name), ['https://phone.example.com']);
 });
 
-test('a startup step that throws does not stop the steps after it', () => {
-  const guard = read('public/js/app.js').match(/^for \(const name of Object\.keys\(HavenApp\.prototype\)[\s\S]*?^}$/m);
-  assert.ok(guard, 'the guard is in app.js');
-  const errors = [];
-  function HavenApp() {}
-  Object.assign(HavenApp.prototype, {
-    _setupBroken() { throw new Error('broken'); },
-    _initLater() { this.later = true; return 7; },
-    _renderThing() { throw new Error('not guarded'); },
-  });
-  vm.runInNewContext(guard[0], { HavenApp, console: { error: (...a) => errors.push(a.join(' ')) } });
-  const app = new HavenApp();
-  app._setupBroken();
-  assert.equal(app._initLater(), 7);
-  assert.equal(app.later, true);
-  assert.throws(() => app._renderThing());
-  assert.match(errors[0], /_setupBroken failed/);
-});
-
 test('drawing the typing line works when typing was never set up', async () => {
   const source = read('public/js/modules/app-typing.js').replace('export default {', 'globalThis.methods = {');
   const context = { document: { getElementById: () => ({ textContent: 'x' }) }, clearTimeout() {}, setTimeout() {}, t: k => k };

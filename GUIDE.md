@@ -1512,6 +1512,34 @@ be handed to others through the role system, one permission at a time.
 
 ---
 
+## Terms of Service and the 18+ Checkbox
+
+Anyone making an account on a Haven server ticks two boxes: that they are 18
+or older, and that they accept the Terms of Service. People who host their own
+server often ask what that text is and who it is from, so:
+
+- **The terms come with the software, not from a company.** Nobody at Haven
+  runs your server, can see it, or can act on it. The text says so: the
+  "server operator" (you) is the one who stores the data, sets the rules and
+  can remove content or accounts. The developers only provide the software.
+- **What it does.** It tells the people who join that the software comes with
+  no warranty, that they are responsible for what they post, and that the
+  operator, not Haven, is who they are dealing with. That protects you as the
+  host as much as it protects the project.
+- **It cannot change behind your back.** The text is part of the Haven version
+  you installed. It only changes when you install an update that contains new
+  terms, and the changelog says when that happens.
+- **Your own rules go on top.** Settings > Admin > Terms of Service lets you
+  add your own terms. They are shown above the built-in ones on the login
+  page.
+- **The 18+ checkbox** is part of account creation on every server and is not
+  a setting.
+
+The full text is on the login page: click "Terms of Service" under the
+checkboxes.
+
+---
+
 ## Backing Up Your Data
 
 All your data lives in a dedicated directory **outside** the Haven code folder:

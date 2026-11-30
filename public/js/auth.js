@@ -192,6 +192,9 @@
   }).catch((err) => { console.warn('[Auth] could not load the public config', err); });
 
   // ── EULA ─────────────────────────────────────────────
+  // Two boxes, always: being 18 or older is confirmed on its own, never as
+  // part of agreeing to the Terms.
+  const ageCheckbox  = document.getElementById('age-checkbox');
   const eulaCheckbox = document.getElementById('eula-checkbox');
   const eulaModal = document.getElementById('eula-modal');
   const eulaLink = document.getElementById('eula-link');
@@ -202,6 +205,7 @@
   // Restore EULA acceptance from localStorage (v2.0 requires re-acceptance)
   if (localStorage.getItem('haven_eula_accepted') === '2.0') {
     eulaCheckbox.checked = true;
+    ageCheckbox.checked  = true;
   }
 
   eulaLink.addEventListener('click', (e) => {
@@ -221,12 +225,14 @@
 
   eulaAcceptBtn.addEventListener('click', () => {
     eulaCheckbox.checked = true;
+    ageCheckbox.checked  = true;
     localStorage.setItem('haven_eula_accepted', '2.0');
     eulaModal.style.display = 'none';
   });
 
   eulaDeclineBtn.addEventListener('click', () => {
     eulaCheckbox.checked = false;
+    ageCheckbox.checked  = false;
     localStorage.removeItem('haven_eula_accepted');
     eulaModal.style.display = 'none';
   });
@@ -235,10 +241,13 @@
     if (e.target === e.currentTarget) eulaModal.style.display = 'none';
   });
 
-  // One box confirms both the age and the Terms of Service.
   function checkEula() {
+    if (!ageCheckbox.checked) {
+      showError(t('auth.errors.must_be_18'));
+      return false;
+    }
     if (!eulaCheckbox.checked) {
-      showError(t('auth.errors.must_confirm_consent'));
+      showError(t('auth.errors.must_accept_tos'));
       return false;
     }
     return true;
