@@ -14,6 +14,8 @@ const test = require('node:test');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'haven-feed-index-'));
 process.env.HAVEN_DATA_DIR = DATA;
 const { initDatabase } = require('../src/database');
+const createReadPositions = require('../src/db/readPositions');
+const { deletableSql } = require('../src/protectedMessages');
 const db = initDatabase();
 
 test.after(() => {
@@ -59,4 +61,20 @@ test('pages come back in time order, newest first, whatever order the rows were 
   const rows = db.prepare(`SELECT m.content FROM messages m INDEXED BY idx_messages_channel_feed
     WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL ORDER BY m.created_at DESC, m.id DESC LIMIT ?`).all(ch, 0, 80);
   assert.deepEqual(rows.map(r => r.content), ['new', 'middle', 'old']);
+});
+
+test('the channel list, mark all read and the burn sweep seek an index instead of walking every message', async () => {
+  db.prepare("INSERT INTO users (id, username, password_hash) VALUES (902, 'seektester', 'x')").run();
+  const ids = ['seek0001', 'seek0002'].map(code => Number(db.prepare('INSERT INTO channels (name, code, created_by) VALUES (?, ?, 902)').run(code, code).lastInsertRowid));
+  for (const id of ids) db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, 902)').run(id);
+  const ins = db.prepare('INSERT INTO messages (channel_id, content, thread_id) VALUES (?, ?, ?)');
+  const top = Number(ins.run(ids[0], 'top', null).lastInsertRowid);
+  ins.run(ids[0], 'reply', top);
+  const latest = createReadPositions.latestByChannelSql(ids.length);
+  assert.deepEqual(db.prepare(latest).all(...ids).map(r => [r.channel_id, r.latest_id]), [[ids[0], top], [ids[1], 0]]);
+  assert.equal(await createReadPositions(db).markAllRead(902), 1);
+  assert.equal(db.prepare('SELECT last_read_message_id AS n FROM read_positions WHERE user_id = 902 AND channel_id = ?').get(ids[0]).n, top);
+  assert.match(plan(latest, ...ids), /CORRELATED SCALAR SUBQUERY/);
+  const sweep = source.match(/const expired = db\.prepare\(`([\s\S]*?)`\)\.all\(\);/)[1].replace("${protectedMessages.deletableSql('m')}", deletableSql('m'));
+  assert.match(plan(sweep), /SEARCH m USING INDEX idx_messages_burning/);
 });
