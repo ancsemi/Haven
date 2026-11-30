@@ -4233,6 +4233,7 @@
         "backup_restore": "restored the server from a backup",
         "backup_run": "started a backup",
         "ban_appeal_dismiss": "dismissed the ban appeal of",
+        "ban_appeal_submit": "appealed their ban",
         "channel_default_role_set": "set the default role of",
         "channel_member_remove": "removed from a channel:",
         "channel_role_gate": "changed who can see channel",

@@ -1,7 +1,8 @@
 'use strict';
 
 /**
- * A sign-up goes on the audit log, named by id and username. ban-user,
+ * A sign-up goes on the audit log, named by id and username, and so does a
+ * banned member's appeal, with its text. ban-user,
  * get-user-profile and get-user-roles answer a callback when given one, so a
  * bot does not have to match toasts or listen for a separate event; the app's
  * events and toasts are sent as before.
@@ -18,7 +19,7 @@ const h = createHarness(3662, 'signup-acks');
 test.before(() => h.start());
 test.after(() => h.stop());
 
-test('sign-ups are logged, and profile, roles and ban answer a callback', async () => {
+test('sign-ups and ban appeals are logged, and profile, roles and ban answer a callback', async () => {
   const admin = await h.register('admin');
   const hank = await h.register('hanksix');
   const ivy = await h.register('ivysix');
@@ -54,4 +55,24 @@ test('sign-ups are logged, and profile, roles and ban answer a callback', async 
   assert.strictEqual(typeof banned.ipBanned, 'number');
   const ban = (await h.ask(A, 'get-audit-log', { action: 'user_ban' })).rows[0];
   assert.strictEqual(ban.target_id, hank.id);
+
+  // The banned member's appeal is logged with its text, and the pop-up
+  // reaches a moderator with Ban Members, not only the admin.
+  const mod = (await h.ask(A, 'get-roles', {})).roles.find((r) => r.name === 'Mod');
+  assert.ok((await h.ask(A, 'assign-role', { userId: ivy.id, roleId: mod.id })).success);
+  const appealFor = (appeal) => h.post('/api/auth/ban-appeal', { username: 'hanksix', password: 'access12345', appeal });
+  const lastAppeal = async () => (await h.ask(A, 'get-audit-log', { action: 'ban_appeal_submit' })).rows[0];
+  const nudge = h.next(I, 'ban-appeal-received');
+  assert.strictEqual((await appealFor('It was my brother')).success, true);
+  assert.deepStrictEqual(await nudge, { userId: hank.id, username: 'hanksix' });
+  const appeal = await lastAppeal();
+  assert.strictEqual(appeal.actor_id, hank.id);
+  assert.strictEqual(appeal.target_id, hank.id);
+  assert.deepStrictEqual(JSON.parse(appeal.details), { appeal: 'It was my brother' });
+
+  // Text that is mostly escaped would overflow the row, so it is cut to fit
+  // and the details stay readable.
+  assert.strictEqual((await appealFor('"'.repeat(2000))).success, true);
+  const cut = JSON.parse((await lastAppeal()).details).appeal;
+  assert.ok(cut.length < 2000 && /^"+$/.test(cut));
 });

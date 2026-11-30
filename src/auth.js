@@ -953,14 +953,24 @@ router.post('/ban-appeal', authLimiter, async (req, res) => {
       'ON CONFLICT(user_id) DO UPDATE SET appeal = excluded.appeal, created_at = CURRENT_TIMESTAMP'
     ).run(user.id, appeal);
 
-    // Best-effort real-time nudge to any online admin (they check the Banned
-    // Users list to review). Non-fatal if io isn't reachable.
+    // On the audit log with its text, so a bot following the log has it at
+    // once. A row keeps 4000 characters of details: an appeal fits unless
+    // most of it needs escaping, and only then is the text cut to fit.
+    let logged = appeal;
+    while (JSON.stringify(logged).length > 3900) logged = logged.slice(0, -100);
+    const displayName = user.display_name || user.username;
+    require('./httpAudit').auditHttp({ id: user.id, username: user.username, displayName }, 'ban_appeal_submit',
+      { target_type: 'user', target_id: user.id, details: { appeal: logged } });
+
+    // Best-effort real-time nudge to anyone online who can review appeals
+    // (Ban Members, as get-bans checks), bots included. Non-fatal if io
+    // isn't reachable.
     try {
       const io = req.app.get('io');
       if (io) {
-        const displayName = user.display_name || user.username;
+        const { userHasPermission } = require('./socketHandlers/permissions')(db);
         for (const [, s] of io.sockets.sockets) {
-          if (s.user && s.user.isAdmin) {
+          if (s.user && (s.user.isAdmin || userHasPermission(s.user.id, 'ban_user'))) {
             s.emit('ban-appeal-received', { userId: user.id, username: displayName });
           }
         }

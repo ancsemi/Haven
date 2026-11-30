@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.31.717';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.31.7440';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.31.718';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.31.7442';
 import UIBindMethods   from './modules/app-ui.js?v=4.29.83';
 import ComposerMethods from './modules/app-composer.js?v=4.29.72';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -76,7 +76,7 @@ import StatusMethods from './modules/app-status.js?v=4.29.2';
 import DiscordImportMethods from './modules/app-discord-import.js?v=4.27.52';
 import RoleMethods from './modules/app-roles.js?v=4.29.95';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.29.95';
-import ModerationMethods from './modules/app-moderation.js?v=4.31.7432';
+import ModerationMethods from './modules/app-moderation.js?v=4.31.7442';
 import PlatformMethods from './modules/app-platform.js?v=4.27.49';
 import SearchMethods   from './modules/app-search.js?v=4.31.790';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
