@@ -2574,6 +2574,8 @@
       "bot_message_text_title": "Deleted and edited messages",
       "bot_message_text_hint": "Bots with View Audit Log hear when a message in a channel they can read is deleted or edited, whose it was, and who deleted it. Turn this on to send them the text too: what was deleted, and the text before and after an edit. Haven itself keeps none of it, and DMs never reach a bot.",
       "bot_message_text_label": "Let bots see the text of deleted and edited messages",
+      "member_list_perm_label": "Only people with \"View Channel Members\" see other members",
+      "member_list_perm_note": "Off: the permission only decides who can open a channel's Members window. On: people whose roles lack it also see only themselves in the member sidebar and the @ list, and cannot start a new DM with a member. Use it to keep new arrivals from looking through your members until you give them a role. Check that your regular member role has the permission before turning this on.",
       "branding_title": "Server Branding",
       "presence_title": "Presence & Activity",
       "auto_away_visible": "Visible tab (minutes)",

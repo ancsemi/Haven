@@ -295,6 +295,7 @@ _initAutomodPanel() {
   on('fcm-enabled', 'change', (e) => setKey('fcm_enabled', e.target.checked ? 'true' : 'false'));
   on('fcm-hide-content', 'change', (e) => setKey('fcm_hide_content', e.target.checked ? 'true' : 'false'));
   on('bots-see-message-text', 'change', (e) => setKey('bots_see_message_text', e.target.checked ? 'true' : 'false'));
+  on('member-list-needs-permission', 'change', (e) => setKey('member_list_needs_permission', e.target.checked ? 'true' : 'false'));
   on('media-proxy-enabled', 'change', (e) => {
     setKey('media_proxy_enabled', e.target.checked ? 'true' : 'false');
     // Re-read the token so images start (or stop) routing through the proxy
@@ -429,6 +430,7 @@ _applyAutomodSettings() {
   bool('fcm-enabled', 'fcm_enabled', 'true');
   bool('fcm-hide-content', 'fcm_hide_content', 'true');
   bool('bots-see-message-text', 'bots_see_message_text', 'false');
+  bool('member-list-needs-permission', 'member_list_needs_permission', 'false');
 
   num('automod-min-account-hours', 'automod_link_min_account_hours', '0');
   num('automod-new-account-post-minutes', 'automod_new_account_post_minutes', '0');
