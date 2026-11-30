@@ -49,6 +49,24 @@ test('someone without View Channel Members sees only themselves until they are l
   const ids = (d) => d.users.map(u => u.id).sort((a, b) => a - b);
   const everyone = [admin.id, member.id, newbie.id].sort((a, b) => a - b);
 
+  // Until the admin turns the switch on, the permission hides nothing here:
+  // an older server's first role never had it, and its members must go on
+  // seeing each other after an update.
+  assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'member_list_needs_permission'").get().value, 'false', 'off by default');
+  {
+    const early = await h.connect(newbie.token);
+    const seen = h.next(early, 'online-users', (d) => inLobby(d) && d.users.length >= 2);
+    early.emit('enter-channel', { code: lobby.code });
+    A.emit('enter-channel', { code: lobby.code });
+    assert.ok((await seen).users.some(u => u.id === admin.id), 'with the switch off a new arrival sees the others');
+    const got = h.next(early, 'channel-members', inLobby);
+    early.emit('get-channel-members', { code: lobby.code });
+    assert.deepEqual((await got).members.map(m => m.id).sort((a, b) => a - b), everyone, 'and the whole @ list');
+    early.disconnect();
+  }
+  A.emit('update-server-setting', { key: 'member_list_needs_permission', value: 'true' });
+  await wait(150);
+
   // The sidebar.
   const M = await h.connect(member.token);
   const N = await h.connect(newbie.token);
