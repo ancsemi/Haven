@@ -4070,6 +4070,7 @@
       "copy_url_title": "Copy URL",
       "token_label": "Token",
       "save_btn": "Save Changes",
+      "saved": "✅ Saved",
       "delete_btn": "Delete",
       "create_title": "Create Webhook",
       "create_name_prompt": "Enter webhook name:",

@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.31.717';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.31.7440';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.31.718';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.32.5';
 import UIBindMethods   from './modules/app-ui.js?v=4.29.83';
 import ComposerMethods from './modules/app-composer.js?v=4.29.72';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -38,7 +38,7 @@ import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
 import SoundMethods from './modules/app-sounds.js?v=4.25.23';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.31.7312';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
-import BotMethods from './modules/app-bots.js?v=4.27.52';
+import BotMethods from './modules/app-bots.js?v=4.32.5';
 import ContextMethods  from './modules/app-context.js?v=4.31.7318';
 import ChannelMethods  from './modules/app-channels.js?v=4.31.780';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.31.795';
