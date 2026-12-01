@@ -1198,6 +1198,7 @@ _handleWebcamStream(userId, stream) {
       grid.appendChild(tile);
       this._refreshFullscreenStreamPicker();
     }
+    if (userId !== null) this._markLinkTiles?.(userId);
 
     container.style.display = 'flex';
 
@@ -1673,6 +1674,7 @@ _handleScreenStream(userId, stream, { force = false } = {}) {
       this._refreshFullscreenStreamPicker();
     }
     tile._fullscreenCallMirrored = false;
+    if (userId !== null) this._markLinkTiles?.(userId);
 
     // A share the viewer had to accept may have had its audio parked while
     // the Join prompt was up. The tile exists now, so let it play (#5636).

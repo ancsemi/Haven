@@ -636,6 +636,14 @@
     "pinned_by": "Pinned by {{user}}"
   },
   "voice": {
+    "link_down": "Can't connect to {{name}}. Voice and screen share between you may not work.",
+    "link_details": "Details",
+    "link_local": "Your app could not open a direct link to them.",
+    "link_remote": "{{name}} reports that they can't connect to you.",
+    "link_state": "Connection: {{connection}}, ICE: {{ice}}, signaling: {{signaling}}",
+    "link_routes": "Network routes found. Yours: {{mine}}. Theirs: {{theirs}}.",
+    "link_hint_no_turn": "This server has no relay (TURN) server set up. Ask a server admin to add one under Settings → Voice & Connectivity.",
+    "link_hint_turn": "A relay (TURN) server is set up, but the link still failed. Ask a server admin to test it under Settings → Voice & Connectivity. A strict firewall or VPN on either end can also block it.",
     "requesting_stream": "Requesting stream…",
     "join": "🎤 Join Voice",
     "join_ctx": "Join Voice",
