@@ -1495,6 +1495,17 @@ be handed to others through the role system, one permission at a time.
   shows everything they did and everything done to them; **View member in
   Audit Log** on someone's menu opens it the same way. A note on someone never
   shows to them, even if they can read the log
+- **Logging**: how long Haven keeps deleted messages and every earlier version
+  of an edited one for moderators, 0 (off, the default) to 90 days, one setting
+  for both, so members are always told the same number. DMs
+  and group DMs are never kept; self-destructing messages are. **Message Logs**
+  shows them to anyone with View Audit Log, for the channels they can read:
+  who wrote it, who deleted it and how, each edit, and the files, with
+  pictures and videos shown and where each file sits on disk. Anyone who can
+  see an entry can **Preserve** it so it is never deleted automatically; only
+  the admin takes the mark off, and the admin can wipe everything kept from
+  one member. While messages are logged, members are told how long when they
+  delete a message, their account or set a self-destruct timer
 - **Guests**: an optional "Join as Guest" button on the login page. Guests pick a
   username, get a temporary account with no password, see only the channels you
   whitelist, cannot DM, and are deleted when they disconnect
@@ -1512,7 +1523,9 @@ be handed to others through the role system, one permission at a time.
   oldest messages once the database or the uploads folder passes a size you
   set (for uploads, only messages with files go, and pinned and archived ones
   stay), and how long the files left behind by deleted messages and channels are kept before
-  they are removed for good (a week by default)
+  they are removed for good (a week by default). While deletions are logged,
+  files are kept as long as the log keeps the message, and self-destructed
+  files are always kept; both options are grayed out to show it
 - **Server updates**: check for a new Haven release and apply it in place. Haven
   takes a pre-update backup and restarts itself
 
@@ -2096,9 +2109,11 @@ socket.on('audit-log-unsubscribed', ({ reason }) => { /* it lost the permission 
 **Deleted and edited messages.** A bot with **View Audit Log** can also hear when a message in a channel it can read is deleted or edited.
 
 ```js
-socket.emit('subscribe-message-changes', (res) => { /* { ok, textIncluded } or { error } */ });
+socket.emit('subscribe-message-changes', (res) => {
+  // { ok, textIncluded } or { error }
+});
 socket.on('mod-message-deleted', (e) => {
-  // { channel: { id, code, name }, by, at, textIncluded,
+  // { channel: { id, code, name }, by, how, at, textIncluded,
   //   messages: [{ id, threadId, createdAt, author, content? }] }
 });
 socket.on('mod-message-edited', (e) => {
@@ -2107,11 +2122,10 @@ socket.on('mod-message-edited', (e) => {
 });
 ```
 
-- `author` and `by` are `{ id, username, displayName }` for a person and `{ webhook }` for a webhook. A delete lists every message that went, the thread replies under a deleted message included. Times are UTC.
-- The text (`content`, or `before` and `after`) is only there while the admin turns on **Settings → Bots & data → Let bots see the text of deleted and edited messages**, which starts off. `textIncluded` says which it is.
-- DMs and groups never reach a bot, nor self-destructing messages, which are meant to vanish. Auto-cleanup, a channel clearing itself, a member clearing all their own messages at once and removing a banned member's messages are not sent either; the audit log records those.
-- Haven keeps none of it, so there is nothing to catch up on: what happens while the bot is offline is missed.
-- `unsubscribe-message-changes` stops it, and a bot that loses View Audit Log gets `message-changes-unsubscribed`.
+- `author` and `by` are `{ id, username, displayName }` for a person and `{ webhook }` for a webhook; `by` is null when Haven deleted it, as for a self-destructing message. `how` says in what way: `self`, `moderator`, `bulk`, `purge` (a member deleting all their messages), `scrub` (a moderator removing someone's messages), `account` (deleted with their own account), `account_removed`, `webhook` or `self_destruct`. A delete lists every message that went, the thread replies under a deleted message included. Times are UTC.
+- The text (`content`, or `before` and `after`) is only there while Haven logs messages, under **Settings → Audit Log → Logging**. Message content is not revealed unless the server is logging it. `textIncluded` says which it is.
+- DMs and groups never reach a bot. Auto-cleanup and a channel clearing itself on its timer are not sent; the audit log records those.
+- The bot gets them only while it is connected; moderators find the same messages in Message Logs for as long as the server logs them.
 
 **Counting messages.** Two calls give counts, never the messages themselves.
 

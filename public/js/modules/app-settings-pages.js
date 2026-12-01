@@ -19,7 +19,7 @@ const SETTINGS_PAGES = {
     ['audit', '📜', 'settings.pages.audit', 'Audit Log', ['section-audit-log', 'section-logging', 'section-message-logs', 'section-audit-events']],
     ['content', '😎', 'settings.pages.content', 'Content', ['section-emojis', 'section-stickers', 'section-gifs', 'section-sounds-admin', 'section-tags-admin', 'section-uploads', 'section-cleanup']],
     ['network', '📡', 'settings.pages.network', 'Network & scale', ['section-connectivity', 'section-large-server', 'section-tunnel']],
-    ['tools', '🤖', 'settings.pages.tools', 'Bots & data', ['section-bots', 'section-bot-accounts', 'section-bot-message-text', 'section-ferry', 'section-import', 'section-backup', 'section-template']]
+    ['tools', '🤖', 'settings.pages.tools', 'Bots & data', ['section-bots', 'section-bot-accounts', 'section-ferry', 'section-import', 'section-backup', 'section-template']]
   ]
 };
 export default {

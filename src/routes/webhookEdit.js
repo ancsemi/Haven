@@ -20,7 +20,7 @@
 
 const botComponents = require('../botComponents');
 
-module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText }) {
+module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText, getMessageLog }) {
   app.patch('/api/webhooks/:token/messages/:messageId', webhookLimiter, express.json({ limit: '64kb' }), (req, res) => {
     const { getDb } = require('../database');
     const db = getDb();
@@ -59,6 +59,7 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
       return res.status(400).json({ error: 'The message would be left empty' });
     }
 
+    const logged = editsText ? getMessageLog?.()?.captureEdit(webhook.channel_id, mid) : null;
     try {
       db.transaction(() => {
         if (editsText) db.prepare("UPDATE messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(content, mid);
@@ -68,6 +69,7 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
       console.error('Bot edit message error:', err);
       return res.status(500).json({ error: 'Failed to edit message' });
     }
+    getMessageLog?.()?.edited(logged, content);
 
     const io = getIo();
     if (webhook.channel_code && io) {

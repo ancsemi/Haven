@@ -1158,7 +1158,7 @@ _startEditMessage(msgEl, msgId) {
       // offers to delete the message rather than silently cancelling it.
       // Enter confirms the prompt via the shared confirm modal.
       cancel();
-      if (await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
+      if (await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', !!msgEl.closest('#dm-pip-messages') || this._inDmChannel()), { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
         const pip = msgEl.closest('#dm-pip-messages') ? this._activeDMPip : null;
         const attachments = this._getMessageAttachments?.(msgId);
         this.socket.emit('delete-message', pip

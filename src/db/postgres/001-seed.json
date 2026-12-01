@@ -1046,8 +1046,8 @@
       "value": "true"
     },
     {
-      "key": "bots_see_message_text",
-      "value": "false"
+      "key": "message_log_days",
+      "value": "0"
     },
     {
       "key": "fcm_hide_content",

@@ -565,7 +565,7 @@ _showMessageContextMenu(e, msgEl) {
     } else if (action === 'highlight-on' || action === 'highlight-off') {
       this.socket.emit('set-message-highlight', { messageId: msgId, on: action === 'highlight-on' });
     } else if (action === 'delete') {
-      if (await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
+      if (await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', this._inDmChannel()), { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
         this.socket.emit('delete-message', { messageId: msgId, attachments: this._getMessageAttachments?.(msgId) });
       }
     }

@@ -425,6 +425,7 @@ _applyServerSettings() {
     if (deletedRet) deletedRet.value = this.serverSettings.deleted_retention_days || '7';
     const keepSd = document.getElementById('keep-self-destructed');
     if (keepSd) keepSd.checked = this.serverSettings.keep_self_destructed_attachments !== 'false';
+    this._applyLoggingOverride();
     const maxUpload = document.getElementById('max-upload-mb');
     if (maxUpload) {
       maxUpload.value = this.serverSettings.max_upload_mb || '25';
@@ -783,7 +784,6 @@ _syncSettingsNav() {
     'section-tunnel':       ['manage_server'],
     'section-bots':         ['manage_server', 'manage_webhooks'],
     'section-bot-accounts': ['manage_bots'],
-    'section-bot-message-text': [], // admin only, as the server enforces
     'section-ferry':        [],
     'section-custom-tos':   [],
     'section-import':       ['manage_server'],
@@ -917,6 +917,32 @@ _syncSettingsNav() {
     const adminTabActive = adminTab?.classList.contains('active');
     saveBar.style.display = (hasAnyAdminAccess && adminTabActive) ? '' : 'none';
   }
+},
+
+// Days deleted and edited messages are logged for; 0 when off.
+_loggingDays() {
+  const n = parseInt(this.serverSettings?.message_log_days, 10);
+  return Number.isInteger(n) && n > 0 && n <= 90 ? n : 0;
+},
+
+// While messages are logged, deleted files are kept as long as the log
+// keeps the message, and self destructed files are always kept: both
+// options are grayed out showing that, with a note under each.
+_applyLoggingOverride() {
+  const days = this._loggingDays();
+  const ret = document.getElementById('deleted-retention-days');
+  const keep = document.getElementById('keep-self-destructed');
+  const lock = (input, hintId, on) => {
+    if (!input) return;
+    input.disabled = on;
+    input.closest('label')?.classList.toggle('logging-locked', on);
+    const hint = document.getElementById(hintId);
+    if (hint) hint.style.display = on ? '' : 'none';
+  };
+  if (ret) ret.value = days || this.serverSettings.deleted_retention_days || '7';
+  if (keep) keep.checked = days ? true : this.serverSettings.keep_self_destructed_attachments !== 'false';
+  lock(ret, 'deleted-retention-logging-hint', !!days);
+  lock(keep, 'keep-self-destructed-logging-hint', !!days);
 },
 
 _snapshotAdminSettings() {
@@ -1088,14 +1114,17 @@ _saveAdminSettings() {
     changed = true;
   }
 
+  // While message logging overrides these two they show its values, which
+  // are not theirs to save.
+  const locked = this._loggingDays() > 0;
   const deletedRet = String(Math.max(1, Math.min(3650, parseInt(document.getElementById('deleted-retention-days')?.value) || 7)));
-  if (deletedRet !== (snap.deleted_retention_days || '7')) {
+  if (!locked && deletedRet !== (snap.deleted_retention_days || '7')) {
     this.socket.emit('update-server-setting', { key: 'deleted_retention_days', value: deletedRet });
     changed = true;
   }
 
   const keepSd = document.getElementById('keep-self-destructed')?.checked ? 'true' : 'false';
-  if (keepSd !== snap.keep_self_destructed_attachments) {
+  if (!locked && keepSd !== snap.keep_self_destructed_attachments) {
     this.socket.emit('update-server-setting', { key: 'keep_self_destructed_attachments', value: keepSd });
     changed = true;
   }
@@ -1397,6 +1426,7 @@ _cancelAdminSettings() {
     if (dr) dr.value = snap.deleted_retention_days;
     const ks = document.getElementById('keep-self-destructed');
     if (ks) ks.checked = snap.keep_self_destructed_attachments !== 'false';
+    this._applyLoggingOverride();
     const wl = document.getElementById('whitelist-enabled');
     if (wl) wl.checked = snap.whitelist_enabled === 'true';
     const mu = document.getElementById('max-upload-mb');

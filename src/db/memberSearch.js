@@ -27,6 +27,7 @@ function searchMembers(db, query, idOnly) {
   const gone = db.prepare(`SELECT id, MAX(username) AS username FROM (
       SELECT actor_id AS id, actor_username AS username FROM audit_log WHERE actor_id IS NOT NULL
       UNION SELECT target_id, target_name FROM audit_log WHERE target_type = 'user' AND target_id IS NOT NULL
+      UNION SELECT author_id, author_username FROM message_log WHERE author_id IS NOT NULL
     ) WHERE username IS NOT NULL AND ${match} AND id NOT IN (SELECT id FROM users)
     GROUP BY id ORDER BY id LIMIT ?`).all(like, LIMIT - results.length);
   for (const g of gone) {

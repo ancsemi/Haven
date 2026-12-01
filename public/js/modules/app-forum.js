@@ -503,7 +503,7 @@ _showForumTopicContextMenu(e, msg) {
     } else if (action === 'unarchive') {
       this.socket.emit('unarchive-message', { messageId: msgId });
     } else if (action === 'delete') {
-      if (await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
+      if (await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', false), { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
         this.socket.emit('delete-message', { messageId: msgId, attachments: this._getMessageAttachments?.(msgId) });
       }
     }
@@ -791,7 +791,7 @@ _openForumComposer(existing = null, draft = null) {
     });
   }
   overlay.querySelector('#forum-post-delete')?.addEventListener('click', async () => {
-    if (!await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) return;
+    if (!await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', false), { danger: true, confirmLabel: t('msg_toolbar.delete') })) return;
     this.socket.emit('delete-message', { messageId: existing.id, attachments: this._getMessageAttachments?.(existing.id) });
     close();
   });

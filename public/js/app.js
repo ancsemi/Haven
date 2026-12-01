@@ -77,6 +77,7 @@ import DiscordImportMethods from './modules/app-discord-import.js?v=4.27.52';
 import RoleMethods from './modules/app-roles.js?v=4.29.95';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.29.95';
 import ModerationMethods from './modules/app-moderation.js?v=4.32.3';
+import MessageLogMethods from './modules/app-message-logs.js?v=4.32.3';
 import PlatformMethods from './modules/app-platform.js?v=4.27.49';
 import SearchMethods   from './modules/app-search.js?v=4.32.3';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
@@ -465,6 +466,7 @@ class HavenApp {
     this._setupDiscordImport();
     this._setupServerTemplates();
     this._setupAuditLog();
+    this._setupMessageLogs();
     this._setupBlockedNames();
     this._initRoleManagement();
     this._initPermMatrix();
@@ -687,6 +689,7 @@ Object.assign(HavenApp.prototype,
   RoleMethods,
   RoleAssignMethods,
   ModerationMethods,
+  MessageLogMethods,
   PlatformMethods,
   SearchMethods,
   FerryMethods,

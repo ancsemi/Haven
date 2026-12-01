@@ -41,7 +41,7 @@ function bulkRemoveDetails(summary, accounts) {
 module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel,
           emitOnlineUsers, broadcastVoiceUsers, getEnrichedChannels, logAudit,
-          invalidateIpBanCache, sendChannelMembers, handleVoiceLeave } = ctx;
+          invalidateIpBanCache, sendChannelMembers, handleVoiceLeave, messageLog } = ctx;
   const { channelUsers, voiceUsers } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
   const _invalidateIpCache = (typeof invalidateIpBanCache === 'function') ? invalidateIpBanCache : () => {};
@@ -85,8 +85,11 @@ module.exports = function register(socket, ctx) {
   // Deletes a user and cleans up / reassigns all of their rows. Caller MUST
   // wrap this in a db.transaction. Shared by the single delete-user handler
   // and the bulk-remove-users cleanup tool so both stay in lockstep.
-  // `targetUser` needs { username, display_name }.
+  // `targetUser` needs { username, display_name }. Gives the message log's
+  // snapshot of the messages it scrubbed, for the caller to hand over once
+  // the transaction is done.
   function purgeUserCascade(uid, targetUser, actorId, scrubMessages, reason) {
+    let logged = null;
     db.prepare('DELETE FROM reactions WHERE user_id = ?').run(uid);
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(uid);
     db.prepare('DELETE FROM bans WHERE user_id = ?').run(uid);
@@ -111,6 +114,7 @@ module.exports = function register(socket, ctx) {
     db.prepare('UPDATE whitelist SET added_by = NULL WHERE added_by = ?').run(uid);
     db.prepare('UPDATE deleted_users SET deleted_by = NULL WHERE deleted_by = ?').run(uid);
     if (scrubMessages) {
+      logged = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid).map(r => r.id));
       db.prepare(`DELETE FROM pinned_messages WHERE message_id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`).run(uid);
       db.prepare(`DELETE FROM messages WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`).run(uid);
       db.prepare('UPDATE messages SET user_id = NULL WHERE user_id = ?').run(uid);
@@ -121,6 +125,7 @@ module.exports = function register(socket, ctx) {
     db.prepare('INSERT INTO deleted_users (username, display_name, reason, deleted_by) VALUES (?, ?, ?, ?)').run(
       targetUser.username, targetUser.display_name, reason || '', actorId
     );
+    return logged;
   }
 
   // Signs the account out everywhere, takes it out of every list and call,
@@ -140,7 +145,8 @@ module.exports = function register(socket, ctx) {
       }
     }
     removeUserFromVoice(uid);
-    db.transaction(() => purgeUserCascade(uid, targetUser, socket.user.id, scrubMessages, reason))();
+    const logged = db.transaction(() => purgeUserCascade(uid, targetUser, socket.user.id, scrubMessages, reason))();
+    messageLog?.deleted(logged, { id: socket.user.id, username: socket.user.username }, 'account_removed');
   }
   ctx.removeAccount = removeAccount;
 
@@ -256,7 +262,7 @@ module.exports = function register(socket, ctx) {
     let scrubbed = 0;
     if (scrubScope === 'server' || (scrubScope === 'channel' && kickCh)) {
       try {
-        scrubbed = (await scrubUserMessages({ db, io }, data.userId, { channelId: scrubScope === 'channel' ? kickCh.id : null })).deleted;
+        scrubbed = (await scrubUserMessages({ db, io, messageLog }, data.userId, { channelId: scrubScope === 'channel' ? kickCh.id : null, by: socket.user })).deleted;
       } catch (err) {
         console.error('Kick scrub failed:', err);
         socket.emit('error-msg', 'Kicked, but their messages could not all be removed');
@@ -294,7 +300,7 @@ module.exports = function register(socket, ctx) {
       return cb({ error: 'You can\'t do that to someone of equal or higher rank' });
     }
     try {
-      const r = await scrubUserMessages({ db, io }, target.id);
+      const r = await scrubUserMessages({ db, io, messageLog }, target.id, { by: socket.user });
       _audit({ actor: socket.user, action: 'user_scrub', target_type: 'user', target_id: target.id,
         target_name: target.username, details: { deleted: r.deleted, channels: r.channels } });
       cb({ ok: true, deleted: r.deleted });
@@ -402,7 +408,7 @@ module.exports = function register(socket, ctx) {
     // group DMs belong to the people they talked with, and stay.
     if (data.scrubMessages) {
       // The rows go before this returns; the files and the notices follow.
-      scrubUserMessages({ db, io }, data.userId).catch((err) => {
+      scrubUserMessages({ db, io, messageLog }, data.userId, { by: socket.user }).catch((err) => {
         console.error('Ban scrub failed:', err);
         socket.emit('error-msg', 'Banned, but their messages could not all be removed');
       });
@@ -425,12 +431,15 @@ module.exports = function register(socket, ctx) {
         `DELETE FROM reactions WHERE message_id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE} AND m.channel_id IN (SELECT id FROM channels WHERE is_dm = 0))`
       ).run(data.userId);
       // Replace content + clear file metadata so attachments aren't shown.
-      // edited_at gets set so the "edited" tag conveys the change.
+      // edited_at gets set so the "edited" tag conveys the change. What
+      // they said is kept for moderators as if it had been deleted.
+      const logged = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(data.userId).map(r => r.id));
       db.prepare(
         `UPDATE messages
          SET content = ?, original_name = NULL, edited_at = datetime('now')
          WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE} AND m.channel_id IN (SELECT id FROM channels WHERE is_dm = 0))`
       ).run(placeholder, data.userId);
+      messageLog?.deleted(logged, socket.user, 'scrub');
       for (const ccode of affectedChannels) {
         io.to(`channel:${ccode}`).emit('user-messages-purged', {
           channelCode: ccode,
@@ -713,11 +722,13 @@ module.exports = function register(socket, ctx) {
       for (const uid of ids) removeUserFromVoice(uid);
 
       let removed = 0;
+      const logged = [];
       try {
         const purgeAll = db.transaction((list) => {
-          for (const t of list) { purgeUserCascade(t.id, { username: t.username, display_name: t.display_name }, socket.user.id, !!data.scrubMessages, reason); removed++; }
+          for (const t of list) { logged.push(purgeUserCascade(t.id, { username: t.username, display_name: t.display_name }, socket.user.id, !!data.scrubMessages, reason)); removed++; }
         });
         purgeAll(targets);
+        for (const snap of logged) messageLog?.deleted(snap, { id: socket.user.id, username: socket.user.username }, 'account_removed');
       } catch (err) {
         console.error('bulk-remove-users purge error:', err);
         return cb({ error: `Failed partway: removed ${removed} of ${targets.length}` });
@@ -878,6 +889,11 @@ module.exports = function register(socket, ctx) {
       db.prepare('DELETE FROM users WHERE id = ?').run(uid);
     });
 
+    // Their scrubbed messages stay with the moderators for the logging
+    // window; the account itself is gone at once.
+    const logged = scrubMessages
+      ? messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid).map(r => r.id))
+      : null;
     try {
       purge();
     } catch (err) {
@@ -897,6 +913,7 @@ module.exports = function register(socket, ctx) {
     console.log(`🗑️  User self-deleted: "${userRow.username}" (id: ${uid}, scrub: ${scrubMessages})`);
     // The account row is gone, but the log keeps its id and username, so it
     // reads "bob deleted their own account" with both in the details too.
+    messageLog?.deleted(logged, { id: uid, username: socket.user.username }, 'account');
     _audit({ actor: { id: uid, username: socket.user.username }, action: 'user_self_delete',
       target_type: 'user', target_id: uid, details: { userId: uid, username: socket.user.username, scrubMessages } });
     cb({ success: true });

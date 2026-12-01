@@ -9,6 +9,7 @@ const messageQuotes = require('./messageQuotes');
 const botComponents = require('./botComponents');
 const botAccounts = require('./botAccounts');
 const modCases = require('./modCases');
+const messageLogStore = require('./messageLogStore');
 const { migrateImportedAuthors } = require('./importAuthors');
 const forumUnread = require('./forumUnread');
 const calendarEvents = require('./calendarEvents');
@@ -498,9 +499,9 @@ function initDatabase() {
   // relay and Google or Apple. Servers set up before 4.30 were seeded with it
   // shown, which nobody chose, so that is switched once; what the admin sets
   // afterwards is kept.
-  // Bots with View Audit Log hear of deleted and edited messages; the text
-  // goes with it only once the admin allows it (src/messageLog.js).
-  insertSetting.run('bots_see_message_text', 'false');
+  // Deleted and edited messages kept for moderators, in days; 0 is off
+  // (src/messageLogStore.js).
+  insertSetting.run('message_log_days', '0');
   insertSetting.run('fcm_hide_content', 'true');
   if (!db.prepare("SELECT 1 FROM server_settings WHERE key = 'fcm_hide_default_applied'").get()) {
     db.prepare("UPDATE server_settings SET value = 'true' WHERE key = 'fcm_hide_content'").run();
@@ -1792,6 +1793,7 @@ function initDatabase() {
   botComponents.ensureTable(db);
   botAccounts.ensureTable(db);
   modCases.ensureTable(db);
+  messageLogStore.ensureTables(db);
   migrateImportedAuthors(db);
   forumUnread.ensureTable(db);
   calendarEvents.ensureTables(db);

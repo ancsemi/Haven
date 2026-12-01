@@ -423,7 +423,12 @@ _initAutomodPanel() {
   on('voice-force-relay', 'change', (e) => setKey('voice_force_relay', e.target.checked ? 'true' : 'false'));
   on('fcm-enabled', 'change', (e) => setKey('fcm_enabled', e.target.checked ? 'true' : 'false'));
   on('fcm-hide-content', 'change', (e) => setKey('fcm_hide_content', e.target.checked ? 'true' : 'false'));
-  on('bots-see-message-text', 'change', (e) => setKey('bots_see_message_text', e.target.checked ? 'true' : 'false'));
+  // The logging window: whole days from 0 (off) to 90.
+  on('message-log-days', 'change', (e) => {
+    const n = Math.max(0, Math.min(90, parseInt(e.target.value, 10) || 0));
+    e.target.value = n;
+    setKey('message_log_days', String(n));
+  });
   on('member-list-needs-permission', 'change', (e) => setKey('member_list_needs_permission', e.target.checked ? 'true' : 'false'));
   on('media-proxy-enabled', 'change', (e) => {
     setKey('media_proxy_enabled', e.target.checked ? 'true' : 'false');
@@ -558,9 +563,9 @@ _applyAutomodSettings() {
   bool('media-proxy-enabled', 'media_proxy_enabled', 'true');
   bool('fcm-enabled', 'fcm_enabled', 'true');
   bool('fcm-hide-content', 'fcm_hide_content', 'true');
-  bool('bots-see-message-text', 'bots_see_message_text', 'false');
   bool('member-list-needs-permission', 'member_list_needs_permission', 'false');
 
+  num('message-log-days', 'message_log_days', '0');
   num('automod-min-account-hours', 'automod_link_min_account_hours', '0');
   num('automod-new-account-post-minutes', 'automod_new_account_post_minutes', '0');
   num('automod-exempt-level', 'automod_link_exempt_level', '50');

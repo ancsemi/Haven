@@ -29,9 +29,10 @@ function uploadsIn(content) {
 
 /**
  * Deletes what `userId` wrote in the server's channels, or only in
- * `channelId`. Returns { deleted, channels }.
+ * `channelId`. `by` is the moderator, for the message log. Returns
+ * { deleted, channels }.
  */
-async function scrubUserMessages({ db, io }, userId, { channelId = null } = {}) {
+async function scrubUserMessages({ db, io, messageLog }, userId, { channelId = null, by = null } = {}) {
   const where = `m.user_id = ? AND ${deletableSql('m')} AND c.is_dm = 0${channelId ? ' AND m.channel_id = ?' : ''}`;
   const args = channelId ? [userId, channelId] : [userId];
   const rows = db.prepare(`SELECT m.id, m.content, c.code FROM messages m JOIN channels c ON c.id = m.channel_id WHERE ${where}`).all(...args);
@@ -45,9 +46,11 @@ async function scrubUserMessages({ db, io }, userId, { channelId = null } = {}) 
   const delPin = db.prepare('DELETE FROM pinned_messages WHERE message_id = ?');
   const delRx = db.prepare('DELETE FROM reactions WHERE message_id = ?');
   const delMsg = db.prepare('DELETE FROM messages WHERE id = ?');
+  const logged = messageLog?.capture(channelId, rows.map(r => r.id));
   db.transaction(() => {
     for (const r of rows) { delPin.run(r.id); delRx.run(r.id); delMsg.run(r.id); }
   })();
+  messageLog?.deleted(logged, by, 'scrub');
 
   const storage = require('./storage');
   const own = rows.flatMap(r => uploadsIn(r.content));

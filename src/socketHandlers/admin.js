@@ -179,7 +179,7 @@ module.exports = function register(socket, ctx) {
       'media_proxy_enabled', // (v3.43.0) server-side fetch + cache for remote images
       'fcm_enabled', // admin gate for Google FCM mobile push; off = FCM sends skipped (web-push unaffected)
       'fcm_hide_content',
-      'bots_see_message_text', // the admin's call: bots get the text of deleted and edited messages (src/messageLog.js)
+      'message_log_days', // days deleted and edited messages are kept for moderators (src/messageLogStore.js)
       'member_list_needs_permission', // View Channel Members also hides the sidebar, @ list and new DMs (#5931)
       'unicode_emoji_auto_update' // monthly refresh of the built-in emoji set from unicode.org, opt-in
     ];
@@ -206,7 +206,10 @@ module.exports = function register(socket, ctx) {
     if (key === 'media_proxy_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'fcm_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'fcm_hide_content' && !['true', 'false'].includes(value)) return;
-    if (key === 'bots_see_message_text' && !['true', 'false'].includes(value)) return;
+    if (key === 'message_log_days') {
+      const n = parseInt(value, 10);
+      if (!Number.isInteger(n) || n < 0 || n > 90 || String(n) !== value) return socket.emit('error-msg', 'Logging keeps messages for 0 to 90 days.');
+    }
     if (key === 'member_list_needs_permission' && !['true', 'false'].includes(value)) return;
     if (key === 'unicode_emoji_auto_update' && !['true', 'false'].includes(value)) return;
     if (key === 'automod_link_mode' && !['off', 'allowlist', 'blocklist'].includes(value)) return;
@@ -241,7 +244,7 @@ module.exports = function register(socket, ctx) {
     // and say why rather than silently breaking voice for the whole server.
     // The relay opens network ports on the host, so it is the admin's alone.
     if (key.startsWith('voice_relay_') && !socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can change the voice relay.');
-    if (key === 'bots_see_message_text' && !socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can let bots see message text.');
+    if ((key === 'message_log_days' || key === 'audit_events_channel') && !socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can change logging.');
     if (key === 'voice_relay_mode' && !state.voiceRelay?.MODES.includes(value)) return;
     if (key === 'voice_relay_port') {
       const n = parseInt(value, 10);

@@ -2234,7 +2234,7 @@ app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (re
     console.error('Bot delete message error:', err);
     return res.status(500).json({ error: 'Failed to delete message' });
   }
-  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name });
+  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name }, 'webhook');
   if (!ownMessage) {
     const auth = botModAuth(webhook, 'delete_message', webhook.channel_id);
     const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(webhook.channel_id)?.name || null;
@@ -2264,7 +2264,7 @@ app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (re
 });
 
 // ── Bot: Edit one of its own messages ─────────────────────
-require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText });
+require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText, getMessageLog: () => socketRuntime?.messageLog });
 
 // ── Bot: Delete recent messages and their replies ─────────
 // Protected messages, and thread heads holding one, are left out.
@@ -2345,7 +2345,7 @@ app.delete('/api/webhooks/:token/messages', webhookLimiter, async (req, res) => 
     const error = status === 409 ? err.message : 'Failed to delete messages';
     return res.status(status).json({ error });
   }
-  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name });
+  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name }, 'webhook');
   if (deletedMessages.length) {
     const auth = botModAuth(webhook, 'delete_message', channel.id);
     const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(channel.id)?.name || null;
@@ -3243,7 +3243,7 @@ socketRuntime = setupSocketHandlers(io, db, {
 activityRef.engine = socketRuntime.activity;
 automod.attachSweep(io);
 require('./src/httpAudit').setAuditSink(socketRuntime.logAudit);
-require('./src/selfDestruct').start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted: storage.softDelete, removeUpload: storage.remove });
+require('./src/selfDestruct').start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted: storage.softDelete, removeUpload: storage.remove, messageLog: socketRuntime.messageLog });
 
 // ── Ferry: Haven <-> Discord bridge ─────────────────────
 // Started after the socket layer so an inbound Discord message always has a
@@ -3320,10 +3320,13 @@ initFerry({
   // updates the message in place instead of showing a stale copy.
   editHavenMessage: ({ havenMessageId, channelCode, content }) => {
     try {
+      const channelId = db.prepare('SELECT channel_id FROM messages WHERE id = ?').get(havenMessageId)?.channel_id;
+      const logged = channelId ? socketRuntime?.messageLog?.captureEdit(channelId, havenMessageId) : null;
       const info = db.prepare(
         "UPDATE messages SET content = ?, edited_at = CURRENT_TIMESTAMP WHERE id = ? AND is_webhook = 1 AND is_archived = 0"
       ).run(content, havenMessageId);
       if (!info.changes) return;
+      socketRuntime?.messageLog?.edited(logged, content);
 
       io.to(`channel:${channelCode}`).emit('message-edited', {
         channelCode,
@@ -3449,6 +3452,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 // ── Auto-cleanup, auto-backup, dynamic DNS and updates: src/routes/maintenance.js ──
 if (!postgresPreview) require('./src/routes/maintenance')({ app, UPLOAD_PATH_RE, isSafeUploadRelPath, moveUploadToDeleted: storage.softDelete, verifyAdminFromDb, buildBackupFile, db, late });
+// Files of deleted and edited messages for the Message Logs viewer.
+if (!postgresPreview) require('./src/routes/messageLogFiles')({ app, db, storage, userHasPermission });
 
 // ── Catch-all: 404 ──────────────────────────────────────
 // Must be registered AFTER every app.get/post/etc. handler. Express

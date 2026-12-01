@@ -785,6 +785,7 @@ _bindSettings() {
           <input type="checkbox" id="self-delete-scrub">
         </label>
         <small class="settings-hint" style="margin-bottom:8px;display:block">${t('settings.delete_account_section.delete_messages_hint')}</small>
+        <small class="settings-hint self-delete-retention" style="margin-bottom:8px;display:none"></small>
         <small class="settings-hint self-delete-status" style="display:block;margin-bottom:8px"></small>
         <div class="modal-actions">
           <button class="btn-sm self-delete-cancel">${t('modals.common.cancel')}</button>
@@ -793,6 +794,10 @@ _bindSettings() {
       </div>
     `;
     document.body.appendChild(overlay);
+    this._retentionNotice('account').then((note) => {
+      const el = overlay.querySelector('.self-delete-retention');
+      if (el && note) { el.textContent = note; el.style.display = 'block'; }
+    });
 
     overlay.querySelector('.self-delete-cancel').addEventListener('click', () => overlay.remove());
     overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });

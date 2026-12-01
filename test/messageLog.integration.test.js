@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * A bot account hears of deleted and edited messages in channels it can
- * read: whose, who and when always, and the text only once the admin turns
- * on "Let bots see the text of deleted and edited messages".
+ * A bot account with View Audit Log hears of deleted and
+ * edited messages in channels it can read: whose, who and when always, and
+ * the text only while Haven logs messages. Moderators find the
+ * same in the Message Logs.
  *
  *   node --test test/messageLog.integration.test.js
  */
@@ -17,6 +18,13 @@ const h = createHarness(3663, 'message-log');
 test.before(() => h.start());
 test.after(() => h.stop());
 
+// The server's admin is whoever registers as admin first; both tests use it.
+let adminAccount = null;
+async function asAdmin() {
+  if (!adminAccount) adminAccount = await h.register('admin');
+  return adminAccount;
+}
+
 async function makeChannel(A, name) {
   const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === name));
   A.emit('create-channel', { name });
@@ -29,8 +37,8 @@ async function say(sock, code, content) {
   return (await seen).message.id;
 }
 
-test('a bot hears of deletes and edits, with the text only when the admin allows it', async () => {
-  const admin = await h.register('admin');
+test('a bot hears of deletes and edits, with the text only while they are logged', async () => {
+  const admin = await asAdmin();
   const bob = await h.register('bobseven');
   const A = await h.connect(admin.token);
   const B = await h.connect(bob.token);
@@ -74,11 +82,11 @@ test('a bot hears of deletes and edits, with the text only when the admin allows
   assert.strictEqual(deletes[0].channel.name, 'lobby');
   assert.deepStrictEqual(deletes[0].messages.map((m) => [m.id, m.author.id, 'content' in m]), [[first, bob.id, false]]);
 
-  // Only the admin turns the text on.
-  B.emit('update-server-setting', { key: 'bots_see_message_text', value: 'true' });
+  // Only the admin turns logging on, and with it the text.
+  B.emit('update-server-setting', { key: 'message_log_days', value: '7' });
   await wait(150);
-  const changed = h.next(A, 'server-setting-changed', (d) => d && d.key === 'bots_see_message_text');
-  A.emit('update-server-setting', { key: 'bots_see_message_text', value: 'true' });
+  const changed = h.next(A, 'server-setting-changed', (d) => d && d.key === 'message_log_days');
+  A.emit('update-server-setting', { key: 'message_log_days', value: '7' });
   await changed;
 
   // On: the words, and a thread reply goes with its message.
@@ -120,4 +128,39 @@ test('a bot hears of deletes and edits, with the text only when the admin allows
   B.emit('delete-message', { messageId: hidden, channelCode: secret.code });
   await wait(200);
   assert.strictEqual(deletes.length, 3);
+});
+
+test('moderators find deletes and edits in the Message Logs, and preserve and wipe them', async () => {
+  const admin = await asAdmin();
+  const carl = await h.register('carlnine');
+  const A = await h.connect(admin.token);
+  const C = await h.connect(carl.token);
+  A.emit('update-server-setting', { key: 'message_log_days', value: '7' });
+  const room = await makeChannel(A, 'logroom');
+  C.emit('join-channel', { code: room.code });
+  await wait(300);
+  for (const sock of [A, C]) sock.emit('enter-channel', { code: room.code });
+  await wait(200);
+
+  const said = await say(C, room.code, 'before');
+  C.emit('edit-message', { messageId: said, channelCode: room.code, content: 'after' });
+  await wait(150);
+  C.emit('delete-message', { messageId: said, channelCode: room.code });
+  await wait(200);
+
+  assert.match((await h.ask(C, 'get-message-logs', {})).error, /Permission/);
+  const listed = await h.ask(A, 'get-message-logs', { kind: 'deleted', userId: carl.id });
+  const entry = listed.entries.find((e) => e.messageId === said);
+  assert.ok(entry, JSON.stringify(listed));
+  assert.strictEqual(entry.deleted.how, 'self');
+  assert.strictEqual(entry.deleted.content, 'after');
+  assert.deepStrictEqual(entry.versions.map((v) => v.content), ['before']);
+
+  assert.deepStrictEqual(await h.ask(A, 'set-message-log-preserved', { id: entry.id, preserved: true }), { ok: true });
+  assert.deepStrictEqual(await h.ask(C, 'get-my-preserved-count', {}), { count: 1 });
+  const wiped = await h.ask(A, 'wipe-member-message-logs', { userId: carl.id });
+  assert.ok(wiped.ok && wiped.removed >= 1, JSON.stringify(wiped));
+  assert.deepStrictEqual(await h.ask(C, 'get-my-preserved-count', {}), { count: 0 });
+  const audit = (await h.ask(A, 'get-audit-log', { userId: carl.id })).rows.map((r) => r.action);
+  assert.ok(audit.includes('message_log_preserve') && audit.includes('message_log_wipe'), audit.join());
 });

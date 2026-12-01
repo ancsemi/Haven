@@ -1,28 +1,28 @@
 'use strict';
 
-// Deleted and edited messages, for bot accounts that keep a mod log. A bot
-// with View Audit Log subscribes and hears of every delete and edit in a
-// server channel it can read: which message, whose, who did it and when.
-// The text comes too only while the admin allows it (bots_see_message_text,
-// Settings, Bots & data, off to start): what was deleted, and the text
-// before and after an edit. DMs and groups never, and no self-destructing
-// message, which is meant to vanish. Haven keeps none of it, so a bot that
-// is offline misses what happens meanwhile.
+// Deleted and edited messages in server channels: kept for moderators while
+// the Logging settings say so (src/messageLogStore.js), and sent to bot
+// accounts that follow them. A bot with View Audit Log subscribes and hears
+// of every delete and edit in a channel it can read: which message, whose, who did it and when. The text comes too
+// only while Haven is logging messages: what was deleted, and the text
+// before and after an edit. DMs and groups never.
 //
 // A handler takes a snapshot of what it is about to delete or edit
 // (capture, captureEdit), makes the change, and only then hands the
-// snapshot over (deleted, edited), so a change that failed is never sent.
-// Thread replies that go with a deleted message are in its snapshot. With
-// no bot listening nothing is read.
+// snapshot over (deleted, edited), so a change that failed is never kept or
+// sent. Thread replies that go with a deleted message are in its snapshot.
+// With no bot listening and logging off nothing is read.
 //
 // Events: mod-message-deleted, mod-message-edited, and
 // message-changes-unsubscribed { reason } for a bot that lost View Audit Log.
 
 const { utcStamp } = require('./socketHandlers/helpers');
+const store = require('./messageLogStore');
 
-const ROW_SELECT = `SELECT m.id, m.user_id, m.content, m.created_at, m.thread_id, m.destruct_at,
-    m.is_webhook, m.webhook_username, u.username, COALESCE(u.display_name, u.username) AS display_name
+const ROW_SELECT = `SELECT m.id, m.channel_id, m.user_id, m.content, m.created_at, m.edited_at, m.thread_id, m.destruct_at,
+    m.original_name, m.is_webhook, m.webhook_username, u.username, COALESCE(u.display_name, u.username) AS display_name
   FROM messages m LEFT JOIN users u ON u.id = m.user_id`;
+const CHUNK = 500;
 
 function createMessageLog({ db, userHasPermission, roleGateAllows }) {
   const subscribers = new Set();
@@ -43,9 +43,6 @@ function createMessageLog({ db, userHasPermission, roleGateAllows }) {
     return socket.user.isAdmin || roleGateAllows(socket.user.id, channel);
   };
 
-  const textAllowed = () =>
-    db.prepare("SELECT value FROM server_settings WHERE key = 'bots_see_message_text'").get()?.value === 'true';
-
   // A server channel, or null for a DM or group, which are never logged.
   const channelFor = (channelId) => {
     const ch = db.prepare('SELECT id, code, name, is_dm, is_group, role_gate FROM channels WHERE id = ?').get(channelId);
@@ -60,9 +57,8 @@ function createMessageLog({ db, userHasPermission, roleGateAllows }) {
     id: r.id, threadId: r.thread_id || null, createdAt: utcStamp(r.created_at), author: author(r),
   });
 
-  // To each bot that may hear it; build(withText) gives the payload.
+  // To each bot that may hear it; build() gives the payload.
   function send(event, channel, build) {
-    const text = textAllowed();
     let payload = null;
     for (const socket of subscribers) {
       if (!socket.connected) { subscribers.delete(socket); continue; }
@@ -72,7 +68,7 @@ function createMessageLog({ db, userHasPermission, roleGateAllows }) {
         continue;
       }
       if (!canRead(socket, channel)) continue;
-      socket.emit(event, payload || (payload = build(text)));
+      socket.emit(event, payload || (payload = build()));
     }
   }
 
@@ -80,49 +76,77 @@ function createMessageLog({ db, userHasPermission, roleGateAllows }) {
 
   return {
     canFollow,
-    textAllowed,
 
-    // Before deleting: the messages, and the thread replies under them.
+    // Whether the text of deletes and edits goes to bots: only while Haven
+    // keeps it.
+    textAllowed: () => store.logDays(db) > 0,
+
+    // Before deleting: the messages by id, in any server channel (or only
+    // channelId's), and the thread replies under them.
     capture(channelId, ids) {
-      if (!subscribers.size || !Array.isArray(ids) || !ids.length) return null;
-      const channel = channelFor(channelId);
-      if (!channel) return null;
+      const logging = store.logDays(db) > 0;
+      if ((!subscribers.size && !logging) || !Array.isArray(ids)) return null;
       const list = ids.filter(Number.isInteger);
       if (!list.length) return null;
-      const ph = list.map(() => '?').join(',');
-      const rows = db.prepare(`${ROW_SELECT} WHERE m.channel_id = ? AND (m.id IN (${ph}) OR m.thread_id IN (${ph})) ORDER BY m.id`)
-        .all(channelId, ...list, ...list)
-        .filter(r => !r.destruct_at);
-      return rows.length ? { channel, rows } : null;
+      const groups = new Map();
+      for (let i = 0; i < list.length; i += CHUNK) {
+        const part = list.slice(i, i + CHUNK);
+        const ph = part.map(() => '?').join(',');
+        const rows = db.prepare(`${ROW_SELECT} WHERE (m.id IN (${ph}) OR m.thread_id IN (${ph}))${channelId ? ' AND m.channel_id = ?' : ''} ORDER BY m.id`)
+          .all(...part, ...part, ...(channelId ? [channelId] : []));
+        for (const r of rows) {
+          if (!groups.has(r.channel_id)) groups.set(r.channel_id, { channel: channelFor(r.channel_id), rows: new Map() });
+          groups.get(r.channel_id).rows.set(r.id, r);
+        }
+      }
+      const out = [...groups.values()].filter(g => g.channel).map(g => ({ channel: g.channel, rows: [...g.rows.values()] }));
+      return out.length ? { groups: out } : null;
     },
 
     // After the delete went through. by: { id, username, displayName } for
-    // a person, { webhook } for a webhook.
-    deleted(snapshot, by) {
-      if (!snapshot || !subscribers.size) return;
+    // a person, { webhook } for a webhook, null for Haven itself. how says
+    // in what way (src/messageLogStore.js recordDeletes).
+    deleted(snapshot, by, how) {
+      if (!snapshot) return;
+      for (const { channel, rows } of snapshot.groups) {
+        try { store.recordDeletes(db, channel, rows, by, how); } catch (err) {
+          console.error('[message-log] could not keep deleted messages:', err.message);
+        }
+      }
+      if (!subscribers.size) return;
       const at = new Date().toISOString();
-      send('mod-message-deleted', snapshot.channel, (text) => ({
-        channel: channelOut(snapshot.channel), by: by || null, at, textIncluded: text,
-        messages: snapshot.rows.map(r => (text ? { ...messageOut(r), content: r.content } : messageOut(r))),
-      }));
+      const text = this.textAllowed();
+      for (const { channel, rows } of snapshot.groups) {
+        send('mod-message-deleted', channel, () => ({
+          channel: channelOut(channel), by: by || null, how: how || null, at, textIncluded: text,
+          messages: rows.map(r => (text ? { ...messageOut(r), content: r.content } : messageOut(r))),
+        }));
+      }
     },
 
     // Before editing: the message as it stands.
     captureEdit(channelId, messageId) {
-      if (!subscribers.size || !Number.isInteger(messageId)) return null;
+      const logging = store.logDays(db) > 0;
+      if ((!subscribers.size && !logging) || !Number.isInteger(messageId)) return null;
       const channel = channelFor(channelId);
       if (!channel) return null;
       const row = db.prepare(`${ROW_SELECT} WHERE m.channel_id = ? AND m.id = ?`).get(channelId, messageId);
-      return row && !row.destruct_at ? { channel, row } : null;
+      return row ? { channel, row } : null;
     },
 
     // After the edit went through. Only the author edits, so they are `by`.
     edited(snapshot, after) {
-      if (!snapshot || !subscribers.size) return;
+      if (!snapshot) return;
+      const { channel, row } = snapshot;
+      if (row.content === after) return;
+      try { store.recordEdit(db, channel, row); } catch (err) {
+        console.error('[message-log] could not keep an edit:', err.message);
+      }
+      if (!subscribers.size) return;
       const at = new Date().toISOString();
-      const { row } = snapshot;
-      send('mod-message-edited', snapshot.channel, (text) => ({
-        channel: channelOut(snapshot.channel), by: author(row), at, textIncluded: text,
+      const text = this.textAllowed();
+      send('mod-message-edited', channel, () => ({
+        channel: channelOut(channel), by: author(row), at, textIncluded: text,
         message: text ? { ...messageOut(row), before: row.content, after } : messageOut(row),
       }));
     },

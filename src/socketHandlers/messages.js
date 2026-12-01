@@ -1096,7 +1096,7 @@ module.exports = function register(socket, ctx) {
       console.error('Bulk media delete error:', err);
       return cb({ error: 'Failed to delete items', detail: err && err.message });
     }
-    messageLog?.deleted(logged, actingPerson());
+    messageLog?.deleted(logged, actingPerson(), 'bulk');
     const othersDeleted = deletable.filter(r => r.user_id !== socket.user.id);
     if (othersDeleted.length && !channel.is_dm && typeof logAudit === 'function') {
       const authorIds = [...new Set(othersDeleted.map(r => r.user_id))];
@@ -1188,9 +1188,11 @@ module.exports = function register(socket, ctx) {
       const delPin = db.prepare('DELETE FROM pinned_messages WHERE message_id = ?');
       const delMsg = db.prepare('DELETE FROM messages WHERE id = ?');
       const othersReplies = repliesUnder(rows.map(r => r.id)).filter(r => r.user_id !== uid);
+      const logged = messageLog?.capture(null, rows.map(r => r.id));
       db.transaction(() => {
         for (const r of rows) { delPin.run(r.id); delMsg.run(r.id); }
       })();
+      messageLog?.deleted(logged, actingPerson(), 'purge');
       await releaseReplyUploads(othersReplies);
 
       const toRelease = [];
@@ -2301,7 +2303,7 @@ module.exports = function register(socket, ctx) {
       console.error('Delete message error:', err);
       return socket.emit('error-msg', 'Failed to delete message');
     }
-    messageLog?.deleted(logged, actingPerson());
+    messageLog?.deleted(logged, actingPerson(), 'moderator');
     if (othersMessage && typeof logAudit === 'function') {
       const chName = channel.name || null;
       logAudit({ actor: socket.user, action: 'message_delete',
