@@ -66,7 +66,7 @@ _setupBotComponents() {
   }, 1000);
 
   this.socket.on('message-bot-parts', (data) => {
-    if (!data || data.channelCode !== this.currentChannel) return;
+    if (!data || (data.channelCode !== this.currentChannel && data.channelCode !== this._activeDMPip)) return;
     const html = this._botPartsHtml({ id: data.messageId, embeds: data.embeds, components: data.components });
     this._messageEls(data.messageId).forEach(el => {
       const old = el.querySelector('.bot-parts');

@@ -372,7 +372,7 @@ const ephemeral = new Map();
 
 // Keeps a new one: { recipientId, channelId, code, content, embeds,
 // components }, with the userId of the bot account or the webhookId that
-// sent it. Returns it with its id.
+// sent it, and the threadId of a reply in a thread. Returns it with its id.
 function keepEphemeral(entry) {
   const now = Date.now();
   for (const [id, kept] of ephemeral) if (kept.expires < now) ephemeral.delete(id);

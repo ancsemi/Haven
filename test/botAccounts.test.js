@@ -139,6 +139,30 @@ test('a bot account signs in with its token and works like a member', async () =
   R.emit('send-message', { code, content: 'x', ephemeral: true, recipientId: 999999 });
   assert.match(await outsider, /member of this channel/);
 
+  // In a thread too, and a click on it names the thread.
+  const inThread = h.next(B, 'new-thread-message', (d) => d.parentId === m.id && d.message.ephemeral);
+  R.emit('send-thread-message', { parentId: m.id, content: 'Just you', ephemeral: true, recipientId: bob.id, components: [{ type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] }] });
+  const te = (await inThread).message;
+  const threadClick = h.next(R, 'bot-interaction', (d) => d.interaction.message_id === te.id);
+  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: te.id, customId: 'go' }), { ok: true });
+  assert.equal((await threadClick).interaction.thread_id, m.id);
+
+  // In a DM its buttons and ephemeral messages work as in a channel, and
+  // the admin, who is not in the DM, cannot press them.
+  const opened = h.next(B, 'dm-opened');
+  B.emit('start-dm', { targetUserId: botId });
+  const dmCode = (await opened).code;
+  const inDm = h.next(B, 'new-message', (d) => d.channelCode === dmCode && d.message.components);
+  R.emit('send-message', { code: dmCode, content: 'Menu', components: [{ type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] }] });
+  const dmMsg = (await inDm).message;
+  assert.ok((await h.ask(A, 'bot-interaction', { messageId: dmMsg.id, customId: 'go' })).error, 'not the admin');
+  const dmClick = h.next(R, 'bot-interaction');
+  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: dmMsg.id, customId: 'go' }), { ok: true });
+  assert.equal((await dmClick).channelCode, dmCode);
+  const dmEph = h.next(B, 'new-message', (d) => d.channelCode === dmCode && d.message.ephemeral);
+  R.emit('send-message', { code: dmCode, content: 'Just you', ephemeral: true, recipientId: bob.id, components: [{ type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] }] });
+  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: (await dmEph).message.id, customId: 'go' }), { ok: true });
+
   // Bob sees no bot until he is one of its Bot Creators, and even then
   // cannot change who they are or delete the bot.
   assert.deepEqual((await h.ask(B, 'get-bots')).bots, []);

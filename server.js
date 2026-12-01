@@ -1699,7 +1699,7 @@ function findWebhook(token) {
   if (!token || typeof token !== 'string' || token.length !== 64) return null;
   const db = require('./src/database').getDb();
   const row = db.prepare(
-    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
+    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
   ).get(token) || null;
   // The token stops working once its maker can no longer open the channel
   // (src/botAccess.js).
@@ -1773,7 +1773,6 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
       ? db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ? AND thread_id IS NULL').get(tid, webhook.channel_id)
       : null;
     if (!parent) return res.status(400).json({ error: 'thread_id must be a top-level message in this bot\'s channel' });
-    if (req.body.ephemeral === true) return res.status(400).json({ error: 'thread_id cannot be combined with ephemeral' });
     threadId = tid;
     if (replyTo) {
       const r = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(replyTo);
@@ -1786,6 +1785,11 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
   const ephemeral = req.body.ephemeral === true;
   if (ephemeral && files.length) {
     return res.status(400).json({ error: 'Files cannot be sent with ephemeral' });
+  }
+  // In a forum it goes in a topic: on its own it would be a new topic,
+  // which is never stored and so could never be opened.
+  if (ephemeral && webhook.is_forum && !threadId) {
+    return res.status(400).json({ error: 'An ephemeral message cannot start a forum topic. Send it with thread_id' });
   }
   let recipientId = null;
   if (ephemeral) {
@@ -1843,12 +1847,14 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
   if (ephemeral) {
     // Kept in memory for its buttons and edits (src/botComponents.js).
     const kept = botComponents.keepEphemeral({
-      webhookId: webhook.id, recipientId, channelId: webhook.channel_id, code: webhook.channel_code,
+      webhookId: webhook.id, recipientId, channelId: webhook.channel_id, code: webhook.channel_code, threadId,
       content, embeds: parts.embeds || [], components: parts.components || [],
     });
     message.id = kept.id;
-    const delivered = !!io && botComponents.toEphemeral(io, kept, 'new-message', { channelCode: webhook.channel_code, message }) > 0;
-    return res.status(200).json({ success: true, ephemeral: true, message_id: kept.id, recipient_id: recipientId, delivered });
+    // A thread reply arrives the way a stored one does, for the thread panel.
+    const event = threadId ? 'new-thread-message' : 'new-message';
+    const delivered = !!io && botComponents.toEphemeral(io, kept, event, { channelCode: webhook.channel_code, parentId: threadId || undefined, message }) > 0;
+    return res.status(200).json({ success: true, ephemeral: true, message_id: kept.id, recipient_id: recipientId, delivered, ...(threadId ? { thread_id: threadId } : {}) });
   }
 
   // Files are stored only once everything else checked out, each on its own

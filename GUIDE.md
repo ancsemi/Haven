@@ -1683,10 +1683,10 @@ Content-Type: application/json
 - `content` (required): message text, max 4000 characters
 - `username` (optional): override the bot's display name for this message (max 32 characters; control characters and `<` `>` are removed)
 - `avatar_url` (optional): override the bot's avatar for this message. It must be an `https://` link or one of this server's `/uploads/` files; anything else is dropped and the message posts with no avatar
-- `ephemeral` (optional): when `true`, deliver only to `recipient_id` and do not store in history
+- `ephemeral` (optional): when `true`, deliver only to `recipient_id` and do not store in history. In a forum it needs `thread_id`, since on its own it would start a topic
 - `recipient_id` (required when `ephemeral` is `true`): user id that should receive the private bot message
 - `reply_to` (optional): id of a message in the same channel to reply to
-- `thread_id` (optional): id of a top-level message in the bot's channel; the message is posted as a reply inside that thread (not combinable with `ephemeral`)
+- `thread_id` (optional): id of a top-level message in the bot's channel; the message is posted as a reply inside that thread, and with `ephemeral` only `recipient_id` sees it there
 - `silent` (optional): when `true`, the message makes no sound, pop-up or push for anyone; starting `content` with `@silent ` does the same
 
 Ephemeral example:
@@ -1718,7 +1718,7 @@ Response (regular): `{ "success": true, "message_id": 124 }` (plus `"thread_id":
 
 Response (ephemeral): `{ "success": true, "ephemeral": true, "message_id": -81923400213, "recipient_id": 42, "delivered": true }`
 
-An ephemeral message is never stored, so its `message_id` is negative. The person sees it until they reload or leave the channel. Its buttons and dropdowns work like any others, and the bot can change its text, embeds and components (see Editing Messages), for 15 minutes after it was last sent, clicked or changed, or until the server restarts.
+An ephemeral message is never stored, so its `message_id` is negative. The person sees it until they reload or leave the channel; in a thread, they see it if they have the thread open. Its buttons and dropdowns work like any others, and the bot can change its text, embeds and components (see Editing Messages), for 15 minutes after it was last sent, clicked or changed, or until the server restarts.
 
 ### Sending Files and Pictures
 
@@ -2056,7 +2056,7 @@ socket.on('new-message', ({ channelCode, message }) => { /* answer commands */ }
 
 From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id.
 
-**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. A click or a pick comes straight back over the bot's connection, with no callback URL:
+**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. They work the same in DMs and group chats with the bot, where only the people in the conversation can click them. There the bot encrypts its own text, as the app does, and it can be added to a group once it has published its encryption and signing keys. Embeds and components go beside the encrypted text unencrypted, so the server can read them. A click or a pick comes straight back over the bot's connection, with no callback URL:
 
 ```js
 socket.on('bot-interaction', ({ channelCode, interaction }) => {
@@ -2073,7 +2073,7 @@ socket.emit('edit-bot-parts', { messageId, components: [] }, (res) => { /* { suc
 
 As with a webhook's edit, a list given replaces the message's own, an empty list removes them, and a list left out stays as it is.
 
-**Ephemeral messages.** `send-message` with `ephemeral: true` and a `recipientId` shows the message to that member only, with its embeds, buttons and dropdowns, and never stores it. The bot gets its own copy as `new-message`, with the negative id it uses for `edit-message` and `edit-bot-parts`. Clicks come back as for any message, and only from that member. It works as described for webhooks above, and is refused in DMs, forums and threads.
+**Ephemeral messages.** `send-message` with `ephemeral: true` and a `recipientId` shows the message to that member only, with its embeds, buttons and dropdowns, and never stores it. The bot gets its own copy as `new-message` (`new-thread-message` in a thread), with the negative id it uses for `edit-message` and `edit-bot-parts`. Clicks come back as for any message, and only from that member. It works as described for webhooks above, in DMs, group chats, threads and forum topics too, where `send-thread-message` takes the same two fields. It cannot start a forum topic.
 
 ```js
 socket.emit('send-message', { code, replyTo, ephemeral: true, recipientId: 42, embeds, components });

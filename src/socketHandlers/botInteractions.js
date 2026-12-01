@@ -49,16 +49,17 @@ module.exports = function register(socket, ctx) {
     if (messageId < 0 && kept?.recipientId !== socket.user.id) return null;
     const room = kept && db.prepare('SELECT id AS channel_id, code, is_dm, role_gate FROM channels WHERE id = ?').get(kept.channelId);
     const msg = kept
-      ? room && { ...room, id: messageId, thread_id: null, is_webhook: kept.webhookId ? 1 : 0, webhook_id: kept.webhookId || null, user_id: kept.userId || null, is_bot: 1, kept }
+      ? room && { ...room, id: messageId, thread_id: kept.threadId || null, is_webhook: kept.webhookId ? 1 : 0, webhook_id: kept.webhookId || null, user_id: kept.userId || null, is_bot: 1, kept }
       : db.prepare(`
         SELECT m.id, m.thread_id, m.is_webhook, m.webhook_id, m.user_id, u.is_bot, c.id AS channel_id, c.code, c.is_dm, c.role_gate
         FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?
       `).get(messageId);
     const fromWebhook = !!(msg && msg.is_webhook && msg.webhook_id);
-    if (!msg || msg.is_dm || (!fromWebhook && !msg.is_bot)) return null;
+    if (!msg || (!fromWebhook && !msg.is_bot)) return null;
     const channel = { id: msg.channel_id, is_dm: msg.is_dm, role_gate: msg.role_gate };
     const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(msg.channel_id, socket.user.id);
-    if (!socket.user.isAdmin && (!member || !ctx.roleGateAllows(socket.user.id, channel))) return null;
+    // The admin reaches every channel, but a DM only its own people.
+    if ((!socket.user.isAdmin || msg.is_dm) && (!member || !ctx.roleGateAllows(socket.user.id, channel))) return null;
     return { ...msg, fromWebhook, channel };
   }
 
