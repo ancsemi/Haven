@@ -179,7 +179,6 @@ _restoreRefusedDraft(msg, always = false) {
   if (tooLong && d.selfDestruct && inputId === 'message-input') this._setSelfDestructArmed?.(true);
   input.focus();
 },
-// The reason goes right above the box the refused text is back in.
 _noticeRefusal(msg) {
   const box = this._refusedBox;
   this._refusedBox = null;

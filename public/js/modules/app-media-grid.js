@@ -390,7 +390,6 @@ async _flushComposerMedia({ payload, combine = false, partner = null, textSent =
   this._imageQueue = [];
   this._fileQueue = [];
   this._renderImageQueue?.();
-  // A refused caption brings its attachments back with it.
   if (combine && this._lastSendDraft?.code === code) {
     this._lastSendDraft.requeue = () => {
       this._imageQueue = [...images, ...(this._imageQueue || [])];
@@ -437,7 +436,6 @@ async _sendMediaGroups({ code, files, text = '', base = {}, partner = null, pref
     let body = [ownText, ...lines].filter(Boolean).join('\n');
     if (!body) { if (this._uploadsCancelled) break; continue; }
     if (prefix && !ownText) body = prefix + body;
-    // Uploads can outlast the give-back window, so it starts when the text goes.
     if (ownText && this._lastSendDraft) this._lastSendDraft.at = Date.now();
     if (thread) {
       const replyTo = first ? thread.replyTo : null;

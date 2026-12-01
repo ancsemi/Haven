@@ -1168,7 +1168,6 @@ _startEditMessage(msgEl, msgId) {
       return;
     }
     if (newContent === rawText) return cancel();
-    // An edit auto-mod refuses opens again with what was typed.
     const typed = textarea.value;
     this._lastEditDraft = { at: Date.now(), reopen: () => {
       if (!msgEl.isConnected || msgEl.classList.contains('editing')) return null;
