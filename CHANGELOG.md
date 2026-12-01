@@ -28,7 +28,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
-- Security: updated two libraries Haven is built on after advisories published on 2026-12-01. One of them (engine.io, the live connection layer) let a single bad request take a server down. Updating is recommended for every server.
 - After a large import every channel could stay slow to load, the small ones too. The server read through every message in the database every 10 seconds (to find burn-after-reading messages that were due), again for each channel list, and again for Mark all as read, and answered nothing else meanwhile. All three now go straight to the rows they need; on a 1.7 million message test database they went from 90 to 350 milliseconds each to under 1 millisecond. The new index is built once at the first start after updating (thanks Amnibro, #5970).
 - Search `from:` only offered the people currently online, so you could not pick anyone else. The picker now lists recent message authors first, then every other member of the channel, type-ahead covers the whole list, and picking someone whose display name has spaces finds their messages (thanks Amnibro, #5969).
 - Calendar channels follow the rules messages do: someone in a timeout or still in the new-account wait cannot add events, answers are rate limited, and a calendar cannot be merged into another channel (that would have deleted its events without a word).
@@ -38,6 +37,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Invisible direction-override characters could make a message show its text in a different order than it was written, so a file whose name really ends in .exe could read as .pdf. Messages now ignore those characters.
 - The server you are on has a ring around its icon in the server rail, so you can tell which one it is when the icons are fully opaque squares (#5933, asked for by QUAKEMAN).
 - A muted channel no longer lights the @ button, a category's dot or collapsed count, a parent channel's dot or a tag row's count. Its own row can still show its count. Mentions in a muted channel were already left out live; the @ button now leaves them out when the channel list loads too.
+
+## [4.31.1] - 2026-12-01
+
+### Fixed
+- Security: updated two libraries Haven is built on after advisories published on 2026-12-01. One of them (engine.io, the live connection layer) let a single bad request take a server down. Updating is recommended for every server.
 
 ## [4.31.0] - 2026-11-30
 
