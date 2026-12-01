@@ -906,6 +906,7 @@
     "message_btn": "Nachricht",
     "profile_roles_label": "Rollen",
     "member_since_label": "Mitglied seit",
+    "previously_known_as": "Früher bekannt als",
     "streaming_live": "LIVE",
     "streaming_no_viewers": "Streamt",
     "streaming_viewers_one": "Streamt · {{count}} Zuschauer",

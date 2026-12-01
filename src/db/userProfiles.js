@@ -1,6 +1,7 @@
 'use strict';
 
 const { parseBorderTransform, sanitizeBorderTransform, cleanHexColor, cleanProfileTheme, profileLinksFromRow, isValidUploadPath } = require('../socketHandlers/helpers');
+const { readBlockedNames, blockedWordIn } = require('../blockedNames');
 
 function readProfile(db, userId) {
   return db.prepare(`
@@ -196,7 +197,25 @@ function conflictingDisplayName(db, userId, name) {
 }
 
 function setDisplayName(db, userId, name) {
-  return db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, userId);
+  const current = '(SELECT LOWER(COALESCE(display_name, username)) FROM users WHERE id = ?)';
+  const steps = [
+    [`DELETE FROM display_name_history WHERE user_id = ? AND (LOWER(name) = LOWER(?) OR LOWER(name) = ${current})`, userId, name, userId],
+    ['INSERT INTO display_name_history (user_id, name) SELECT id, COALESCE(display_name, username) FROM users WHERE id = ? AND LOWER(COALESCE(display_name, username)) <> LOWER(?)', userId, name],
+    ['DELETE FROM display_name_history WHERE user_id = ? AND id NOT IN (SELECT id FROM display_name_history WHERE user_id = ? ORDER BY id DESC LIMIT 5)', userId, userId],
+    ['UPDATE users SET display_name = ? WHERE id = ?', name, userId],
+  ];
+  const run = ([sql, ...args]) => db.prepare(sql).run(...args);
+  return db.kind === 'postgres' ? steps.reduce((done, step) => done.then(() => run(step)), Promise.resolve()) : steps.map(run).pop();
+}
+
+async function pastNames(db, userId) {
+  const rows = await db.prepare(`
+    SELECT h.name FROM display_name_history h JOIN users u ON u.id = h.user_id
+    WHERE h.user_id = ? AND LOWER(h.name) <> LOWER(COALESCE(u.display_name, u.username))
+    ORDER BY h.id DESC LIMIT 5
+  `).all(userId);
+  const words = await readBlockedNames(db);
+  return rows.map(row => row.name).filter(name => !blockedWordIn(name, words));
 }
 
 function dmPartners(db, userId) {
@@ -212,5 +231,5 @@ module.exports = {
   readProfile, profileServerRoles, profileChannel, profileChannelRoles, mergeProfileRoles, visibleProfileRoles, profileCard,
   avatarShape, animationMode, borderFit, setAvatarShape, setAnimationMode, setBorderFit, setBio, setBannerColor, setProfileTheme, setProfileLinks,
   cleanBirthday, birthdayForUpdate, birthdayChange, setBirthday,
-  lockAccountNames, displayNameForUpdate, conflictingDisplayName, setDisplayName, dmPartners,
+  lockAccountNames, displayNameForUpdate, conflictingDisplayName, setDisplayName, pastNames, dmPartners,
 };
