@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
+## [4.31.1] - 2026-12-01
+
+### Fixed
+- Security: updated two libraries Haven is built on after advisories published on 2026-12-01. One of them (engine.io, the live connection layer) let a single bad request take a server down. Updating is recommended for every server.
+
 ## [4.31.0] - 2026-11-30
 
 ### Added
