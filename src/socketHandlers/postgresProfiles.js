@@ -84,6 +84,7 @@ function createPostgresProfiles({ io, db, permissions, presence, channelMembers,
       socket.emit('user-profile', {
         ...profile.profileCard(row, user.id, online),
         roles: profile.visibleProfileRoles(roles, seesHidden), badges, activity: null,
+        pastNames: await profile.pastNames(db, row.id),
       });
     });
 

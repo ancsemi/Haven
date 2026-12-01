@@ -1113,6 +1113,7 @@
     "message_btn": "Wiadomość",
     "profile_roles_label": "Role",
     "member_since_label": "Członek od",
+    "previously_known_as": "Wcześniej znany jako",
     "birthday_today": "{{date}} (dziś)",
     "birthday_in_days_one": "{{date}} (za {{count}} dzień)",
     "birthday_in_days_other": "{{date}} (za {{count}} dni)",

@@ -823,6 +823,10 @@ _profileLinksHtml(list) {
   const links = this._cleanProfileLinks(list);
   return links.length ? `<div class="profile-popup-links">${links.map((l) => `<a class="profile-link-btn" href="${this._escapeHtml(l.url)}" target="_blank" rel="noopener noreferrer" data-masked-link title="${this._escapeHtml(l.url)}"><span class="profile-link-label">${this._escapeHtml(l.label)}</span><span class="profile-link-host">${this._escapeHtml(new URL(l.url).host)}</span></a>`).join('')}</div>` : '';
 },
+_profilePastNamesHtml(names) {
+  return names?.length ? `<details class="profile-past-names"><summary class="profile-popup-section-label">${t('users.previously_known_as')}</summary><ul>${names.map(n => `<li dir="auto">${this._escapeHtml(n)}</li>`).join('')}</ul></details>` : '';
+},
+
 _showProfilePopup(profile) {
   // If this was a hover-triggered popup but the mouse already left, abort
   if (this._isHoverPopup && !this._hoverTarget) return;
@@ -908,6 +912,7 @@ _showProfilePopup(profile) {
         <span class="profile-popup-displayname">${this._birthdayMarkHtml(profile.birthday)}${this._escapeHtml(profile.displayName)}</span>
         <span class="profile-popup-username">@${this._escapeHtml(profile.username)}</span>
       </div>
+      ${this._profilePastNamesHtml(profile.pastNames)}
       <div id="profile-popup-status-slot">${statusTextHtml}</div>
       ${bioHtml}
       ${this._profileLinksHtml(profile.profileLinks)}
@@ -938,6 +943,7 @@ _showProfilePopup(profile) {
 
   // Position near the anchor element
   this._positionProfilePopup(popup);
+  popup.querySelector('.profile-past-names')?.addEventListener('toggle', () => this._positionProfilePopup(popup));
 
   // On the member's birthday the card opens to a shower of 🎉. A hover preview
   // holds it until it is clicked open (_promoteHoverPopup).
