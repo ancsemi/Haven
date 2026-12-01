@@ -22,13 +22,25 @@ async function postingSettings(db) {
   return { ...automod.DEFAULTS, ...Object.fromEntries(rows.map(row => [row.key, row.value])) };
 }
 
-async function checkText(db, text, user, saved, { surface, effectiveLevel, markdown = false }) {
+async function textRefusal(db, text, user, saved, { surface, effectiveLevel, markdown = false }) {
   if (!text || user.isAdmin || saved.automod_enabled !== 'true') return;
   const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
   const verdict = automod.checkTextWithSettings(text, {
     isAdmin: user.isAdmin, createdAt: user.createdAt, effectiveLevel, surface, markdown,
   }, saved, domains);
-  if (!verdict.ok) throw new Error(verdict.message);
+  return verdict.ok ? null : verdict.message;
+}
+
+async function checkText(...args) {
+  const refusal = await textRefusal(...args);
+  if (refusal) throw new Error(refusal);
+}
+
+async function creationTopicRefusal(tx, user, perms, channelId, topic) {
+  if (user.isAdmin) return;
+  const saved = await postingSettings(tx);
+  const effectiveLevel = saved.automod_enabled === 'true' ? await perms.getUserEffectiveLevel(user.id, channelId) : 0;
+  return textRefusal(tx, topic, user, saved, { surface: 'channel', effectiveLevel });
 }
 
 function refuseYoungAccount(socket, saved, effectiveLevel) {
@@ -282,4 +294,4 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   };
 }
 
-module.exports = { createPostgresPosting, postingSettings, checkText };
+module.exports = { createPostgresPosting, postingSettings, checkText, creationTopicRefusal };

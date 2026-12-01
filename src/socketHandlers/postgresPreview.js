@@ -4,13 +4,13 @@
 // SQLite socket runtime keeps its existing atomic write paths and workers.
 const crypto = require('crypto');
 const path = require('path');
-const { verifyTokenAsync } = require('../auth');
+const { verifyTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
 const { parseBorderTransform, profileLinksFromRow, utcStamp, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
-const { createPostgresPosting } = require('./postgresPosting');
+const { createPostgresPosting, creationTopicRefusal } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, emitThreadRead, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
@@ -24,6 +24,7 @@ const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
 const { registerGroupDms } = require('./groupDms');
+const registerChannelStructure = require('./channelStructure');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { registerRoleViews } = require('./roleViews');
@@ -426,6 +427,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
 
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
+    registerChannelStructure(socket, { io, db, broadcastChannelLists, generateChannelCode, creationTopicRefusal }, on);
     registerRoleViews(socket, on, db, permissions);
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);

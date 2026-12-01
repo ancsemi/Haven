@@ -1,24 +1,8 @@
 'use strict';
 
 const createPermissions = require('./asyncPermissions');
-const { transactionSteps } = require('../db/transactionSteps');
+const { transactionSteps, serializableSteps } = require('../db/transactionSteps');
 const writeAudit = require('../db/postgres/audit');
-
-// Keep authorization, the action and its history on the same snapshot. A
-// competing case/mute/ban or a rank change can force PostgreSQL to retry.
-// The generator only returns its socket effects, so a retry never sends twice.
-async function writePostgres(db, work) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await transactionSteps(db, function* (tx) {
-        yield tx.exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
-        return yield* work(tx);
-      });
-    } catch (err) {
-      if (attempt >= 3 || (err.code !== '40001' && err.code !== '40P01')) throw err;
-    }
-  }
-}
 
 function createModerationEvents(socket, ctx, on) {
   const { db } = ctx;
@@ -62,7 +46,7 @@ function createModerationEvents(socket, ctx, on) {
       };
       function execute() {
         try {
-          const result = pg && !readOnly ? writePostgres(db, run) : transactionSteps(db, run, { readOnly });
+          const result = pg && !readOnly ? serializableSteps(db, run) : transactionSteps(db, run, { readOnly });
           return pg ? result.then(finish).catch(failed) : finish(result);
         } catch (err) { return failed(err); }
       }

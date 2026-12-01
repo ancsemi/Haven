@@ -31,4 +31,19 @@ function transactionSteps(db, work, { readOnly = false } = {}) {
   });
 }
 
-module.exports = { runSync, transactionSteps };
+// PostgreSQL may retry a write when a competing transaction changes the rows
+// or range that authorized it. Deliver socket effects only after this resolves.
+async function serializableSteps(db, work) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await transactionSteps(db, function* (tx) {
+        yield tx.exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+        return yield* work(tx);
+      });
+    } catch (err) {
+      if (attempt >= 3 || (err.code !== '40001' && err.code !== '40P01')) throw err;
+    }
+  }
+}
+
+module.exports = { runSync, transactionSteps, serializableSteps };
