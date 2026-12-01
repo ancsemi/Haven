@@ -195,6 +195,8 @@
       "add_all_hint": "(todos entram automaticamente)",
       "forum_channel": "Fórum",
       "forum_hint": "(cada mensagem abre um tópico)",
+      "calendar_channel": "Calendário",
+      "calendar_hint": "(eventos do mês em vez de mensagens)",
       "hours": "horas",
       "channels": "Canais",
       "direct_messages": "Mensagens diretas",
@@ -217,6 +219,7 @@
     },
     "theme": {
       "title": "Tema",
+      "seasonal": "Sazonais",
       "layout": "Layout",
       "effect_overlay": "Sobreposição de efeitos",
       "braid_layout": "Layout Braid",
@@ -245,7 +248,26 @@
       "ocean_depth": "Profundezas do oceano",
       "cross_light": "Luz da cruz",
       "stained_glass": "Vitral",
-      "divine_radiance": "Radiância divina"
+      "divine_radiance": "Radiância divina",
+      "picker": {
+        "search": "Buscar temas",
+        "no_match": "Nenhum tema corresponde à sua busca.",
+        "results": "Temas encontrados: {{count}}",
+        "section_community": "Comunidade",
+        "section_available": "Disponíveis para publicação",
+        "section_builtin": "Haven",
+        "available_hint": "Só quem gerencia o servidor vê estes temas. Ative a opção de um tema para exibi-lo no seletor de todos.",
+        "card_by": "{{name}} por {{author}}",
+        "publish_label": "Publicar {{name}} para todos",
+        "publish": "Publicar",
+        "publish_mode": "Publicar",
+        "publish_mode_hint": "Mostrar os temas que você pode publicar e as opções para ativá-los",
+        "published": "Publicado",
+        "published_hint": "Publicado: todos podem escolher este tema",
+        "unpublished_hint": "Não publicado: só quem gerencia o servidor pode ver este tema",
+        "published_toast": "{{name}} agora aparece no seletor de temas de todos",
+        "unpublished_toast": "{{name}} foi removido do seletor de temas de todos"
+      }
     },
     "actions": {
       "logout": "Sair",
@@ -328,7 +350,9 @@
       "voice_btn": "Gravar mensagem de voz",
       "plus_btn": "Mais",
       "burn_btn": "Autodestruição após leitura (somente DM)",
-      "burn_btn_armed": "Autodestruição ativada. A próxima mensagem desaparecerá 30 s após ser visualizada"
+      "burn_btn_armed": "Autodestruição ativada. A próxima mensagem desaparecerá 30 s após ser visualizada",
+      "self_destruct_btn": "Mensagem autodestrutiva",
+      "self_destruct_btn_armed": "Autodestruição ativada. A próxima mensagem será excluída automaticamente."
     },
     "profile": {
       "login_username": "Seu nome de usuário de login",
@@ -450,7 +474,9 @@
     "burn_done": "Mensagem destruída",
     "burn_pending_tooltip": "Autodestrói {{seconds}}s depois que o destinatário visualizar",
     "burn_reveal_hint": "({{seconds}}s após visualizar)",
-    "new_messages": "NOVAS MENSAGENS"
+    "new_messages": "NOVAS MENSAGENS",
+    "self_destructing": "Exclusão automática {{time}}",
+    "self_destruct_no_reply": "Não é possível responder a mensagens autodestrutivas nem citá-las."
   },
   "utils": {
     "today_at": "Hoje às {{time}}",
@@ -1454,7 +1480,8 @@
       "backup": "Backup",
       "audit_log": "Registro de auditoria",
       "extension_updates": "Atualizações de extensões",
-      "whats_new": "Novidades"
+      "whats_new": "Novidades",
+      "call_settings": "Voz e vídeo"
     },
     "pages": {
       "look": "Aparência",
@@ -2842,6 +2869,22 @@
       "off": "Nunca",
       "hint": "Um número de versão tem três partes: uma grande atualização muda a primeira, recursos novos a segunda e correções a terceira. Quando uma parte sublinhada muda, aparecem as notas da versão. Salvo neste dispositivo.",
       "show_now": "Ver as novidades desta versão"
+    },
+    "call": {
+      "title": "Voz e vídeo",
+      "hint": "Estas configurações ficam neste dispositivo. As alterações valem na próxima chamada ou imediatamente se você já estiver em uma.",
+      "test_mic": "Testar microfone",
+      "stop_mic": "Parar teste do microfone",
+      "hear_myself": "Ouvir minha voz durante o teste do microfone",
+      "hear_myself_hint": "Use fones de ouvido para evitar microfonia. Você ouve sua voz como ela seria transmitida em uma chamada, com a redução de ruído que você configurou. O cancelamento de eco fica pausado durante o teste para evitar cortes na sua voz. O teste não reproduz som enquanto o áudio da chamada estiver silenciado para você.",
+      "test_camera": "Testar câmera",
+      "stop_camera": "Parar teste da câmera",
+      "mic_missing": "O microfone escolhido não foi encontrado. O teste está usando o microfone padrão.",
+      "camera_missing": "A câmera escolhida não foi encontrada. A imagem exibida é da câmera padrão.",
+      "output_missing": "O alto-falante escolhido não foi encontrado. O áudio do teste será reproduzido no dispositivo de saída padrão.",
+      "camera_in_call": "Sua câmera já está ligada na chamada. Desligue-a na chamada para testá-la aqui.",
+      "permission_denied": "O navegador não tem permissão para usar este dispositivo. Conceda a permissão nas configurações do site e tente novamente.",
+      "preview_failed": "Não foi possível acessar este dispositivo. Talvez ele esteja sendo usado por outro aplicativo."
     }
   },
   "modals": {
@@ -3680,6 +3723,17 @@
       "forum_mirrors": "Cada publicação e resposta",
       "no_matching_forum": "O bot não enxerga nenhum canal de fórum neste servidor",
       "no_matching_chat": "O bot não enxerga nenhum canal de texto neste servidor"
+    },
+    "self_destruct": {
+      "title": "Mensagem autodestrutiva",
+      "hint": "A mensagem e todos os anexos serão excluídos automaticamente no prazo indicado abaixo. Assim como nas demais mensagens excluídas, um administrador ainda pode recuperar os anexos por um breve período.",
+      "amount_label": "Prazo para exclusão",
+      "unit_label": "Unidade de tempo",
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "preview": "Exclusão em {{time}}",
+      "invalid": "Informe um prazo de 30 segundos a 24 horas.",
+      "send": "Enviar"
     }
   },
   "context_menu": {
@@ -3712,6 +3766,41 @@
       "delete": "Excluir DM",
       "mark_read": "Marcar como lida"
     }
+  },
+  "calendar": {
+    "previous_month": "Mês anterior",
+    "next_month": "Próximo mês",
+    "today": "Hoje",
+    "add_event": "Adicionar evento",
+    "loading": "Carregando eventos…",
+    "load_failed": "Não foi possível carregar o calendário",
+    "save_failed": "Não foi possível salvar. Tente novamente",
+    "more": "Mais {{count}}",
+    "empty": "Nenhum evento neste mês.",
+    "empty_can_add": "Nenhum evento neste mês. Escolha um dia para adicionar um evento.",
+    "all_day": "Dia inteiro",
+    "going": "Vou",
+    "maybe": "Talvez",
+    "declined": "Não posso ir",
+    "going_count": "Confirmações: {{count}}",
+    "your_answer": "Sua resposta",
+    "added_by": "Adicionado por {{name}}",
+    "edit": "Editar",
+    "delete": "Excluir",
+    "delete_title": "Excluir \"{{title}}\"?",
+    "delete_body": "O evento e todas as respostas serão excluídos permanentemente.",
+    "new_event": "Novo evento",
+    "edit_event": "Editar evento",
+    "title": "Título",
+    "starts": "Início",
+    "ends": "Fim",
+    "location": "Local",
+    "description": "Detalhes",
+    "color": "Cor",
+    "color_default": "Cor padrão",
+    "save": "Salvar",
+    "need_title": "Dê um título ao evento",
+    "need_date": "Escolha uma data"
   },
   "channel_functions": {
     "voice": "Voz",
@@ -3757,6 +3846,8 @@
     "read_only_hint": "Somente membros com permissão podem enviar mensagens",
     "forum": "Fórum",
     "forum_hint": "Cada mensagem é um tópico. Respostas vão para o tópico e jogam ele de volta para o fim mais recente do canal",
+    "calendar": "Calendário",
+    "calendar_hint": "Exibe os eventos do mês em vez de mensagens. Os membros podem adicionar eventos e indicar se vão participar.",
     "private": "Privado",
     "private_hint": "Só membros veem este canal. Ligar mantém todo mundo que já está dentro; desligar abre para o servidor inteiro, com histórico junto",
     "default_role": "Cargo padrão",

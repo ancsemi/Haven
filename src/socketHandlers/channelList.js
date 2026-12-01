@@ -8,6 +8,7 @@ const { groupHistoryFloor, groupHistoryFloorAsync } = require('../groupHistory')
 const forumUnread = require('../forumUnread');
 const { unreadMentionsQuery } = require('../mentionFilter');
 const automod = require('../automod');
+const { latestByChannelSql } = require('../db/readPositions');
 const createPermissions = require('./permissions');
 const createAsyncPermissions = require('./asyncPermissions');
 
@@ -155,7 +156,7 @@ module.exports = function createChannelLists({ db, userHasPermission, roleGateAl
       const unknown = shared ? channelIds.filter(id => !shared.latest.has(id)) : channelIds;
       if (unknown.length) {
         const latestRows = db.prepare(
-          `SELECT channel_id, MAX(id) as latest_id FROM messages WHERE channel_id IN (${unknown.map(() => '?').join(',')}) AND thread_id IS NULL GROUP BY channel_id`
+          latestByChannelSql(unknown.length)
         ).all(...unknown);
         if (shared) unknown.forEach(id => shared.latest.set(id, 0));
         latestRows.forEach(r => { latestMap[r.channel_id] = r.latest_id; if (shared) shared.latest.set(r.channel_id, r.latest_id); });
@@ -454,7 +455,7 @@ module.exports = function createChannelLists({ db, userHasPermission, roleGateAl
       const unknown = shared ? channelIds.filter(id => !shared.latest.has(id)) : channelIds;
       if (unknown.length) {
         const latestRows = await driver.prepare(
-          `SELECT channel_id, MAX(id) as latest_id FROM messages WHERE channel_id IN (${unknown.map(() => '?').join(',')}) AND thread_id IS NULL GROUP BY channel_id`
+          latestByChannelSql(unknown.length)
         ).all(...unknown);
         if (shared) unknown.forEach(id => shared.latest.set(id, 0));
         latestRows.forEach(r => { latestMap[r.channel_id] = r.latest_id; if (shared) shared.latest.set(r.channel_id, r.latest_id); });

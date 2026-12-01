@@ -30,6 +30,8 @@ docker pull ghcr.io/ancsemi/haven:latest
 docker run -d -p 3000:3000 -v haven_data:/data ghcr.io/ancsemi/haven:latest
 ```
 
+The same image is on Docker Hub as `ancsemi/haven`, with the same tags. Use that name if your NAS or container app only searches and updates from Docker Hub (Synology Container Manager, for example).
+
 **Option B: Build from source**:
 ```bash
 git clone https://github.com/ancsemi/Haven.git
@@ -341,11 +343,13 @@ The first start after updating also goes through files uploaded before this exis
 
 1. Click the **⚙️ Settings** button in the sidebar
 2. In the **Avatar** section, click **Upload**
-3. Choose an image (max 2 MB; JPEG, PNG, GIF, or WebP)
+3. Choose an image (JPEG, PNG, GIF, or WebP; 2 MB at most unless the admin changed the limit in **Settings → Uploads & Limits**)
 4. Pick a shape: ⚪ Circle, ⬜ Square, ⬡ Hexagon, or ◇ Diamond
 5. Click **Save**
 
 Your avatar and shape are visible to everyone in messages and the member list. Each user's shape is stored independently.
+
+You can also pick a picture when you create your account: the **Register** form has an optional **Profile Picture** field, with the server's size limit shown under it. It is uploaded as soon as the account exists. If the server refuses it, the account is still created and you can add a picture here instead.
 
 ### Removing Your Avatar
 
@@ -1489,6 +1493,13 @@ be handed to others through the role system, one permission at a time.
 - **Guests**: an optional "Join as Guest" button on the login page. Guests pick a
   username, get a temporary account with no password, see only the channels you
   whitelist, cannot DM, and are deleted when they disconnect
+- **Welcome message**: posted in every channel you turned welcome messages on
+  for when someone creates an account. `{user}` is their username, which links
+  to their profile card while the account exists, and `{total}` is how many
+  members the server has with them (bots and guests not counted). Tick
+  **Attach profile picture** to show the picture they picked on the sign up
+  form above it; the message links that same upload and keeps it if they
+  change pictures later
 - **Uploads & limits**: max upload size (25 MB by default, raise it as far as your
   disk allows), attachments per message (10 by default), max message length,
   per-member storage usage
@@ -1499,6 +1510,34 @@ be handed to others through the role system, one permission at a time.
   they are removed for good (a week by default)
 - **Server updates**: check for a new Haven release and apply it in place. Haven
   takes a pre-update backup and restarts itself
+
+---
+
+## Terms of Service and the 18+ Checkbox
+
+Anyone making an account on a Haven server ticks two boxes: that they are 18
+or older, and that they accept the Terms of Service. People who host their own
+server often ask what that text is and who it is from, so:
+
+- **The terms come with the software, not from a company.** Nobody at Haven
+  runs your server, can see it, or can act on it. The text says so: the
+  "server operator" (you) is the one who stores the data, sets the rules and
+  can remove content or accounts. The developers only provide the software.
+- **What it does.** It tells the people who join that the software comes with
+  no warranty, that they are responsible for what they post, and that the
+  operator, not Haven, is who they are dealing with. That protects you as the
+  host as much as it protects the project.
+- **It cannot change behind your back.** The text is part of the Haven version
+  you installed. It only changes when you install an update that contains new
+  terms, and the changelog says when that happens.
+- **Your own rules go on top.** Settings > Admin > Terms of Service lets you
+  add your own terms. They are shown above the built-in ones on the login
+  page.
+- **The 18+ checkbox** is part of account creation on every server and is not
+  a setting.
+
+The full text is on the login page: click "Terms of Service" under the
+checkboxes.
 
 ---
 

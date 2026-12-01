@@ -391,6 +391,7 @@ function initDatabase() {
     'INSERT OR IGNORE INTO server_settings (key, value) VALUES (?, ?)'
   );
   insertSetting.run('member_visibility', 'online');  // 'all', 'online', 'none'
+  insertSetting.run('member_list_needs_permission', 'false'); // src/memberView.js
   insertSetting.run('cleanup_enabled', 'false');       // auto-cleanup toggle
   insertSetting.run('cleanup_max_age_days', '0');      // delete messages older than N days (0 = disabled)
   insertSetting.run('cleanup_max_size_mb', '0');       // delete oldest messages when DB exceeds N MB (0 = disabled)
@@ -1668,6 +1669,14 @@ function initDatabase() {
   // it a GROUP BY over a few large channels scans every row: 15.7 s -> 0.5 s on
   // ~1M messages.
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_channel_top ON messages(channel_id, id) WHERE thread_id IS NULL");
+  // A channel's messages in the order they are shown (time, then id), so a
+  // page is read straight off the index instead of sorting the whole channel.
+  // Built once; on a server with millions of messages that takes a moment.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_channel_feed'").get()) {
+    const started = Date.now();
+    db.exec("CREATE INDEX IF NOT EXISTS idx_messages_channel_feed ON messages(channel_id, created_at, id) WHERE thread_id IS NULL");
+    if (Date.now() - started > 2000) console.log(`[db] Built the message order index in ${Math.round((Date.now() - started) / 1000)}s (one time)`);
+  }
   // ── Migration: forum topics carry a title and tags ──────
   for (const col of [
     { name: 'title', sql: "ALTER TABLE messages ADD COLUMN title TEXT DEFAULT NULL" },
@@ -1688,6 +1697,7 @@ function initDatabase() {
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_destruct_at ON messages(destruct_at) WHERE destruct_at IS NOT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_messages_burning ON messages(burning_started_at) WHERE burning_started_at IS NOT NULL");
   // Silent messages: no sound, pop-up or push for anyone (src/silentMessages.js).
   addColumn('messages', 'silent', 'INTEGER NOT NULL DEFAULT 0');
   // Upload tags limited to a role (src/uploadTagRoles.js, #5751). No foreign
