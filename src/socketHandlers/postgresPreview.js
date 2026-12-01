@@ -24,6 +24,8 @@ const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
 const { registerGroupDms } = require('./groupDms');
+const registerModCases = require('./modCases');
+const registerModerationReview = require('./moderationReview');
 const { registerRoleViews } = require('./roleViews');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
@@ -51,6 +53,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const viewers = new Map();
   const floods = new Map();
   const groupState = { groupInviteLog: new Map() };
+  const moderation = { io, db, timeoutChanges: new Map() };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
@@ -423,6 +426,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
     registerRoleViews(socket, on, db, permissions);
+    registerModCases(socket, moderation, on);
+    registerModerationReview(socket, moderation, on);
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
@@ -473,12 +478,6 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
     const codes = await db.prepare('SELECT COUNT(*) AS c FROM account_recovery_codes WHERE user_id = ? AND used = 0').get(socket.user.id);
     const pref = await db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'recovery_notice_seen'").get(socket.user.id);
     socket.emit('recovery-notice-state', { show: !codes.c && pref?.value !== 'true' });
-  });
-  on('get-pending-warnings', async (_data, callback) => {
-    if (typeof callback !== 'function') return;
-    const rows = await db.prepare(`SELECT id, reason, created_at FROM mod_cases
-      WHERE user_id = ? AND type = 'warn' AND seen_at IS NULL AND revoked_at IS NULL ORDER BY id`).all(socket.user.id);
-    callback({ ok: true, warnings: rows.map(row => ({ id: row.id, reason: row.reason, createdAt: row.created_at })) });
   });
   on('get-invite-codes', async () => {
     const all = await canManage();

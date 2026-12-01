@@ -93,6 +93,9 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   async function checkChannelPosting(tx, socket, channel, permissions, saved) {
     const user = socket.user;
     if (!channel.is_dm) {
+      // Timeout changes lock this account through commit. Once we hold the
+      // shared lock, the mute read and the room or thread insert stay together.
+      await tx.prepare('SELECT id FROM users WHERE id = ? FOR SHARE').get(user.id);
       const mute = muteNotice(await getActiveMute(tx, user.id));
       if (mute) throw new Error(mute);
     }

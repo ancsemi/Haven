@@ -1546,6 +1546,134 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.deepEqual(await ack(adminSock, { code: dm.code, confirmed: true }), { success: true });
     assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE action = 'dm_delete' AND target_id = ?").get(dm.id));
   });
+  await t.test('moderation records, timeouts and ban reviews use server-wide permissions', async st => {
+    const [staff, member, peer, banned] = await Promise.all(['CaseStaff', 'CaseMember', 'CasePeer', 'CaseBanned'].map(fixtureAccount));
+    const admin = (await connect(adminAccount.token)).socket;
+    const [mod, secondMod, target, secondTarget, scoped] = await Promise.all(
+      [staff, staff, member, member, peer].map(async u => (await connect(u.token)).socket));
+    st.after(() => { for (const s of [admin, mod, secondMod, target, secondTarget, scoped]) s.disconnect(); });
+    const ask = (s, event, data = {}) => s.timeout(10000).emitWithAck(event, data);
+    const { id: role } = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Case staff', 40, 'server') RETURNING id").get();
+    for (const perm of ['kick_user', 'ban_user', 'mute_user']) {
+      await db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)').run(role, perm);
+    }
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)');
+    await assign.run(staff.id, role, null);
+    await assign.run(peer.id, role, room.id);
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(room.id, member.id);
+    const who = { userId: member.id };
+
+    await st.test('warnings are delivered once per device and notes and actor names stay private', async () => {
+      assert.equal((await ask(scoped, 'warn-user', { ...who, reason: 'scoped' })).ok, false);
+      assert.equal((await ask(mod, 'warn-user', { userId: adminAccount.user.id, reason: 'rank' })).ok, false);
+      await db.prepare(`INSERT INTO mod_cases (user_id, type, reason, severity, created_at, seen_at)
+        VALUES (?, 'warn', 'expired points', 10, CURRENT_TIMESTAMP - INTERVAL '91 days', CURRENT_TIMESTAMP)`).run(member.id);
+      const reasons = ['first warning', 'second warning'];
+      const deliveries = [target, secondTarget].flatMap(s => reasons.map(reason => packet(s, 'mod-warning', w => w.reason === reason)));
+      const [first, second, ...arrived] = await Promise.all([
+        ...[mod, secondMod].map((s, i) => ask(s, 'warn-user', { ...who, reason: reasons[i], severity: 4 })),
+        ...deliveries,
+      ]);
+      assert.ok(first.ok && second.ok);
+      assert.deepEqual([first.points, second.points].sort((a, b) => a - b), [4, 8]);
+      assert.deepEqual(arrived.map(w => w.id), [first.id, second.id, first.id, second.id]);
+      assert.ok((await ask(mod, 'add-mod-note', { ...who, text: 'staff note' })).ok);
+      const own = await ask(target, 'get-mod-history', who);
+      assert.equal(own.points, 8);
+      assert.equal(own.pointsDays, 90);
+      assert.ok(own.cases.every(c => c.type === 'warn' && !('actor' in c) && !('revokedBy' in c)));
+      assert.deepEqual([own.canAdd, own.canRevoke], [false, false]);
+      const staffView = await ask(mod, 'get-mod-history', who);
+      assert.deepEqual([staffView.canAdd, staffView.canRevoke], [true, true]);
+      assert.equal(staffView.cases.find(c => c.type === 'note').actor, staff.username);
+      assert.equal((await ask(scoped, 'get-mod-history', who)).ok, false);
+      assert.equal((await ask(target, 'revoke-mod-case', { id: first.id })).ok, false);
+      mod.emit('ack-mod-warning', { id: first.id });
+      await drain(mod);
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings.map(w => w.id),
+        [first.id, second.id].sort((a, b) => a - b));
+      target.emit('ack-mod-warning', { id: first.id });
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings.map(w => w.id), [second.id]);
+      assert.ok((await ask(mod, 'revoke-mod-case', { id: second.id })).ok);
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings, []);
+      const remaining = await ask(mod, 'get-mod-history', who);
+      assert.equal(remaining.points, 4);
+      assert.equal(remaining.cases.find(c => c.id === second.id).revokedBy, staff.username);
+      const adminNote = await ask(admin, 'add-mod-note', { ...who, text: 'admin note' });
+      assert.match((await ask(mod, 'revoke-mod-case', { id: adminNote.id })).error, /equal or higher rank/);
+      const logged = await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE target_id = ? AND action = 'user_warn'").get(member.id);
+      assert.equal(logged.n, 2);
+    });
+
+    await st.test('active timeouts block posts and concurrent lifts produce one reversal', async () => {
+      assert.match(await emit(scoped, 'mute-user', 'error-msg', who), /permission/);
+      const notice = packet(target, 'muted');
+      assert.match(await emit(admin, 'mute-user', 'error-msg', { ...who, reason: 'cool down', duration: 0 }), /10 min timeout/);
+      assert.deepEqual(await notice, { duration: 10, reason: 'cool down' });
+      assert.match(await emit(mod, 'unmute-user', 'error-msg', who), /placed by an admin/);
+      assert.match(await emit(target, 'send-message', 'error-msg', { code: room.code, content: 'timed out' }), /timeout/);
+      assert.equal((await emit(admin, 'unmute-user', 'toast', who)).type, 'success');
+      await emit(mod, 'mute-user', 'error-msg', { ...who, duration: 2 });
+      const replies = await Promise.all([mod, secondMod].map(s => emit(s, 'unmute-user', 'toast', who)));
+      assert.deepEqual(replies.map(r => r.type).sort(), ['info', 'success']);
+      const history = await ask(target, 'get-mod-history', who);
+      assert.deepEqual(history.cases.filter(c => c.type === 'mute').map(c => c.durationMinutes).sort((a, b) => a - b), [2, 10]);
+      assert.equal(history.cases.filter(c => c.type === 'unmute').length, 2);
+      const active = await db.prepare('SELECT COUNT(*) AS n FROM mutes WHERE user_id = ?').get(member.id);
+      assert.equal(active.n, 0);
+
+      // A moderator lifting their own timeout can race an admin imposing a
+      // new one. The admin timeout survives and the target's last event agrees.
+      await emit(mod, 'mute-user', 'error-msg', who);
+      const live = [];
+      target.on('muted', () => live.push('muted'));
+      target.on('unmuted', () => live.push('unmuted'));
+      admin.emit('mute-user', { ...who, reason: 'staff review' });
+      mod.emit('unmute-user', who);
+      await Promise.all([drain(admin), drain(mod)]);
+      await drain(target);
+      assert.equal(live.at(-1), 'muted');
+      assert.ok(await db.prepare("SELECT 1 FROM mutes WHERE user_id = ? AND muted_by = ? AND reason = 'staff review'")
+        .get(member.id, adminAccount.user.id));
+    });
+
+    await st.test('ban review retains appeals on refusal and removes them on dismissal or unban', async () => {
+      const id = banned.id;
+      const appeal = () => db.prepare("INSERT INTO ban_appeals (user_id, appeal) VALUES (?, 'please review')").run(id);
+      await db.prepare("INSERT INTO bans (user_id, banned_by, reason) VALUES (?, ?, 'case fixture')").run(id, adminAccount.user.id);
+      await appeal();
+      assert.deepEqual(await emit(scoped, 'get-bans', 'ban-list'), []);
+      const listed = (await emit(mod, 'get-bans', 'ban-list')).find(b => b.user_id === id);
+      assert.equal(listed.appeal, 'please review');
+      assert.match(listed.appeal_at, /Z$/);
+      assert.match(await emit(mod, 'unban-user', 'error-msg', { userId: id }), /placed by an admin/);
+      assert.ok(await db.prepare('SELECT 1 FROM ban_appeals WHERE user_id = ?').get(id));
+      const dismissed = await emit(mod, 'dismiss-ban-appeal', 'ban-list', { userId: id });
+      assert.equal(dismissed.find(b => b.user_id === id).appeal, null);
+      await appeal();
+      await db.prepare('UPDATE bans SET banned_by = ? WHERE user_id = ?').run(staff.id, id);
+      assert.equal(await emit(mod, 'unban-user', 'error-msg', { userId: id }), 'Unbanned ' + banned.username);
+      assert.ok(!(await emit(mod, 'get-bans', 'ban-list')).some(b => b.user_id === id));
+      assert.equal(await db.prepare('SELECT 1 FROM ban_appeals WHERE user_id = ?').get(id), undefined);
+      assert.ok((await ask(mod, 'get-mod-history', { userId: id })).cases.some(c => c.type === 'unban'));
+
+      // A member deleted since the panel opened has no history row to attach
+      // to. Its foreign-key failure must leave the unban audit committed.
+      const missing = -1;
+      assert.equal(await emit(admin, 'unban-user', 'error-msg', { userId: missing }), 'Unbanned user');
+      assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE action = 'user_unban' AND target_id = ?").get(missing));
+      assert.equal(await db.prepare('SELECT 1 FROM mod_cases WHERE user_id = ?').get(missing), undefined);
+      await db.prepare("INSERT INTO deleted_users (username, deleted_by) VALUES ('CaseFormer', ?)").run(adminAccount.user.id);
+      let exposed = false;
+      mod.once('deleted-users-list', () => { exposed = true; });
+      mod.emit('get-deleted-users');
+      await drain(mod);
+      assert.equal(exposed, false);
+      const deleted = (await emit(admin, 'get-deleted-users', 'deleted-users-list')).find(u => u.username === 'CaseFormer');
+      assert.ok(deleted.deleted_by_name);
+      assert.match(deleted.deleted_at, /Z$/);
+    });
+  });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');
     await stop();
