@@ -30,6 +30,8 @@ docker pull ghcr.io/ancsemi/haven:latest
 docker run -d -p 3000:3000 -v haven_data:/data ghcr.io/ancsemi/haven:latest
 ```
 
+The same image is on Docker Hub as `ancsemi/haven`, with the same tags. Use that name if your NAS or container app only searches and updates from Docker Hub (Synology Container Manager, for example).
+
 **Option B: Build from source**:
 ```bash
 git clone https://github.com/ancsemi/Haven.git

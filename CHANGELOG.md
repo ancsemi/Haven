@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ## [4.32.0] - Unreleased
 
 ### Added
+- The Docker image is on Docker Hub as well, as `ancsemi/haven`, with the same tags as the GitHub one (`latest`, `beta` and each version). NAS apps that only search and update from Docker Hub, such as Synology Container Manager, can now find Haven and update it in place (asked for by Desmond).
 - The welcome message can show the new member's picture, count the members, and open the member's profile. Tick Attach profile picture under Welcome Message and the picture they picked on the Register form appears above it; the message links that same upload instead of copying it, so it stays even if they change pictures later. `{total}` puts in how many members the server has with them, leaving out bots and guests. The greeted name opens their profile card, until the account is deleted.
 - An optional profile picture on the Register form. It takes a JPG, PNG, GIF or WebP up to the server's profile picture limit, which is shown under the field, and goes up as soon as the account is created. The Postgres preview does not offer it yet, since it cannot take uploads.
 - Focus Classic's rail can be arranged. The pencil under it (or a right-click on the rail) adds shortcuts for Games, Search, Pinned, Threads, Media, Members, Themes, Settings and Support, and removes or reorders icons; dragging an icon on the rail moves it too. Server always stays. Alt+1 to Alt+9 follow the new order, and the choice is saved in this browser.
@@ -24,6 +25,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Widgets in bot embeds: a slider, a toggle, a live countdown and a progress bar that sit on the line with the text, anywhere in the title, description or a field. The bot hears where someone lets go of a slider and when they flip a toggle. A countdown ticks every second, and the bot can add or take off time by editing it. A progress bar takes the theme's color, or the bot's own colors and gradient. An embed's title now takes formatting like its description: headings, colors and the rest. See "Widgets" in GUIDE.md.
 
 ### Changed
+- Escape closes the pop-out DM window. A reaction picker or a reply you started takes the first press, and a message you have half typed keeps the window open so a stray key does not hide it.
 - The Terms of Service read more plainly, with nothing added to them. They open with a short summary and say who is who: the server operator runs the server, and Haven's developers only provide the software and cannot see or act on any server. The line about minors now names the server operator where it said "we". The part on changes says what is true: the text only changes when the server's admin installs a version of Haven with new terms. The guide has a new section on the terms and the 18+ checkbox (raised by MutantRabbit767, Bo0sted and Potterfanz on the community server).
 - A form a bot opens says which bot it is from and that what you type goes to that bot, not to Haven, with a reminder never to enter a password or passphrase. A form's title, labels and placeholders can no longer carry invisible or text-direction characters.
 - The Focus layout's carousel is gone; Focus Classic is the one Focus layout (thanks Amnibro, #5946). Anyone who had the carousel picked lands on Haven's default layout. An admin's default layout now reaches members who never picked one.
@@ -31,6 +33,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- In the Webhooks window, Save Changes and Delete were at the bottom of the scrolling settings, out of sight until you scrolled all the way down. They now stay in view under the settings, and the Save button itself says Saved when the change goes through.
+- Settings > Admin > Manage Webhooks did nothing when clicked in the early access builds. The new bot forms had taken over the function that opens it.
 - After a large import every channel could stay slow to load, the small ones too. The server read through every message in the database every 10 seconds (to find burn-after-reading messages that were due), again for each channel list, and again for Mark all as read, and answered nothing else meanwhile. All three now go straight to the rows they need; on a 1.7 million message test database they went from 90 to 350 milliseconds each to under 1 millisecond. The new index is built once at the first start after updating (thanks Amnibro, #5970).
 - Search `from:` only offered the people currently online, so you could not pick anyone else. The picker now lists recent message authors first, then every other member of the channel, type-ahead covers the whole list, and picking someone whose display name has spaces finds their messages (thanks Amnibro, #5969).
 - Calendar channels follow the rules messages do: someone in a timeout or still in the new-account wait cannot add events, answers are rate limited, and a calendar cannot be merged into another channel (that would have deleted its events without a word).
@@ -40,6 +44,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Invisible direction-override characters could make a message show its text in a different order than it was written, so a file whose name really ends in .exe could read as .pdf. Messages now ignore those characters.
 - The server you are on has a ring around its icon in the server rail, so you can tell which one it is when the icons are fully opaque squares (#5933, asked for by QUAKEMAN).
 - A muted channel no longer lights the @ button, a category's dot or collapsed count, a parent channel's dot or a tag row's count. Its own row can still show its count. Mentions in a muted channel were already left out live; the @ button now leaves them out when the channel list loads too.
+
+## [4.31.1] - 2026-12-01
+
+### Fixed
+- Security: updated two libraries Haven is built on after advisories published on 2026-12-01. One of them (engine.io, the live connection layer) let a single bad request take a server down. Updating is recommended for every server.
 
 ## [4.31.0] - 2026-11-30
 

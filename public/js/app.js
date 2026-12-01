@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.31.717';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.32.3';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.32.3';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.32.8';
 import UIBindMethods   from './modules/app-ui.js?v=4.29.83';
 import ComposerMethods from './modules/app-composer.js?v=4.29.72';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -17,7 +17,7 @@ import ChannelMenuMethods from './modules/app-channel-menu.js?v=4.31.2';
 import VoiceControlMethods from './modules/app-voice-controls.js?v=4.29.99';
 import MediaGalleryMethods from './modules/app-media-gallery.js?v=4.31.59';
 import MessageActionMethods from './modules/app-message-actions.js?v=4.31.3';
-import PipPanelMethods from './modules/app-pip-panels.js?v=4.31.1';
+import PipPanelMethods from './modules/app-pip-panels.js?v=4.32.3';
 import PeopleMethods from './modules/app-people.js?v=4.31.717';
 import SettingsMethods from './modules/app-settings.js?v=4.29.95';
 import AdminControlMethods from './modules/app-admin-controls.js?v=4.27.52';
@@ -38,7 +38,7 @@ import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
 import SoundMethods from './modules/app-sounds.js?v=4.25.23';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.31.7312';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
-import BotMethods from './modules/app-bots.js?v=4.27.52';
+import BotMethods from './modules/app-bots.js?v=4.32.5';
 import ContextMethods  from './modules/app-context.js?v=4.31.7318';
 import ChannelMethods  from './modules/app-channels.js?v=4.31.780';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.31.795';
