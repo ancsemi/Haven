@@ -6,6 +6,16 @@ export default {
 // ═══════════════════════════════════════════════════════
 // ── Audit Log ──────────────────────────────────────────
 // ═══════════════════════════════════════════════════════
+// A member on a log row: their display name while the account is here, the
+// stored username once it is deleted, with the username and id on hover.
+_auditPersonHtml(display, username, id, deleted, cls) {
+  const name = display || username;
+  if (!name) return '';
+  const hover = [username ? '@' + username : '', id != null ? `ID ${id}` : ''].filter(Boolean).join(' · ');
+  const gone = deleted ? ` <span class="audit-deleted">(${this._escapeHtml(t('modals.audit_log.deleted_account'))})</span>` : '';
+  return `<span class="${cls}" title="${this._escapeHtml(hover)}">${this._escapeHtml(name)}${gone}</span>`;
+},
+
 
 _setupAuditLog() {
   if (this._auditLogSetup) return;
@@ -111,13 +121,17 @@ _setupAuditLog() {
       const r = this._auditRows[i];
       const row = document.createElement('div');
       row.className = 'audit-log-row';
+      // A member acting on themselves (their own account, an automod block)
+      // is named once.
+      const self = r.target_type === 'user' && r.target_id != null && r.target_id === r.actor_id;
+      const target = self ? '' : this._auditPersonHtml(r.target_display, r.target_type === 'user' ? r.target_name : null, r.target_type === 'user' ? r.target_id : null, r.target_deleted, 'audit-target');
       row.innerHTML = `
         <span class="audit-icon">${actionIcon(r.action)}</span>
         <div class="audit-body">
           <div class="audit-line">
-            <span class="audit-actor">${_esc(r.actor_username || t('modals.audit_log.system'))}</span>
+            ${r.actor_display || r.actor_username ? this._auditPersonHtml(r.actor_display, r.actor_username, r.actor_id, r.actor_deleted, 'audit-actor') : `<span class="audit-actor">${_esc(t('modals.audit_log.system'))}</span>`}
             <span class="audit-action">${_esc(actionLabel(r.action))}</span>
-            ${r.target_name ? `<span class="audit-target">${_esc(r.target_name)}</span>` : ''}
+            ${target}
           </div>
           ${detailsHtml(r)}
           <div class="audit-meta">${_formatTime(r.created_at)} · #${r.id}</div>

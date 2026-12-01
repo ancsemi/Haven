@@ -13,7 +13,8 @@ const { createAuditStream, hideChannelCodes, isNoteAbout } = require('../src/aud
 function setup() {
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    actor_id INTEGER, actor_username TEXT, action TEXT NOT NULL, target_type TEXT, target_id INTEGER, target_name TEXT, details TEXT)`);
+    actor_id INTEGER, actor_username TEXT, action TEXT NOT NULL, target_type TEXT, target_id INTEGER, target_name TEXT, details TEXT);
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, display_name TEXT)`);
   const allowed = new Set();
   const stream = createAuditStream({ db, userHasPermission: (id, p) => p === 'view_audit_log' && allowed.has(id) });
   const insert = (action, { target_id = null, target_name = null, details = null } = {}) => {

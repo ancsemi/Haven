@@ -56,6 +56,11 @@
   color: var(--accent, #7c5cfc);
   font-weight: 500;
 }
+.audit-log-row .audit-deleted {
+  color: var(--text-muted, #888);
+  font-weight: 400;
+  font-size: 0.85em;
+}
 .audit-log-row .audit-meta {
   font-size: 0.72rem;
   color: var(--text-muted, #888);

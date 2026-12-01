@@ -893,7 +893,6 @@ ALTER TABLE "attachment_tags" ADD CONSTRAINT "attachment_tags_fk_0" FOREIGN KEY 
 
 ALTER TABLE "attachment_tags" ADD CONSTRAINT "attachment_tags_fk_1" FOREIGN KEY ("message_id") REFERENCES "messages" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
-ALTER TABLE "audit_log" ADD CONSTRAINT "audit_log_fk_0" FOREIGN KEY ("actor_id") REFERENCES "users" ("id") ON DELETE SET NULL ON UPDATE NO ACTION;
 
 ALTER TABLE "automod_domains" ADD CONSTRAINT "automod_domains_fk_0" FOREIGN KEY ("added_by") REFERENCES "users" ("id") ON DELETE SET NULL ON UPDATE NO ACTION;
 

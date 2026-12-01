@@ -4193,6 +4193,7 @@
       "load_more": "Load 50 More",
       "empty": "No audit log entries match the current filters.",
       "system": "system",
+      "deleted_account": "deleted account",
       "load_failed": "Failed to load audit log",
       "actions": {
         "server_setting_update": "updated server setting",

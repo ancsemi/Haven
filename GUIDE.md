@@ -2071,8 +2071,9 @@ socket.emit('subscribe-audit-log', { actions: ['user_ban', 'user_warn', 'user_no
   // { ok: true, lastId } or { error }
 });
 socket.on('audit-entry', (row) => {
-  // { id, created_at, actor_id, actor_username, action, target_type,
-  //   target_id, target_name, details }
+  // { id, created_at, actor_id, actor_username, actor_display, actor_deleted,
+  //   action, target_type, target_id, target_name, target_display,
+  //   target_deleted, details }
 });
 socket.on('audit-log-unsubscribed', ({ reason }) => { /* it lost the permission */ });
 ```
@@ -2082,6 +2083,7 @@ socket.on('audit-log-unsubscribed', ({ reason }) => { /* it lost the permission 
 - The bot sees what the log would show it: channel codes are hidden unless it is the admin, and a note about the bot itself is left out.
 - Entries are only sent while the bot is connected, so save the `id` of the last one handled. After a restart, subscribe first, then call `get-audit-log { afterId: <saved id> }`, which pages forward oldest first (up to 200 a page with `limit`), until you reach `lastId`. An entry can arrive both ways, so skip ids you already have.
 - The permission is checked at every entry. A bot that loses it gets `audit-log-unsubscribed` and nothing more until it subscribes again.
+- `actor_username` and `target_name` (for a member) are the real username, kept with the id after the account is deleted. `actor_display` and `target_display` are the name to show: the display name while the account exists, else the username, and `*_deleted` is 1 once it is gone. `get-audit-log { userId }` gives everything one member did or had done to them.
 - Entries that add to a member's moderation history (warn, note, kick, mute, unmute, ban, unban) carry a `caseId` in `details`, the same id `get-mod-history` gives, and a `mod_case_revoke` entry names the `caseId` it takes back.
 - A banned member sending an appeal is a `ban_appeal_submit` entry made by that member, with the text in `details.appeal`. Dismissing it is `ban_appeal_dismiss`, and an unban clears it too. A bot with **Ban Members** also gets `ban-appeal-received` (`{ userId, username }`) when one arrives, and `get-bans` answers with `ban-list`, every ban with its open appeal.
 

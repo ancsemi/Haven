@@ -1736,11 +1736,14 @@ function initDatabase() {
   // ── Audit log ───────────────────────────────────────────
   // Tracks admin/moderator actions: channel CRUD, role changes,
   // bans/kicks/mutes, server settings updates, member renames, etc.
+  // actor_id and actor_username are the account's id and real username,
+  // kept after the account is deleted (ids are never reused), so the log
+  // still says who it was. A user target keeps its username in target_name.
   db.exec(`
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      actor_id INTEGER,
       actor_username TEXT,
       action TEXT NOT NULL,
       target_type TEXT,
@@ -1748,6 +1751,37 @@ function initDatabase() {
       target_name TEXT,
       details TEXT DEFAULT NULL
     );
+  `);
+  // Older logs cleared actor_id when the account went and held a display
+  // name. Rebuilt once without the foreign key, with usernames filled in
+  // for the accounts that are still here.
+  if (db.prepare("SELECT 1 FROM pragma_foreign_key_list('audit_log')").get()) {
+    db.transaction(() => {
+      const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'audit_log'").get();
+      db.exec(`
+        CREATE TABLE audit_log_rebuild (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          actor_id INTEGER,
+          actor_username TEXT,
+          action TEXT NOT NULL,
+          target_type TEXT,
+          target_id INTEGER,
+          target_name TEXT,
+          details TEXT DEFAULT NULL
+        );
+        INSERT INTO audit_log_rebuild SELECT id, created_at, actor_id, actor_username, action, target_type, target_id, target_name, details FROM audit_log;
+        DROP TABLE audit_log;
+        ALTER TABLE audit_log_rebuild RENAME TO audit_log;
+        UPDATE audit_log SET actor_username = (SELECT username FROM users WHERE users.id = audit_log.actor_id)
+          WHERE actor_id IN (SELECT id FROM users);
+        UPDATE audit_log SET target_name = (SELECT username FROM users WHERE users.id = audit_log.target_id)
+          WHERE target_type = 'user' AND target_id IN (SELECT id FROM users);
+      `);
+      if (seq) db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'audit_log'").run(seq.seq);
+    })();
+  }
+  db.exec(`
     CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log(actor_id);
     CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action);

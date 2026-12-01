@@ -53,7 +53,7 @@ async function auditMessage(db, user, channel, messageId, { action, targetName }
     await db.prepare(`
       INSERT INTO audit_log (actor_id, actor_username, action, target_type, target_id, target_name, details)
       VALUES (?, ?, ?, 'message', ?, ?, ?)
-    `).run(user.id, user.displayName || user.username, action, messageId, targetName?.slice(0, 200) || null,
+    `).run(user.id, user.username || user.displayName, action, messageId, targetName?.slice(0, 200) || null,
       JSON.stringify({ channel: channel.name }).slice(0, 4000));
   } catch (err) {
     console.warn('[audit] log failed:', err.message);

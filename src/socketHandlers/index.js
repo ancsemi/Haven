@@ -610,24 +610,33 @@ function setupSocketHandlers(io, db, opts = {}) {
   const _auditInsert = db.prepare(
     'INSERT INTO audit_log (actor_id, actor_username, action, target_type, target_id, target_name, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
   );
+  // A member named on the log by their real username: the account's, or for
+  // one already deleted, the username the caller put in the details.
+  const _auditUsernameOf = db.prepare('SELECT username FROM users WHERE id = ?');
+  function auditUsername(userId, details) {
+    const row = _auditUsernameOf.get(userId);
+    if (row) return row.username;
+    return details && typeof details.username === 'string' ? details.username : null;
+  }
   function logAudit(entry) {
     try {
       if (!entry || typeof entry !== 'object') return;
       const actor = entry.actor || null;
       const actorId = actor && typeof actor.id === 'number' ? actor.id : null;
-      const actorUsername = actor ? (actor.displayName || actor.username || null) : null;
+      const actorUsername = actor ? (actor.username || actor.displayName || null) : null;
       const action = typeof entry.action === 'string' ? entry.action.slice(0, 60) : null;
       if (!action) return;
       const targetType = entry.target_type ? String(entry.target_type).slice(0, 32) : null;
       const targetId = Number.isInteger(entry.target_id) ? entry.target_id : null;
-      const targetName = entry.target_name ? String(entry.target_name).slice(0, 200) : null;
+      const targetName = (targetType === 'user' && targetId != null && auditUsername(targetId, entry.details))
+        || (entry.target_name ? String(entry.target_name).slice(0, 200) : null);
       // Kicks, mutes and bans also go on the member's moderation history.
       // The record is made first so this row can carry its id: a bot keeping
       // its own copy of the history matches a later revoke by it.
       let caseId = null;
       if (targetType === 'user') {
         try {
-          caseId = modCases.fromAudit(db, { action, actorId, actorName: actorUsername, targetId, details: entry.details });
+          caseId = modCases.fromAudit(db, { action, actorId, actorName: actor ? (actor.displayName || actor.username || null) : null, targetId, details: entry.details });
         } catch (err) {
           console.warn('[mod-cases] history record failed:', err.message);
         }

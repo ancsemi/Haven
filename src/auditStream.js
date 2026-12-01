@@ -14,13 +14,23 @@
 
 const { utcStamp } = require('./socketHandlers/helpers');
 
-const ROW_SELECT = 'SELECT id, created_at, actor_id, actor_username, action, target_type, target_id, target_name, details FROM audit_log';
+// A row as stored, plus the name to show for the actor and a user target:
+// their display name while the account is here, else the stored username,
+// with a flag for an account that has been deleted.
+const ROW_SELECT = `SELECT a.id, a.created_at, a.actor_id, a.actor_username, a.action, a.target_type, a.target_id, a.target_name, a.details,
+    CASE WHEN ua.id IS NULL THEN a.actor_username ELSE COALESCE(ua.display_name, ua.username) END AS actor_display,
+    CASE WHEN a.actor_id IS NOT NULL AND ua.id IS NULL THEN 1 ELSE 0 END AS actor_deleted,
+    CASE WHEN ut.id IS NULL THEN a.target_name ELSE COALESCE(ut.display_name, ut.username) END AS target_display,
+    CASE WHEN a.target_type = 'user' AND a.target_id IS NOT NULL AND ut.id IS NULL THEN 1 ELSE 0 END AS target_deleted
+  FROM audit_log a
+  LEFT JOIN users ua ON ua.id = a.actor_id
+  LEFT JOIN users ut ON a.target_type = 'user' AND ut.id = a.target_id`;
 
 // Channel codes are invites (a code is enough to join), so only the admin
 // sees them in the log. Gives a copy; the row itself is left as it is.
 function hideChannelCodes(row) {
   const hide = (v) => (typeof v === 'string' ? v.replace(/\b[a-f0-9]{8}\b/gi, '(code hidden)') : v);
-  return { ...row, target_name: hide(row.target_name), details: hide(row.details) };
+  return { ...row, target_name: hide(row.target_name), target_display: hide(row.target_display), details: hide(row.details) };
 }
 
 // A note, or taking one back, about this member: never shown to them, even
@@ -55,7 +65,7 @@ function createAuditStream({ db, userHasPermission }) {
   // rolled-back row to the next insert, and that row must still go out.
   function send(id) {
     if (id <= lastSent || !subscribers.size) return;
-    const row = db.prepare(`${ROW_SELECT} WHERE id = ?`).get(id);
+    const row = db.prepare(`${ROW_SELECT} WHERE a.id = ?`).get(id);
     if (!row) return;
     lastSent = id;
     row.created_at = utcStamp(row.created_at);
@@ -100,4 +110,4 @@ function createAuditStream({ db, userHasPermission }) {
   };
 }
 
-module.exports = { createAuditStream, hideChannelCodes, isNoteAbout };
+module.exports = { createAuditStream, hideChannelCodes, isNoteAbout, ROW_SELECT };

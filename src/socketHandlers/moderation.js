@@ -895,11 +895,9 @@ module.exports = function register(socket, ctx) {
     }
 
     console.log(`🗑️  User self-deleted: "${userRow.username}" (id: ${uid}, scrub: ${scrubMessages})`);
-    // The account row is gone, so the actor is named without an id (actor_id
-    // must point at a user); target_id still says who it was. No target name,
-    // so the log reads "bob deleted their own account", with the id and
-    // username in the details where the log shows them.
-    _audit({ actor: { displayName: userRow.username }, action: 'user_self_delete',
+    // The account row is gone, but the log keeps its id and username, so it
+    // reads "bob deleted their own account" with both in the details too.
+    _audit({ actor: { id: uid, username: socket.user.username }, action: 'user_self_delete',
       target_type: 'user', target_id: uid, details: { userId: uid, username: socket.user.username, scrubMessages } });
     cb({ success: true });
     socket.disconnect(true);

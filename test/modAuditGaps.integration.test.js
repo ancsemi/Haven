@@ -66,10 +66,15 @@ test('notes, self-deletes and history ids are on the audit log', async () => {
   assert.ok(gone.success);
   row = (await rows(A, 'user_self_delete'))[0];
   assert.ok(row, 'self-delete logged');
+  // The account is gone, but the log keeps its id and username, and shows
+  // the username in place of a display name.
   assert.strictEqual(row.target_id, carol.id);
-  assert.strictEqual(row.actor_id, null);
+  assert.strictEqual(row.actor_id, carol.id);
   assert.strictEqual(row.actor_username, 'carolfour');
-  assert.strictEqual(row.target_name, null);
+  assert.strictEqual(row.actor_display, 'carolfour');
+  assert.strictEqual(row.actor_deleted, 1);
+  assert.strictEqual(row.target_name, 'carolfour');
+  assert.strictEqual((await h.ask(A, 'get-audit-log', { userId: carol.id })).rows[0].id, row.id);
   assert.deepStrictEqual(JSON.parse(row.details), { userId: carol.id, username: 'carolfour', scrubMessages: false });
 
   // The admin deleting an account names it the same way.
