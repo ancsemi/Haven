@@ -888,6 +888,7 @@ CREATE TABLE "users" (
   "is_bot" BIGINT NOT NULL DEFAULT 0,
   "bot_disabled" BIGINT NOT NULL DEFAULT 0,
   "bot_created_by" BIGINT DEFAULT NULL,
+  "bot_audit_stream" BIGINT NOT NULL DEFAULT 0,
   PRIMARY KEY ("id")
 );
 

@@ -30,13 +30,18 @@ test('a bot account follows the audit log', async () => {
   const got = [];
   R.on('audit-entry', (row) => got.push(row));
 
-  // People read the log in Settings; a bot needs the permission first.
+  // People read the log in Settings; a bot needs the permission first, and
+  // then its "Stream audit log events" switch, which needs the permission.
   assert.match((await h.ask(B, 'subscribe-audit-log', {})).error, /bot accounts/);
-  assert.match((await h.ask(R, 'subscribe-audit-log', {})).error, /permission/);
-  assert.ok((await h.ask(R, 'subscribe-audit-log', { actions: [] })).error);
+  assert.match((await h.ask(R, 'subscribe-audit-log', {})).error, /View Audit Log/);
+  assert.match((await h.ask(A, 'set-bot-audit-stream', { botId, on: true })).error, /View Audit Log permission first/);
 
   const mod = (await h.ask(A, 'get-roles', {})).roles.find((r) => r.name === 'Mod');
   assert.ok((await h.ask(A, 'assign-role', { userId: botId, roleId: mod.id })).success);
+  assert.match((await h.ask(R, 'subscribe-audit-log', {})).error, /off for this bot/);
+  assert.ok((await h.ask(B, 'set-bot-audit-stream', { botId, on: true })).error, 'only someone who can edit the bot');
+  assert.deepStrictEqual(await h.ask(A, 'set-bot-audit-stream', { botId, on: true }), { ok: true });
+  assert.ok((await h.ask(R, 'subscribe-audit-log', { actions: [] })).error);
   const sub = await h.ask(R, 'subscribe-audit-log', { actions: ['user_warn', 'user_note'] });
   assert.ok(sub.ok, JSON.stringify(sub));
   assert.ok(Number.isInteger(sub.lastId));
@@ -62,11 +67,16 @@ test('a bot account follows the audit log', async () => {
   const all = (await h.ask(R, 'get-audit-log', { afterId: sub.lastId })).rows.map((r) => r.id);
   assert.deepStrictEqual(all, [...all].sort((a, b) => a - b));
 
-  // Losing the role drops the bot at the next row.
+  // Losing the role turns the switch off and drops the bot at once.
   const dropped = h.next(R, 'audit-log-unsubscribed');
   assert.ok((await h.ask(A, 'revoke-role', { userId: botId, roleId: mod.id })).success);
-  assert.match((await dropped).reason, /permission/);
+  assert.match((await dropped).reason, /no longer has View Audit Log/);
   await h.ask(A, 'warn-user', { userId: bob.id, reason: 'again' });
   await wait(200);
   assert.strictEqual(got.length, 2);
+  const listed = (await h.ask(A, 'get-bots', {})).bots.find((b) => b.id === botId);
+  assert.strictEqual(listed.auditStream, false);
+  const off = (await h.ask(A, 'get-audit-log', { action: 'bot_audit_stream_off' })).rows;
+  assert.strictEqual(off[0].target_id, botId);
+  assert.strictEqual(off[0].actor_id, null);
 });

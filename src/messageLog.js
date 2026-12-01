@@ -2,8 +2,9 @@
 
 // Deleted and edited messages in server channels: kept for moderators while
 // the Logging settings say so (src/messageLogStore.js), and sent to bot
-// accounts that follow them. A bot with View Audit Log subscribes and hears
-// of every delete and edit in a channel it can read: which message, whose, who did it and when. The text comes too
+// accounts that follow them. A bot with View Audit Log and "Stream audit
+// log events" on subscribes and hears of every delete and edit in a channel
+// it can read: which message, whose, who did it and when. The text comes too
 // only while Haven is logging messages: what was deleted, and the text
 // before and after an edit. DMs and groups never.
 //
@@ -14,27 +15,34 @@
 // With no bot listening and logging off nothing is read.
 //
 // Events: mod-message-deleted, mod-message-edited, and
-// message-changes-unsubscribed { reason } for a bot that lost View Audit Log.
+// message-changes-unsubscribed { reason } for a bot that may no longer follow.
 
 const { utcStamp } = require('./socketHandlers/helpers');
 const store = require('./messageLogStore');
+const { streamRefusal } = require('./botAccounts');
 
 const ROW_SELECT = `SELECT m.id, m.channel_id, m.user_id, m.content, m.created_at, m.edited_at, m.thread_id, m.destruct_at,
     m.original_name, m.is_webhook, m.webhook_username, u.username, COALESCE(u.display_name, u.username) AS display_name
   FROM messages m LEFT JOIN users u ON u.id = m.user_id`;
 const CHUNK = 500;
 
-function createMessageLog({ db, userHasPermission, roleGateAllows }) {
+function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
   const subscribers = new Set();
 
-  const canFollow = (socket) => {
+  // Why this socket may not follow message changes, or null when it may:
+  // the same rule as the audit log stream (src/auditStream.js).
+  const refusal = (socket) => {
+    if (!socket.user || !socket.user.botAccount) return 'Only bot accounts can follow message changes';
     try {
-      return !!socket.user && !!socket.user.botAccount
-        && (socket.user.isAdmin || userHasPermission(socket.user.id, 'view_audit_log'));
+      return streamRefusal(db, userHasPermission, socket.user.id);
     } catch (err) {
       console.warn('[message-log] permission check failed:', err.message);
-      return false;
+      return 'Could not check this bot\'s permissions';
     }
+  };
+  const drop = (socket, reason) => {
+    subscribers.delete(socket);
+    socket.emit('message-changes-unsubscribed', { reason });
   };
 
   // The same test as reading the channel: a member who passes its gate.
@@ -62,11 +70,8 @@ function createMessageLog({ db, userHasPermission, roleGateAllows }) {
     let payload = null;
     for (const socket of subscribers) {
       if (!socket.connected) { subscribers.delete(socket); continue; }
-      if (!canFollow(socket)) {
-        subscribers.delete(socket);
-        socket.emit('message-changes-unsubscribed', { reason: 'You no longer have permission to read the audit log' });
-        continue;
-      }
+      const why = refusal(socket);
+      if (why) { drop(socket, why); onLost?.(socket.user.id); continue; }
       if (!canRead(socket, channel)) continue;
       socket.emit(event, payload || (payload = build()));
     }
@@ -75,7 +80,12 @@ function createMessageLog({ db, userHasPermission, roleGateAllows }) {
   const channelOut = (ch) => ({ id: ch.id, code: ch.code, name: ch.name });
 
   return {
-    canFollow,
+    refusal,
+
+    // A bot whose switch went off, or that lost the permission: dropped now.
+    dropUser(userId, reason) {
+      for (const socket of [...subscribers]) if (socket.user?.id === userId) drop(socket, reason);
+    },
 
     // Whether the text of deletes and edits goes to bots: only while Haven
     // keeps it.

@@ -1448,6 +1448,8 @@ function initDatabase() {
   addColumn('users', 'is_bot', 'INTEGER NOT NULL DEFAULT 0');
   addColumn('users', 'bot_disabled', 'INTEGER NOT NULL DEFAULT 0');
   addColumn('users', 'bot_created_by', 'INTEGER DEFAULT NULL');
+  // A bot hears audit log entries and message changes only with this on.
+  addColumn('users', 'bot_audit_stream', 'INTEGER NOT NULL DEFAULT 0');
 
   // ── Migration: send_self_destruct (#5725) ──
   // Self-destructing messages came out open to everyone. The permission that

@@ -1,18 +1,20 @@
 'use strict';
 
 // The live audit log for bot accounts. A bot that can read the log
-// (view_audit_log, or the admin) subscribes and gets each new row as it is
-// written, the same row get-audit-log would give it: channel codes hidden
-// from all but the admin, and no note about the bot itself. People read the
-// log in Settings and never subscribe.
+// (view_audit_log, or the admin) and has "Stream audit log events" on
+// subscribes and gets each new row as it is written, the same row
+// get-audit-log would give it: channel codes hidden from all but the admin,
+// and no note about the bot itself. People read the log in Settings and
+// never subscribe.
 //
 // Rows go out after the write that made them has finished, so a row from a
 // transaction that rolled back is never sent, and in id order with no repeats.
-// The permission is checked again at every row: a bot that loses it is
-// dropped then and told why. A bot catches up on what it missed while
+// Both are checked again at every row: a bot that loses either is dropped
+// then and told why, and onLost hears of it so the switch goes off. A bot catches up on what it missed while
 // offline with get-audit-log { afterId }.
 
 const { utcStamp } = require('./socketHandlers/helpers');
+const { streamRefusal } = require('./botAccounts');
 
 // A row as stored, plus the name to show for the actor and a user target:
 // their display name while the account is here, else the stored username,
@@ -42,17 +44,18 @@ function isNoteAbout(row, userId) {
   try { return JSON.parse(row.details).type === 'note'; } catch { return false; }
 }
 
-function createAuditStream({ db, userHasPermission }) {
+function createAuditStream({ db, userHasPermission, onLost }) {
   const subscribers = new Map(); // socket → { actions: Set | null }
   let lastSent = 0;
 
-  const canRead = (socket) => {
+  // Why this socket may not follow the log, or null when it may.
+  const refusal = (socket) => {
+    if (!socket.user || !socket.user.botAccount) return 'Only bot accounts can follow the audit log';
     try {
-      return !!socket.user && !!socket.user.botAccount
-        && (socket.user.isAdmin || userHasPermission(socket.user.id, 'view_audit_log'));
+      return streamRefusal(db, userHasPermission, socket.user.id);
     } catch (err) {
       console.warn('[audit-stream] permission check failed:', err.message);
-      return false;
+      return 'Could not check this bot\'s permissions';
     }
   };
 
@@ -72,7 +75,8 @@ function createAuditStream({ db, userHasPermission }) {
     let hidden = null;
     for (const [socket, sub] of subscribers) {
       if (!socket.connected) { subscribers.delete(socket); continue; }
-      if (!canRead(socket)) { drop(socket, 'You no longer have permission to read the audit log'); continue; }
+      const why = refusal(socket);
+      if (why) { drop(socket, why); onLost?.(socket.user.id); continue; }
       if (sub.actions && !sub.actions.has(row.action)) continue;
       if (isNoteAbout(row, socket.user.id)) continue;
       if (socket.user.isAdmin) socket.emit('audit-entry', row);
@@ -81,7 +85,12 @@ function createAuditStream({ db, userHasPermission }) {
   }
 
   return {
-    canRead,
+    refusal,
+
+    // A bot whose switch went off, or that lost the permission: dropped now.
+    dropUser(userId, reason) {
+      for (const socket of [...subscribers.keys()]) if (socket.user?.id === userId) drop(socket, reason);
+    },
 
     // The row was just inserted. Sent on the next turn, once the transaction
     // around the write (if any) has committed or rolled back.

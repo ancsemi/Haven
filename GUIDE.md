@@ -2083,7 +2083,7 @@ socket.on('bot-interaction', ({ interaction }) => {
 });
 ```
 
-**Following the audit log.** A bot that can read the audit log (give it a role with **View Audit Log**) can get each new entry the moment it is written, for a mod log or a member's history. People read the log in Settings; only bot accounts can follow it.
+**Following the audit log.** A bot that can read the audit log (give it a role with **View Audit Log**) can get each new entry the moment it is written, for a mod log or a member's history, once **Stream audit log events** is turned on for it under **Settings → Bots & data → Manage Bots**. Anyone who can edit the bot and has View Audit Log turns it on; it is off for every bot to start, and it will not turn on until the bot has the permission. People read the log in Settings; only bot accounts can follow it.
 
 ```js
 socket.emit('subscribe-audit-log', { actions: ['user_ban', 'user_warn', 'user_note'] }, (res) => {
@@ -2094,19 +2094,19 @@ socket.on('audit-entry', (row) => {
   //   action, target_type, target_id, target_name, target_display,
   //   target_deleted, details }
 });
-socket.on('audit-log-unsubscribed', ({ reason }) => { /* it lost the permission */ });
+socket.on('audit-log-unsubscribed', ({ reason }) => { /* the switch went off, or it lost the permission */ });
 ```
 
 - Leave `actions` out to get every action. Subscribing again replaces the list, and `unsubscribe-audit-log` stops it.
 - An entry looks the same as a row from `get-audit-log`: `created_at` is UTC (`2026-11-24T10:00:00Z`) and `details` is JSON text. Entries arrive in `id` order, each `id` larger than the last.
 - The bot sees what the log would show it: channel codes are hidden unless it is the admin, and a note about the bot itself is left out.
 - Entries are only sent while the bot is connected, so save the `id` of the last one handled. After a restart, subscribe first, then call `get-audit-log { afterId: <saved id> }`, which pages forward oldest first (up to 200 a page with `limit`), until you reach `lastId`. An entry can arrive both ways, so skip ids you already have.
-- The permission is checked at every entry. A bot that loses it gets `audit-log-unsubscribed` and nothing more until it subscribes again.
 - `actor_username` and `target_name` (for a member) are the real username, kept with the id after the account is deleted. `actor_display` and `target_display` are the name to show: the display name while the account exists, else the username, and `*_deleted` is 1 once it is gone. `get-audit-log { userId }` gives everything one member did or had done to them.
+- The permission and the switch are checked at every entry. A bot that loses View Audit Log has its switch turned off at once and gets `audit-log-unsubscribed`; someone has to turn it on again once the bot has the permission back.
 - Entries that add to a member's moderation history (warn, note, kick, mute, unmute, ban, unban) carry a `caseId` in `details`, the same id `get-mod-history` gives, and a `mod_case_revoke` entry names the `caseId` it takes back.
 - A banned member sending an appeal is a `ban_appeal_submit` entry made by that member, with the text in `details.appeal`. Dismissing it is `ban_appeal_dismiss`, and an unban clears it too. A bot with **Ban Members** also gets `ban-appeal-received` (`{ userId, username }`) when one arrives, and `get-bans` answers with `ban-list`, every ban with its open appeal.
 
-**Deleted and edited messages.** A bot with **View Audit Log** can also hear when a message in a channel it can read is deleted or edited.
+**Deleted and edited messages.** A bot with **View Audit Log** and **Stream audit log events** on can also hear when a message in a channel it can read is deleted or edited.
 
 ```js
 socket.emit('subscribe-message-changes', (res) => {
@@ -2126,6 +2126,7 @@ socket.on('mod-message-edited', (e) => {
 - The text (`content`, or `before` and `after`) is only there while Haven logs messages, under **Settings → Audit Log → Logging**. Message content is not revealed unless the server is logging it. `textIncluded` says which it is.
 - DMs and groups never reach a bot. Auto-cleanup and a channel clearing itself on its timer are not sent; the audit log records those.
 - The bot gets them only while it is connected; moderators find the same messages in Message Logs for as long as the server logs them.
+- `unsubscribe-message-changes` stops it, and a bot whose switch went off or that lost View Audit Log gets `message-changes-unsubscribed`.
 
 **Counting messages.** Two calls give counts, never the messages themselves.
 

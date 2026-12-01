@@ -4216,6 +4216,8 @@
         "message_log_preserve": "preserved a logged message from",
         "message_log_unpreserve": "took the preserve mark off a logged message from",
         "message_log_wipe": "wiped the saved messages of",
+        "bot_audit_stream_on": "turned on audit log streaming for",
+        "bot_audit_stream_off": "turned off audit log streaming for",
         "channel_create": "created channel",
         "channel_delete": "deleted channel",
         "channel_rename": "renamed channel",
@@ -5086,6 +5088,9 @@
     "unavailable_in_dm": "Threads are not available in DMs"
   },
   "bot_accounts": {
+    "audit_stream": "Stream audit log events",
+    "audit_stream_hint": "Whether the server should send audit log events directly to this bot. The bot needs \"View Audit Log\" permissions to have this enabled.",
+    "audit_stream_text_hint": "Message content is not revealed unless the server is logging it",
     "section_title": "Bots",
     "section_hint": "Bots are accounts a program signs in to with a token. Like any member, their roles decide what they can do.",
     "open_btn": "Manage Bots",

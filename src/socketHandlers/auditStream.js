@@ -11,7 +11,7 @@
 //
 // Then audit-entry gives each new row, shaped as a get-audit-log row, and
 // audit-log-unsubscribed { reason } says the bot was dropped, which happens
-// when it can no longer read the log.
+// when it can no longer read the log or its switch was turned off.
 
 const MAX_ACTIONS = 200;
 
@@ -24,8 +24,8 @@ module.exports = function register(socket, ctx) {
     if (typeof data === 'function') { callback = data; data = undefined; }
     const done = reply(callback);
     if (!socket.user) return;
-    if (!socket.user.botAccount) return done({ error: 'Only bot accounts can follow the audit log' });
-    if (!auditStream.canRead(socket)) return done({ error: 'You don\'t have permission to read the audit log' });
+    const why = auditStream.refusal(socket);
+    if (why) return done({ error: why });
 
     let actions = null;
     const asked = data && typeof data === 'object' ? data.actions : undefined;

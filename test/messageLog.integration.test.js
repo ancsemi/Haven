@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * A bot account with View Audit Log hears of deleted and
+ * A bot account with "Stream audit log events" on hears of deleted and
  * edited messages in channels it can read: whose, who and when always, and
  * the text only while Haven logs messages. Moderators find the
  * same in the Message Logs.
@@ -61,9 +61,11 @@ test('a bot hears of deletes and edits, with the text only while they are logged
   R.on('mod-message-edited', (e) => edits.push(e));
 
   assert.match((await h.ask(B, 'subscribe-message-changes', {})).error, /bot accounts/);
-  assert.match((await h.ask(R, 'subscribe-message-changes', {})).error, /permission/);
+  assert.match((await h.ask(R, 'subscribe-message-changes', {})).error, /View Audit Log/);
   const mod = (await h.ask(A, 'get-roles', {})).roles.find((r) => r.name === 'Mod');
   assert.ok((await h.ask(A, 'assign-role', { userId: made.bot.id, roleId: mod.id })).success);
+  assert.match((await h.ask(R, 'subscribe-message-changes', {})).error, /off for this bot/);
+  assert.deepStrictEqual(await h.ask(A, 'set-bot-audit-stream', { botId: made.bot.id, on: true }), { ok: true });
   assert.deepStrictEqual(await h.ask(R, 'subscribe-message-changes', {}), { ok: true, textIncluded: false });
 
   // Off: whose, who and when, no words.

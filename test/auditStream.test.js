@@ -1,8 +1,9 @@
 'use strict';
 
 // The live audit log for bot accounts (src/auditStream.js): rows go out once
-// committed, in order, as get-audit-log shapes them for the bot; a bot that
-// loses the permission is dropped.
+// committed, in order, as get-audit-log shapes them for the bot; only to a
+// bot with its "Stream audit log events" switch on, and a bot that loses the
+// permission or the switch is dropped.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -14,16 +15,24 @@ function setup() {
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     actor_id INTEGER, actor_username TEXT, action TEXT NOT NULL, target_type TEXT, target_id INTEGER, target_name TEXT, details TEXT);
-    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, display_name TEXT)`);
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, display_name TEXT, is_admin INTEGER DEFAULT 0,
+      is_bot INTEGER DEFAULT 0, bot_audit_stream INTEGER DEFAULT 0)`);
   const allowed = new Set();
-  const stream = createAuditStream({ db, userHasPermission: (id, p) => p === 'view_audit_log' && allowed.has(id) });
+  const lost = [];
+  const stream = createAuditStream({ db, userHasPermission: (id, p) => p === 'view_audit_log' && allowed.has(id), onLost: (id) => lost.push(id) });
   const insert = (action, { target_id = null, target_name = null, details = null } = {}) => {
     const info = db.prepare('INSERT INTO audit_log (action, target_id, target_name, details) VALUES (?, ?, ?, ?)')
       .run(action, target_id, target_name, details);
     stream.publish(Number(info.lastInsertRowid));
     return Number(info.lastInsertRowid);
   };
-  return { db, stream, insert, allowed };
+  return { db, stream, insert, allowed, lost };
+}
+
+// A bot account, with its stream switch on unless said otherwise.
+function addBot(db, id, { isAdmin = false, stream = true } = {}) {
+  db.prepare('INSERT INTO users (id, username, is_admin, is_bot, bot_audit_stream) VALUES (?, ?, ?, 1, ?)')
+    .run(id, `bot${id}`, isAdmin ? 1 : 0, stream ? 1 : 0);
 }
 
 function fakeSocket(id, { botAccount = true, isAdmin = false } = {}) {
@@ -35,7 +44,8 @@ const tick = () => new Promise(res => setImmediate(res));
 const entries = (s) => s.got.filter(([ev]) => ev === 'audit-entry').map(([, row]) => row);
 
 test('rows go out in order with a UTC time, only the actions asked for', async () => {
-  const { stream, insert, allowed } = setup();
+  const { db, stream, insert, allowed } = setup();
+  addBot(db, 7);
   const bot = fakeSocket(7);
   allowed.add(7);
   const lastId = stream.subscribe(bot, new Set(['user_ban', 'user_warn']));
@@ -52,6 +62,7 @@ test('rows go out in order with a UTC time, only the actions asked for', async (
 
 test('a row from a rolled-back write never goes out, and one that reuses its id does', async () => {
   const { db, stream, insert, allowed } = setup();
+  addBot(db, 7);
   const bot = fakeSocket(7);
   allowed.add(7);
   stream.subscribe(bot, null);
@@ -63,7 +74,9 @@ test('a row from a rolled-back write never goes out, and one that reuses its id 
 });
 
 test('channel codes are hidden from all but the admin', async () => {
-  const { stream, insert, allowed } = setup();
+  const { db, stream, insert, allowed } = setup();
+  addBot(db, 7);
+  addBot(db, 8, { isAdmin: true });
   const bot = fakeSocket(7);
   const adminBot = fakeSocket(8, { isAdmin: true });
   allowed.add(7);
@@ -76,7 +89,8 @@ test('channel codes are hidden from all but the admin', async () => {
 });
 
 test('a bot gets no note about itself, and is dropped once it cannot read the log', async () => {
-  const { stream, insert, allowed } = setup();
+  const { db, stream, insert, allowed, lost } = setup();
+  addBot(db, 7);
   const bot = fakeSocket(7);
   allowed.add(7);
   stream.subscribe(bot, null);
@@ -92,16 +106,38 @@ test('a bot gets no note about itself, and is dropped once it cannot read the lo
   assert.equal(entries(bot).length, 1);
   assert.equal(bot.got.at(-1)[0], 'audit-log-unsubscribed');
   assert.equal(stream.has(bot), false);
+  assert.deepEqual(lost, [7], 'the switch is told to go off');
 });
 
-test('only a bot account that can read the log may follow it', () => {
-  const { stream, allowed } = setup();
+test('only a bot that can read the log and has its switch on may follow it', () => {
+  const { db, stream, allowed } = setup();
+  addBot(db, 6);
+  addBot(db, 7);
+  addBot(db, 9, { stream: false });
+  addBot(db, 1, { isAdmin: true });
   allowed.add(5);
   allowed.add(7);
-  assert.equal(stream.canRead(fakeSocket(5, { botAccount: false })), false);
-  assert.equal(stream.canRead(fakeSocket(6)), false);
-  assert.equal(stream.canRead(fakeSocket(7)), true);
-  assert.equal(stream.canRead(fakeSocket(1, { isAdmin: true })), true);
+  allowed.add(9);
+  assert.match(stream.refusal(fakeSocket(5, { botAccount: false })), /Only bot accounts/);
+  assert.match(stream.refusal(fakeSocket(6)), /View Audit Log/);
+  assert.match(stream.refusal(fakeSocket(9)), /off for this bot/);
+  assert.equal(stream.refusal(fakeSocket(7)), null);
+  assert.equal(stream.refusal(fakeSocket(1, { isAdmin: true })), null);
+});
+
+test('turning the switch off drops the bot at once', async () => {
+  const { db, stream, insert, allowed } = setup();
+  addBot(db, 7);
+  allowed.add(7);
+  const bot = fakeSocket(7);
+  stream.subscribe(bot, null);
+  db.prepare('UPDATE users SET bot_audit_stream = 0 WHERE id = 7').run();
+  stream.dropUser(7, 'Stream audit log events was turned off for this bot');
+  assert.equal(stream.has(bot), false);
+  assert.deepEqual(bot.got.at(-1), ['audit-log-unsubscribed', { reason: 'Stream audit log events was turned off for this bot' }]);
+  insert('user_ban');
+  await tick();
+  assert.equal(entries(bot).length, 0);
 });
 
 test('the note check and code hiding match get-audit-log', () => {

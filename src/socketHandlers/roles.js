@@ -921,6 +921,9 @@ module.exports = function register(socket, ctx) {
     try { ctx.syncRoleGateMemberships(); } catch (err) { console.error('role gate membership sync failed:', err.message); }
     broadcastChannelLists();
     if (deletedSeeAll) for (const r of heldBy) syncSeeAllMemberships(r.user_id);
+    // Its holders lost what it granted: they get their new set now, and a
+    // bot streaming the audit log that lost View Audit Log stops.
+    for (const r of heldBy) pushUserRoleState(r.user_id);
     for (const [code] of channelUsers) { emitOnlineUsers(code); }
     cb({ success: true });
     _audit({ actor: socket.user, action: 'role_delete',
@@ -1139,6 +1142,10 @@ module.exports = function register(socket, ctx) {
       const seen = new Set();
       for (const [, s] of io.sockets.sockets) {
         if (s.user && !s.user.isBot && !seen.has(s.user.id)) { seen.add(s.user.id); pushUserRoleState(s.user.id); }
+      }
+      // Bots streaming the audit log, online or not, are checked too.
+      for (const { id } of db.prepare('SELECT id FROM users WHERE is_bot = 1 AND bot_audit_stream = 1').all()) {
+        if (!seen.has(id)) pushUserRoleState(id);
       }
       io.except('bot-sockets').emit('roles-updated');
       cb({ success: true });

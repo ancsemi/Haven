@@ -2,8 +2,9 @@
 
 // Deleted and edited messages for bot accounts (src/messageLog.js): who,
 // whose and when always; the text only while Haven logs messages;
-// only channels the bot can read; never DMs or groups; a bot that loses
-// the permission is dropped.
+// only channels the bot can read; never DMs or groups; only to a bot with
+// "Stream audit log events" on, and one that loses it or the permission is
+// dropped.
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -31,7 +32,8 @@ function setup() {
   `);
   store.ensureTables(db);
   const perms = new Set([7]);
-  const log = createMessageLog({ db, userHasPermission: (id, p) => p === 'view_audit_log' && perms.has(id), roleGateAllows: () => true });
+  const lost = [];
+  const log = createMessageLog({ db, userHasPermission: (id, p) => p === 'view_audit_log' && perms.has(id), roleGateAllows: () => true, onLost: (id) => lost.push(id) });
   let next = 100;
   const post = (channelId, content, extra = {}) => {
     const id = next++;
@@ -41,7 +43,7 @@ function setup() {
   };
   const remove = (ids) => { for (const id of ids) db.prepare('DELETE FROM messages WHERE id = ? OR thread_id = ?').run(id, id); };
   const logging = (days) => db.prepare('INSERT OR REPLACE INTO server_settings VALUES (?, ?)').run(store.KEY, String(days));
-  return { db, log, perms, post, remove, logging };
+  return { db, log, perms, lost, post, remove, logging };
 }
 
 function fakeBot(id = 7) {
@@ -126,15 +128,25 @@ test('only channels the bot can read, never a DM, and nothing read with no bot l
   assert.equal(events(bot, 'mod-message-deleted').length, 0);
 });
 
-test('a bot that loses View Audit Log is dropped', () => {
-  const { log, perms, post } = setup();
+test('a bot that loses View Audit Log, or has its switch off, is dropped', () => {
+  const { db, log, perms, lost, post } = setup();
   const bot = fakeBot();
-  assert.equal(log.canFollow({ user: { id: 7, botAccount: false } }), false);
-  assert.equal(log.canFollow(bot), true);
+  assert.match(log.refusal({ user: { id: 7, botAccount: false } }), /Only bot accounts/);
+  assert.equal(log.refusal(bot), null);
+  db.prepare('UPDATE users SET bot_audit_stream = 0 WHERE id = 7').run();
+  assert.match(log.refusal(bot), /off for this bot/);
+  db.prepare('UPDATE users SET bot_audit_stream = 1 WHERE id = 7').run();
+
   log.subscribe(bot);
   perms.delete(7);
   log.deleted(log.capture(1, [post(1, 'x')]), MOD, 'moderator');
   assert.equal(events(bot, 'mod-message-deleted').length, 0);
   assert.equal(bot.got.at(-1)[0], 'message-changes-unsubscribed');
+  assert.equal(log.has(bot), false);
+  assert.deepEqual(lost, [7]);
+
+  perms.add(7);
+  log.subscribe(bot);
+  log.dropUser(7, 'Stream audit log events was turned off for this bot');
   assert.equal(log.has(bot), false);
 });

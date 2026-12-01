@@ -9,8 +9,7 @@
 //     each event says too.
 //   unsubscribe-message-changes -> { ok }
 // Then mod-message-deleted and mod-message-edited arrive, and
-// message-changes-unsubscribed { reason } says the bot was dropped, which
-// happens when it can no longer read the audit log.
+// message-changes-unsubscribed { reason } says the bot was dropped.
 //
 // For people, the Message Logs in Settings, Audit Log:
 //   get-message-logs { kind, userId, messageIds, before } -> { entries, hasMore }
@@ -31,8 +30,8 @@ module.exports = function register(socket, ctx) {
     // emit('subscribe-message-changes', cb) with no data puts the callback first.
     const done = reply(typeof data === 'function' ? data : callback);
     if (!socket.user) return;
-    if (!socket.user.botAccount) return done({ error: 'Only bot accounts can follow message changes' });
-    if (!messageLog.canFollow(socket)) return done({ error: 'You don\'t have permission to read the audit log' });
+    const why = messageLog.refusal(socket);
+    if (why) return done({ error: why });
     messageLog.subscribe(socket);
     done({ ok: true, textIncluded: messageLog.textAllowed() });
   });

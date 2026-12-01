@@ -9,6 +9,8 @@
 //   rename-bot { botId, name }     also open to the bot itself
 //   bot-avatar-changed { botId }   after a new picture was uploaded or removed
 //   add-bot-creator / remove-bot-creator { botId, userId or username }
+//   set-bot-audit-stream { botId, on }  whether it hears audit log entries
+//                                       and message changes as they happen
 //   delete-bot { botId }
 //
 // Each answers through its callback: what was asked for, or { error }.
@@ -19,7 +21,7 @@ const { issueBotToken, forgetSession, provisionNewUser } = require('../auth');
 const { joinDefaultChannels } = require('./channelList');
 
 module.exports = function register(socket, ctx) {
-  const { io, db, userHasPermission, emitOnlineUsers, broadcastVoiceUsers, logAudit } = ctx;
+  const { io, db, userHasPermission, emitOnlineUsers, broadcastVoiceUsers, logAudit, auditStream, messageLog } = ctx;
   const { channelUsers, voiceUsers } = ctx.state;
   const audit = typeof logAudit === 'function' ? logAudit : () => {};
   const canCreate = () => !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'manage_bots');
@@ -67,8 +69,34 @@ module.exports = function register(socket, ctx) {
       disabled: !!bot.bot_disabled, madeBy: madeBy || null, creators,
       editCreators: a.full, hasMessages: posted,
       canDelete: socket.user.isAdmin || (a.full && !posted),
+      auditStream: !!bot.bot_audit_stream, canAuditStream: canStream(),
     };
   }
+
+  // The stream switch is for whoever can edit the bot and read the audit
+  // log themselves.
+  const canStream = () => !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'view_audit_log');
+
+  socket.on('set-bot-audit-stream', (data, cb) => {
+    const done = reply(cb);
+    const a = bots.access(db, socket.user, botId(data), userHasPermission);
+    if (!a) return done({ error: 'Bot not found' });
+    if (!canStream()) return done({ error: 'You need View Audit Log to change this' });
+    const on = !!(data && data.on);
+    if (on && !a.bot.is_admin && !userHasPermission(a.bot.id, 'view_audit_log')) {
+      return done({ error: 'Give this bot the View Audit Log permission first, then turn this on.' });
+    }
+    if (!!a.bot.bot_audit_stream === on) return done({ ok: true });
+    db.prepare('UPDATE users SET bot_audit_stream = ? WHERE id = ?').run(on ? 1 : 0, a.bot.id);
+    if (!on) {
+      const reason = 'Stream audit log events was turned off for this bot';
+      auditStream?.dropUser(a.bot.id, reason);
+      messageLog?.dropUser(a.bot.id, reason);
+    }
+    audit({ actor: socket.user, action: on ? 'bot_audit_stream_on' : 'bot_audit_stream_off', target_type: 'user', target_id: a.bot.id, target_name: a.bot.username });
+    changed();
+    done({ ok: true });
+  });
 
   socket.on('get-bots', (data, cb) => {
     const done = reply(cb);
