@@ -17,6 +17,7 @@
 // it is handed. Text is cleaned like message text; links must be http(s) and
 // pictures https or this server's uploads, like a bot's avatar.
 
+const crypto = require('crypto');
 const { sanitizeText } = require('./socketHandlers/helpers');
 const { cleanWebhookAvatarUrl } = require('./webhookFields');
 
@@ -26,6 +27,7 @@ const LIMITS = {
   rows: 5, buttons: 5, label: 80, customId: 100, options: 25,
   optionText: 100, placeholder: 150, url: 2048,
   modalTitle: 45, inputs: 5, inputLabel: 45, inputPlaceholder: 100, inputValue: 4000,
+  widgets: 10,
 };
 
 const BUTTON = 2;
@@ -37,6 +39,15 @@ const PARAGRAPH = 2;
 // Discord's button styles: primary, secondary, success, danger, link.
 const STYLES = new Set([1, 2, 3, 4, 5]);
 const LINK = 5;
+// Widgets, Haven's own, that a bot places in its embed's text: each sits
+// where {{custom_id}} is in the title, description or a field. A slider or a
+// toggle sends what it is set to back to the bot; a countdown and a progress
+// bar only show, and the bot edits the embed to change them.
+const SLIDER = 'slider';
+const TOGGLE = 'toggle';
+const COUNTDOWN = 'countdown';
+const PROGRESS = 'progress';
+const WIDGET_ID = /^[\w-]+$/;
 
 function ensureTable(db) {
   db.exec(`
@@ -86,7 +97,64 @@ function emoji(value, where) {
   return text(name, 32, `${where}.emoji`);
 }
 
-function cleanEmbed(raw, i) {
+// color, and color2, Haven's own: with it, a gradient from color to color2,
+// as a gradient role draws a name. Checked into out.
+function colors(raw, at, out) {
+  for (const k of ['color', 'color2']) {
+    if (raw[k] === undefined || raw[k] === null) continue;
+    if (!Number.isInteger(raw[k]) || raw[k] < 0 || raw[k] > 0xFFFFFF) fail(`${at}.${k} must be a whole number from 0 to 16777215`);
+    out[k] = raw[k];
+  }
+  if (out.color2 !== undefined && out.color === undefined) fail(`${at}.color2 needs a color to start from`);
+}
+
+// A whole number, or dflt when left out.
+function whole(value, where, dflt) {
+  if (value === undefined || value === null) return dflt;
+  if (!Number.isSafeInteger(value) || Math.abs(value) > 1e9) fail(`${where} must be a whole number`);
+  return value;
+}
+
+// placedIn is the embed's text, which must hold the widget's {{custom_id}}.
+function cleanWidget(raw, where, seen, placedIn) {
+  if (!raw || typeof raw !== 'object') fail(`${where} must be an object`);
+  const id = customId(raw.custom_id, where, seen);
+  if (!WIDGET_ID.test(id)) fail(`${where}.custom_id may only have letters, numbers, _ and -`);
+  if (!placedIn.includes(`{{${id}}}`)) fail(`${where} is not placed: put {{${id}}} in the title, description or a field`);
+  const w = { type: raw.type, custom_id: id };
+  if (raw.type === SLIDER) {
+    w.min = whole(raw.min, `${where}.min`, 0);
+    w.max = whole(raw.max, `${where}.max`, 100);
+    w.step = whole(raw.step, `${where}.step`, 1);
+    w.value = whole(raw.value, `${where}.value`, w.min);
+    if (w.max <= w.min) fail(`${where}.max must be more than min`);
+    if (w.step < 1) fail(`${where}.step must be at least 1`);
+    if (w.value < w.min || w.value > w.max || (w.value - w.min) % w.step) fail(`${where}.value must be from min to max, on a step`);
+    const label = text(raw.label, LIMITS.label, `${where}.label`);
+    if (label) w.label = label;
+    if (raw.disabled === true) w.disabled = true;
+  } else if (raw.type === TOGGLE) {
+    w.checked = raw.checked === true;
+    const label = text(raw.label, LIMITS.label, `${where}.label`);
+    if (label) w.label = label;
+    if (raw.disabled === true) w.disabled = true;
+  } else if (raw.type === COUNTDOWN) {
+    const t = new Date(raw.ends_at ?? NaN);
+    if (Number.isNaN(t.getTime())) fail(`${where}.ends_at must be an ISO 8601 date`);
+    w.ends_at = t.toISOString();
+  } else if (raw.type === PROGRESS) {
+    w.max = whole(raw.max, `${where}.max`, 100);
+    w.value = whole(raw.value, `${where}.value`, 0);
+    if (w.max < 1) fail(`${where}.max must be at least 1`);
+    if (w.value < 0 || w.value > w.max) fail(`${where}.value must be from 0 to max`);
+    colors(raw, where, w);
+  } else {
+    fail(`${where}.type must be "slider", "toggle", "countdown" or "progress"`);
+  }
+  return w;
+}
+
+function cleanEmbed(raw, i, seen) {
   const at = `embeds[${i}]`;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(`${at} must be an object`);
   const e = {};
@@ -94,10 +162,7 @@ function cleanEmbed(raw, i) {
   set('title', text(raw.title, LIMITS.title, `${at}.title`));
   set('description', text(raw.description, LIMITS.description, `${at}.description`));
   set('url', link(raw.url, `${at}.url`));
-  if (raw.color !== undefined && raw.color !== null) {
-    if (!Number.isInteger(raw.color) || raw.color < 0 || raw.color > 0xFFFFFF) fail(`${at}.color must be a whole number from 0 to 16777215`);
-    e.color = raw.color;
-  }
+  colors(raw, at, e);
   if (raw.timestamp !== undefined && raw.timestamp !== null) {
     const t = new Date(raw.timestamp);
     if (Number.isNaN(t.getTime())) fail(`${at}.timestamp must be an ISO 8601 date`);
@@ -128,7 +193,14 @@ function cleanEmbed(raw, i) {
     });
     if (!e.fields.length) delete e.fields;
   }
-  if (!Object.keys(e).some(k => k !== 'color' && k !== 'url')) fail(`${at} is empty`);
+  if (raw.widgets !== undefined && raw.widgets !== null) {
+    if (!Array.isArray(raw.widgets)) fail(`${at}.widgets must be an array`);
+    if (raw.widgets.length > LIMITS.widgets) fail(`${at} has more than ${LIMITS.widgets} widgets`);
+    const placedIn = [e.title, e.description, ...(e.fields || []).map(f => f.value)].join('\n');
+    e.widgets = raw.widgets.map((w, j) => cleanWidget(w, `${at}.widgets[${j}]`, seen, placedIn));
+    if (!e.widgets.length) delete e.widgets;
+  }
+  if (!Object.keys(e).some(k => !['color', 'color2', 'url', 'widgets'].includes(k))) fail(`${at} is empty`);
   // Drop the undefined keys the nested objects picked up.
   return JSON.parse(JSON.stringify(e));
 }
@@ -142,7 +214,9 @@ function cleanEmbeds(raw) {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) fail('embeds must be an array');
   if (raw.length > LIMITS.embeds) fail(`A message can have up to ${LIMITS.embeds} embeds`);
-  const embeds = raw.map(cleanEmbed);
+  // A widget's custom_id is unique across the message's embeds.
+  const seen = new Set();
+  const embeds = raw.map((e, i) => cleanEmbed(e, i, seen));
   if (embeds.reduce((n, e) => n + embedLength(e), 0) > LIMITS.total) fail(`The embeds add up to more than ${LIMITS.total} characters`);
   return embeds;
 }
@@ -287,6 +361,68 @@ function get(db, messageId) {
   return row ? parse(row) : {};
 }
 
+// An ephemeral message is shown to one person and never stored, so it is
+// kept here instead, for its buttons and for its bot to change it, until
+// EPHEMERAL_MS after it was last sent, clicked or changed. Its id is random
+// and negative, so it is never taken for a stored message, nor for one kept
+// before a restart.
+const EPHEMERAL_MS = 15 * 60 * 1000;
+const EPHEMERAL_MAX = 2000;
+const ephemeral = new Map();
+
+// Keeps a new one: { recipientId, channelId, code, content, embeds,
+// components }, with the userId of the bot account or the webhookId that
+// sent it. Returns it with its id.
+function keepEphemeral(entry) {
+  const now = Date.now();
+  for (const [id, kept] of ephemeral) if (kept.expires < now) ephemeral.delete(id);
+  // Past the cap, the oldest goes.
+  if (ephemeral.size >= EPHEMERAL_MAX) ephemeral.delete(ephemeral.keys().next().value);
+  let id;
+  do id = -crypto.randomInt(1, 2 ** 47); while (ephemeral.has(id));
+  const kept = { ...entry, id, expires: now + EPHEMERAL_MS };
+  ephemeral.set(id, kept);
+  return kept;
+}
+
+// A live one by id, its time started again; null once it has expired.
+function getEphemeral(id) {
+  const kept = ephemeral.get(id);
+  if (!kept || kept.expires < Date.now()) {
+    ephemeral.delete(id);
+    return null;
+  }
+  kept.expires = Date.now() + EPHEMERAL_MS;
+  return kept;
+}
+
+// Sends an event about one to the person it is for and to the bot account
+// that sent it, on each of their connections. Returns how many of the
+// person's connections it reached.
+function toEphemeral(io, kept, event, payload) {
+  let reached = 0;
+  for (const [, s] of io.of('/').sockets) {
+    if (!s.user || (s.user.id !== kept.recipientId && s.user.id !== kept.userId)) continue;
+    if (s.user.id === kept.recipientId) reached++;
+    s.emit(event, payload);
+  }
+  return reached;
+}
+
+// Changes it where it is shown: its text, or its embeds and components
+// (both given together), or all of them. What is left out stays.
+function changeEphemeral(io, kept, { content, embeds, components }) {
+  const where = { channelCode: kept.code, messageId: kept.id };
+  if (content !== undefined) {
+    kept.content = content;
+    toEphemeral(io, kept, 'message-edited', { ...where, userId: kept.userId || null, content, editedAt: new Date().toISOString() });
+  }
+  if (embeds && components) {
+    Object.assign(kept, { embeds, components });
+    toEphemeral(io, kept, 'message-bot-parts', { ...where, embeds, components });
+  }
+}
+
 // The button or dropdown with this custom_id, or null.
 function findComponent(components, id) {
   for (const row of components || []) {
@@ -295,10 +431,25 @@ function findComponent(components, id) {
   return null;
 }
 
+// The slider or toggle with this custom_id in the embeds' text, or null.
+function findControl(embeds, id) {
+  for (const e of embeds || []) {
+    for (const w of e.widgets || []) if ((w.type === SLIDER || w.type === TOGGLE) && w.custom_id === id) return w;
+  }
+  return null;
+}
+
 // What a click or pick may send: a dropdown's picks must be its own values,
-// as many as it allows. Returns { values } (empty for a button) or { error }.
+// as many as it allows, a slider's value (raw is then a number) a step on it,
+// and a toggle's true or false. Returns { values } (empty for a button),
+// { value } or { error }.
 function checkValues(component, raw) {
   if (component.type === BUTTON) return { values: [] };
+  if (component.type === SLIDER) {
+    const ok = Number.isSafeInteger(raw) && raw >= component.min && raw <= component.max && (raw - component.min) % component.step === 0;
+    return ok ? { value: raw } : { error: 'That is not a value on the slider' };
+  }
+  if (component.type === TOGGLE) return typeof raw === 'boolean' ? { value: raw } : { error: 'A toggle is on or off' };
   if (!Array.isArray(raw)) return { error: 'Pick from the list' };
   const allowed = new Set(component.options.map(o => o.value));
   const values = [...new Set(raw.filter(v => typeof v === 'string'))];
@@ -439,6 +590,7 @@ function plainText({ embeds, components } = {}) {
   for (const e of embeds || []) {
     out.push(e.title, e.description, e.url, e.author?.name, e.author?.url, e.footer?.text);
     for (const f of e.fields || []) out.push(f.name, f.value);
+    for (const w of e.widgets || []) out.push(w.label);
   }
   for (const row of components || []) {
     for (const c of row.components || []) {
@@ -449,4 +601,7 @@ function plainText({ embeds, components } = {}) {
   return out.filter(Boolean).join('\n');
 }
 
-module.exports = { plainText, ensureTable, clean, record, lookup, get, findComponent, checkValues, cleanModal, checkModalSubmit, summary, LIMITS, BUTTON, SELECT };
+module.exports = {
+  plainText, ensureTable, clean, record, lookup, get, findComponent, findControl, checkValues, cleanModal, checkModalSubmit, summary,
+  keepEphemeral, getEphemeral, toEphemeral, changeEphemeral, LIMITS, BUTTON, SELECT, SLIDER, TOGGLE,
+};

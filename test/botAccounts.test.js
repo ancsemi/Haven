@@ -99,6 +99,46 @@ test('a bot account signs in with its token and works like a member', async () =
   assert.deepEqual(await h.ask(R, 'edit-bot-parts', { messageId: m.id, components: [{ type: 1, components: [{ type: 2, label: 'Yes', custom_id: 'yes', disabled: true }] }] }), { success: true });
   assert.equal((await swapped).components[0].components[0].disabled, true);
 
+  // A slider in the embed's text sends where Bob lets go of it.
+  const slid = h.next(B, 'new-message', (d) => d.message.user_id === botId && d.message.embeds?.[0]?.widgets);
+  R.emit('send-message', { code, content: '', embeds: [{ description: 'Volume {{vol}}', widgets: [{ type: 'slider', custom_id: 'vol', step: 10, value: 50 }] }] });
+  const sm = (await slid).message;
+  const moved = h.next(R, 'bot-interaction', (d) => d.interaction.custom_id === 'vol');
+  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: sm.id, customId: 'vol', value: 70 }), { ok: true });
+  assert.equal((await moved).interaction.value, 70);
+  assert.ok((await h.ask(B, 'bot-interaction', { messageId: sm.id, customId: 'vol', value: 75 })).error, 'off a step');
+
+  // An ephemeral message reaches Bob alone. The bot gets its id, Bob's
+  // click, and can change it on Bob's screen.
+  const seen = [];
+  const spy = (d) => seen.push(d);
+  A.on('new-message', spy);
+  A.on('message-bot-parts', spy);
+  A.on('message-edited', spy);
+  const own = h.next(R, 'new-message', (d) => d.message.ephemeral);
+  const his = h.next(B, 'new-message', (d) => d.message.ephemeral);
+  R.emit('send-message', { code, content: 'Just you', ephemeral: true, recipientId: bob.id, components: [{ type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] }] });
+  const e = (await his).message;
+  assert.ok(e.id < 0);
+  assert.equal((await own).message.id, e.id);
+  const pressed = h.next(R, 'bot-interaction');
+  assert.ok((await h.ask(A, 'bot-interaction', { messageId: e.id, customId: 'go' })).error, 'only Bob');
+  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: e.id, customId: 'go' }), { ok: true });
+  assert.equal((await pressed).interaction.message_id, e.id);
+  const changed = h.next(B, 'message-bot-parts', (d) => d.messageId === e.id);
+  assert.deepEqual(await h.ask(R, 'edit-bot-parts', { messageId: e.id, embeds: [{ title: 'Done' }] }), { success: true });
+  assert.equal((await changed).embeds[0].title, 'Done');
+  const retold = h.next(B, 'message-edited', (d) => d.messageId === e.id);
+  R.emit('edit-message', { channelCode: code, messageId: e.id, content: 'Still just you' });
+  assert.equal((await retold).content, 'Still just you');
+  A.off('new-message', spy);
+  A.off('message-bot-parts', spy);
+  A.off('message-edited', spy);
+  assert.ok(!seen.some((d) => d.message?.id === e.id || d.messageId === e.id), 'nobody else sees it');
+  const outsider = h.next(R, 'error-msg');
+  R.emit('send-message', { code, content: 'x', ephemeral: true, recipientId: 999999 });
+  assert.match(await outsider, /member of this channel/);
+
   // Bob sees no bot until he is one of its Bot Creators, and even then
   // cannot change who they are or delete the bot.
   assert.deepEqual((await h.ask(B, 'get-bots')).bots, []);

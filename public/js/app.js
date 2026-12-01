@@ -5,8 +5,8 @@
 // ═══════════════════════════════════════════════════════════
 
 import SocketMethods   from './modules/app-socket.js?v=4.31.717';
-import SocketChannelMethods from './modules/app-socket-channels.js?v=4.31.7440';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.31.718';
+import SocketChannelMethods from './modules/app-socket-channels.js?v=4.32.3';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.32.3';
 import UIBindMethods   from './modules/app-ui.js?v=4.29.83';
 import ComposerMethods from './modules/app-composer.js?v=4.29.72';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -48,7 +48,7 @@ import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
 import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.31.780';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
-import MessageMethods  from './modules/app-messages.js?v=4.31.7440';
+import MessageMethods  from './modules/app-messages.js?v=4.32.3';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.31.790';
 import MessageToolMethods from './modules/app-message-tools.js?v=4.29.61';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.29.40';
@@ -77,7 +77,7 @@ import DiscordImportMethods from './modules/app-discord-import.js?v=4.27.52';
 import RoleMethods from './modules/app-roles.js?v=4.29.95';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.29.95';
 import ModerationMethods from './modules/app-moderation.js?v=4.32.1';
-import PlatformMethods from './modules/app-platform.js?v=4.27.49';
+import PlatformMethods from './modules/app-platform.js?v=4.32.3';
 import SearchMethods   from './modules/app-search.js?v=4.31.797';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
 import ForumMethods    from './modules/app-forum.js?v=4.31.790';
@@ -96,7 +96,7 @@ import MemberDefaultsMethods from './modules/app-member-defaults.js?v=4.31.7420'
 import DesktopActivityMethods from './modules/app-desktop-activity.js?v=4.29.68';
 import LoginBrandingMethods from './modules/app-login-branding.js?v=4.27.4';
 import MessageHighlightMethods from './modules/app-message-highlights.js?v=4.22.2';
-import BotComponentMethods from './modules/app-bot-components.js?v=4.31.7430';
+import BotComponentMethods from './modules/app-bot-components.js?v=4.32.8';
 import BotAccountMethods from './modules/app-bot-accounts.js?v=4.29.96';
 import MessageGroupingMethods from './modules/message-grouping.js?v=4.25.1';
 import ModCaseMethods from './modules/app-mod-cases.js?v=4.22.14';

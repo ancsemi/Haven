@@ -454,7 +454,7 @@ _listenMessageChanges() {
 
   // ── Message edit / delete ──────────────────────────
   this.socket.on('message-edited', async (data) => {    if (data.channelCode === this.currentChannel || data.channelCode === this._activeDMPip) {
-      const msgEls = document.querySelectorAll(`[data-msg-id="${data.messageId}"]`);
+      const msgEls = this._messageEls(data.messageId);
       if (!msgEls.length) return;
       // E2E: decrypt once if needed (same content for both copies)
       let displayContent = data.content;
@@ -488,6 +488,10 @@ _listenMessageChanges() {
           contentEl.appendChild(editedTag);
         }
         this._restoreSilentTag?.(msgEl, contentEl);
+        // A compact ephemeral message keeps its pill in the text just redrawn.
+        if (msgEl.dataset.ephemeralId && !msgEl.querySelector('.ephemeral-tag')) {
+          contentEl.insertAdjacentHTML('afterbegin', this._ephemeralTagHtml());
+        }
         const isResult = msgEl.classList.contains('search-result-item');
         isResult ? this._searchDeferEmbeds(msgEl) : this._fetchLinkPreviews(msgEl);
         this._setupVideos(msgEl);

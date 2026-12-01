@@ -1787,11 +1787,6 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
   if (ephemeral && files.length) {
     return res.status(400).json({ error: 'Files cannot be sent with ephemeral' });
   }
-  // A click is checked against the stored message, and an ephemeral one is
-  // never stored.
-  if (ephemeral && parts.components?.length) {
-    return res.status(400).json({ error: 'Buttons and dropdowns cannot be sent with ephemeral' });
-  }
   let recipientId = null;
   if (ephemeral) {
     const parsedRecipientId = parseInt(req.body.recipient_id, 10);
@@ -1846,20 +1841,14 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
   if (parts.components?.length) message.components = parts.components;
 
   if (ephemeral) {
-    let deliveredSockets = 0;
-    if (io) {
-      const nsp = io.of('/');
-      for (const [, s] of nsp.sockets) {
-        if (s.user && s.user.id === recipientId) {
-          s.emit('new-message', {
-            channelCode: webhook.channel_code,
-            message
-          });
-          deliveredSockets++;
-        }
-      }
-    }
-    return res.status(200).json({ success: true, ephemeral: true, recipient_id: recipientId, delivered: deliveredSockets > 0 });
+    // Kept in memory for its buttons and edits (src/botComponents.js).
+    const kept = botComponents.keepEphemeral({
+      webhookId: webhook.id, recipientId, channelId: webhook.channel_id, code: webhook.channel_code,
+      content, embeds: parts.embeds || [], components: parts.components || [],
+    });
+    message.id = kept.id;
+    const delivered = !!io && botComponents.toEphemeral(io, kept, 'new-message', { channelCode: webhook.channel_code, message }) > 0;
+    return res.status(200).json({ success: true, ephemeral: true, message_id: kept.id, recipient_id: recipientId, delivered });
   }
 
   // Files are stored only once everything else checked out, each on its own
