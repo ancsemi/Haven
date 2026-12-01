@@ -853,10 +853,10 @@ _listenAdminAndPrefs() {
     this._renderBanList(data);
   });
 
-  // (#5457) A banned user submitted an appeal. Nudge online admins and, if the
-  // Banned Users modal is open, refresh it so the appeal shows immediately.
+  // (#5457) A banned user submitted an appeal. Nudge whoever can review it and,
+  // if the Banned Users modal is open, refresh it so the appeal shows immediately.
   this.socket.on('ban-appeal-received', (data) => {
-    if (!this.user?.isAdmin) return;
+    if (!this.user || !this._hasPerm('ban_user')) return;
     this._showToast(t('toasts.ban_appeal_received', {
       username: data?.username || t('toasts.banned_user'),
     }), 'info');
