@@ -29,6 +29,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- Settings > Admin > Manage Webhooks did nothing when clicked in the early access builds. The new bot forms had taken over the function that opens it.
 - After a large import every channel could stay slow to load, the small ones too. The server read through every message in the database every 10 seconds (to find burn-after-reading messages that were due), again for each channel list, and again for Mark all as read, and answered nothing else meanwhile. All three now go straight to the rows they need; on a 1.7 million message test database they went from 90 to 350 milliseconds each to under 1 millisecond. The new index is built once at the first start after updating (thanks Amnibro, #5970).
 - Search `from:` only offered the people currently online, so you could not pick anyone else. The picker now lists recent message authors first, then every other member of the channel, type-ahead covers the whole list, and picking someone whose display name has spaces finds their messages (thanks Amnibro, #5969).
 - Calendar channels follow the rules messages do: someone in a timeout or still in the new-account wait cannot add events, answers are rate limited, and a calendar cannot be merged into another channel (that would have deleted its events without a word).
