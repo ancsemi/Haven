@@ -1680,6 +1680,9 @@ function initDatabase() {
     db.exec("CREATE INDEX IF NOT EXISTS idx_messages_channel_feed ON messages(channel_id, created_at, id) WHERE thread_id IS NULL");
     if (Date.now() - started > 2000) console.log(`[db] Built the message order index in ${Math.round((Date.now() - started) / 1000)}s (one time)`);
   }
+  // One member's messages: counting them (src/messageStats.js) and removing
+  // or unlinking them when an account goes read this instead of every row.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id) WHERE user_id IS NOT NULL");
   // ── Migration: forum topics carry a title and tags ──────
   for (const col of [
     { name: 'title', sql: "ALTER TABLE messages ADD COLUMN title TEXT DEFAULT NULL" },

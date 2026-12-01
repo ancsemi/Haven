@@ -2029,7 +2029,7 @@ socket.emit('get-channels');
 socket.on('new-message', ({ channelCode, message }) => { /* answer commands */ });
 ```
 
-From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id.
+From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id. `ban-user`, `get-user-profile` and `get-user-roles` also take a callback that gets the answer (or `{ error }`), so a bot does not have to wait for the matching event or read the toast.
 
 **Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. A click or a pick comes straight back over the bot's connection, with no callback URL:
 
@@ -2104,6 +2104,23 @@ socket.on('mod-message-edited', (e) => {
 - DMs and groups never reach a bot, nor self-destructing messages, which are meant to vanish. Auto-cleanup, a channel clearing itself, a member clearing all their own messages at once and removing a banned member's messages are not sent either; the audit log records those.
 - Haven keeps none of it, so there is nothing to catch up on: what happens while the bot is offline is missed.
 - `unsubscribe-message-changes` stops it, and a bot that loses View Audit Log gets `message-changes-unsubscribed`.
+
+**Counting messages.** Two calls give counts, never the messages themselves.
+
+```js
+socket.emit('get-member-message-stats', { userId: 42 }, (res) => {
+  // { ok, userId, channel, thread, forumTopic, forumReply, dm, groupDm,
+  //   total, firstAt, lastAt } or { error }
+});
+socket.emit('get-message-activity', { days: 30, utcOffsetMinutes: -300 }, (res) => {
+  // { ok, days, utcOffsetMinutes, total,
+  //   byDay: [{ date: '2026-11-24', count }], byHour: [24 counts] } or { error }
+});
+```
+
+- `get-member-message-stats` counts one member's own posts everywhere: top-level channel messages, thread replies, forum topics and forum replies, DMs and group DMs. It never says who someone writes to. Notes to self, webhook posts and system notices are left out, and a deleted message no longer counts. `firstAt` and `lastAt` are UTC.
+- `get-message-activity` counts the messages in the server channels you can read (or one of them, with `channelCode`) over the last `days` days (1 to 365, 30 if left out), by day and by hour of the day. Days and hours are in the time zone you give as minutes from UTC (`-300` is UTC-5). It is a fixed offset, so a change to summer time is not followed.
+- Anyone may count their own messages. Someone else's, and the activity, take kick, mute or ban permission, or View Audit Log, as a member's moderation history does. People and bots use them alike.
 
 ---
 
