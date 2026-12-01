@@ -6,6 +6,7 @@ export default {
 // ═══════════════════════════════════════════════════════
 // ── Audit Log ──────────────────────────────────────────
 // ═══════════════════════════════════════════════════════
+
 // A member on a log row: their display name while the account is here, the
 // stored username once it is deleted, with the username and id on hover.
 _auditPersonHtml(display, username, id, deleted, cls) {
@@ -14,6 +15,114 @@ _auditPersonHtml(display, username, id, deleted, cls) {
   const hover = [username ? '@' + username : '', id != null ? `ID ${id}` : ''].filter(Boolean).join(' · ');
   const gone = deleted ? ` <span class="audit-deleted">(${this._escapeHtml(t('modals.audit_log.deleted_account'))})</span>` : '';
   return `<span class="${cls}" title="${this._escapeHtml(hover)}">${this._escapeHtml(name)}${gone}</span>`;
+},
+
+// Opens the audit log on everything one member did or had done to them.
+_openAuditLogFor(userId) {
+  this._setupAuditLog();
+  this.socket.emit('search-members', { query: String(userId), idOnly: true }, (resp) => {
+    const member = resp?.results?.find(m => m.id === userId) || { id: userId, username: null, displayName: `ID ${userId}` };
+    this._auditLogOpenFor?.(member);
+  });
+},
+
+// A member's picture for the lookup list and the message logs: their
+// avatar, or their initial on their colour.
+_lookupAvatarHtml(m) {
+  const esc = (v) => this._escapeHtml(String(v ?? ''));
+  const shape = m.avatarShape ? ` avatar-${esc(m.avatarShape)}` : '';
+  if (m.avatar) return `<span class="member-lookup-avatar${shape}"><img ${this._imgSrcAttr(m.avatar)} alt=""></span>`;
+  const name = m.displayName || m.username || '?';
+  return `<span class="member-lookup-avatar${shape}" style="background:${this._getUserColor ? this._getUserColor(m.username || name) : 'var(--accent)'}">${esc(name.charAt(0).toUpperCase())}</span>`;
+},
+
+// A name or ID box that looks members up as you type and shows them in a
+// list: picture, name, and ID. onChange runs when the pick changes. Typing
+// again drops the pick; with the ID box ticked, Enter on a number picks
+// that ID even when no account here matches it.
+_attachMemberLookup(input, idBox, onChange) {
+  let picked = null;
+  let results = [];
+  let active = -1;
+  let timer = null;
+  let asked = 0;
+  const list = document.createElement('div');
+  list.className = 'member-lookup-list';
+  list.style.display = 'none';
+  input.parentElement.appendChild(list);
+  const esc = (v) => this._escapeHtml(String(v ?? ''));
+  const avatar = (m) => this._lookupAvatarHtml(m);
+  const close = () => { list.style.display = 'none'; active = -1; };
+  const render = () => {
+    if (!results.length) {
+      list.innerHTML = `<div class="member-lookup-empty">${esc(t('modals.audit_log.lookup_none'))}</div>`;
+    } else {
+      list.innerHTML = results.map((m, i) => `
+        <div class="member-lookup-item${i === active ? ' active' : ''}" data-i="${i}">
+          ${avatar(m)}
+          <span class="member-lookup-text">
+            <span class="member-lookup-name">${esc(m.displayName || m.username)}</span>
+            <span class="member-lookup-sub">ID ${esc(m.id)}${m.deleted ? ` · ${esc(t('modals.audit_log.deleted_account'))}` : (m.username && m.username !== m.displayName ? ` · @${esc(m.username)}` : '')}</span>
+          </span>
+        </div>`).join('');
+    }
+    list.style.display = '';
+  };
+  const choose = (m) => {
+    picked = m;
+    input.value = m ? (m.displayName || m.username || `ID ${m.id}`) : '';
+    close();
+    onChange(picked);
+  };
+  const search = () => {
+    const query = input.value.trim();
+    if (!query) { close(); return; }
+    const mine = ++asked;
+    this.socket.emit('search-members', { query, idOnly: !!idBox?.checked }, (resp) => {
+      if (mine !== asked) return;
+      results = resp?.results || [];
+      active = results.length ? 0 : -1;
+      render();
+    });
+  };
+  input.addEventListener('input', () => {
+    if (idBox?.checked) input.value = input.value.replace(/\D/g, '');
+    if (picked) { picked = null; onChange(null); }
+    clearTimeout(timer);
+    timer = setTimeout(search, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!results.length || list.style.display === 'none') return;
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+      render();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (list.style.display !== 'none' && results[active]) choose(results[active]);
+      else if (idBox?.checked && /^\d+$/.test(input.value.trim())) choose({ id: Number(input.value.trim()), displayName: `ID ${input.value.trim()}` });
+    } else if (e.key === 'Escape' && list.style.display !== 'none') {
+      e.stopPropagation();
+      close();
+    }
+  });
+  list.addEventListener('mousedown', (e) => {
+    const item = e.target.closest('.member-lookup-item');
+    if (!item) return;
+    e.preventDefault();
+    choose(results[Number(item.dataset.i)]);
+  });
+  input.addEventListener('blur', () => setTimeout(close, 100));
+  idBox?.addEventListener('change', () => {
+    input.placeholder = t(idBox.checked ? 'modals.audit_log.id_placeholder' : 'modals.audit_log.member_placeholder');
+    input.inputMode = idBox.checked ? 'numeric' : 'text';
+    if (input.value) { input.value = ''; if (picked) { picked = null; onChange(null); } }
+    close();
+  });
+  return {
+    memberId: () => (picked ? picked.id : null),
+    set: (m) => { if (idBox) idBox.checked = false; picked = m; input.value = m ? (m.displayName || m.username || `ID ${m.id}`) : ''; close(); },
+  };
 },
 
 
@@ -157,9 +266,12 @@ _setupAuditLog() {
     filterAction.value = sorted.includes(chosen) ? chosen : '';
   };
 
+  // The member picked in the lookup: everything they did or that was done
+  // to them, by id.
+  const lookup = this._attachMemberLookup(filterActor, document.getElementById('audit-log-filter-id-only'), () => load(false));
   const filters = () => ({
     action: filterAction.value || null,
-    actorUsername: filterActor.value.trim() || null,
+    userId: lookup.memberId(),
   });
 
   const load = (append = false) => {
@@ -204,14 +316,17 @@ _setupAuditLog() {
     modal.style.display = 'flex';
     load(false);
   });
+  // Opened from a member's menu: the log already narrowed to them.
+  this._auditLogOpenFor = (member) => {
+    lookup.set(member);
+    filterAction.value = '';
+    modal.style.display = 'flex';
+    load(false);
+  };
   closeBtn?.addEventListener('click', () => { modal.style.display = 'none'; });
   modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
   refreshBtn?.addEventListener('click', () => load(false));
   filterAction?.addEventListener('change', () => load(false));
-  filterActor?.addEventListener('input', (() => {
-    let timer = null;
-    return () => { clearTimeout(timer); timer = setTimeout(() => load(false), 300); };
-  })());
   loadMoreBtn?.addEventListener('click', () => load(true));
   exportBtn?.addEventListener('click', async () => {
     const label = exportBtn.textContent;

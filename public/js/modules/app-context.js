@@ -196,9 +196,13 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
       this._hideUserContextMenu();
       this._openWarnDialog(targetUserId, targetName);
     });
-    if ((canMod || canBan || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addBtn(`📋 ${t('mod_cases.history')}`, () => {
+    if ((canMod || canBan || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addBtn(`📝 ${t('mod_cases.add_mod_note')}`, () => {
       this._hideUserContextMenu();
       this._openModHistory(targetUserId, targetName);
+    });
+    if ((this.user?.isAdmin || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addBtn(`📜 ${t('mod_cases.view_in_audit_log')}`, () => {
+      this._hideUserContextMenu();
+      this._openAuditLogFor(targetUserId);
     });
     if (canBan && targetUserId !== this.user?.id) addBtn(`🖥️ ${t('users.gear_menu.sessions')}`, () => {
       this._hideUserContextMenu();

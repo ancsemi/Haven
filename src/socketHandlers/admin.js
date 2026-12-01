@@ -17,6 +17,7 @@ const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
 const { reachableChannel } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
 const readAuditLog = require('../db/auditLog');
+const { searchMembers } = require('../db/memberSearch');
 
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
@@ -1512,6 +1513,23 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('get-audit-log error:', err);
       cb({ error: 'Failed to load audit log' });
+    }
+  });
+
+  // Members for the log filters, as someone types: part of a username or
+  // display name, or with idOnly the start of an id. Deleted accounts the
+  // logs still name come after, by their stored username and id.
+  socket.on('search-members', (data, cb) => {
+    if (typeof cb !== 'function') return;
+    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'view_audit_log')) return cb({ error: 'Permission denied' });
+    const query = typeof data?.query === 'string' ? data.query.trim().toLowerCase().slice(0, 40) : '';
+    const idOnly = !!data?.idOnly;
+    if (!query || (idOnly && !/^\d+$/.test(query))) return cb({ results: [] });
+    try {
+      cb({ results: searchMembers(db, query, idOnly) });
+    } catch (err) {
+      console.error('search-members error:', err);
+      cb({ error: 'Search failed' });
     }
   });
 

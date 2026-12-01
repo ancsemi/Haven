@@ -794,7 +794,10 @@ _syncSettingsNav() {
     'section-sounds-admin': ['manage_soundboard'],
     'section-roles':        ['manage_roles'],
     'section-badges':       ['manage_badges'],
-    'section-audit-log':    ['view_audit_log']
+    'section-audit-log':    ['view_audit_log'],
+    'section-message-logs': ['view_audit_log'],
+    'section-logging':      [], // admin only, as the server enforces
+    'section-audit-events': []  // admin only, as the server enforces
   };
   
   // Use the canonical authoritative flag from the server, not DOM visibility.

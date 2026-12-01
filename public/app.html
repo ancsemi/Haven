@@ -4616,8 +4616,11 @@
           <select id="audit-log-filter-action">
             <option value="" data-i18n="modals.audit_log.all_actions">All actions</option>
           </select>
-          <label class="organize-toolbar-label" data-i18n="modals.audit_log.filter_actor">Actor:</label>
-          <input type="text" id="audit-log-filter-actor" data-i18n-placeholder="settings.admin.whitelist_username_placeholder" placeholder="Username..." maxlength="40" style="width:140px">
+          <label class="organize-toolbar-label" data-i18n="modals.audit_log.filter_member">Member:</label>
+          <div class="member-lookup">
+            <input type="text" id="audit-log-filter-actor" data-i18n-placeholder="modals.audit_log.member_placeholder" placeholder="Name..." maxlength="40" autocomplete="off">
+          </div>
+          <label class="member-lookup-id"><input type="checkbox" id="audit-log-filter-id-only"> <span data-i18n="modals.audit_log.id_only">ID</span></label>
           <button class="btn-sm btn-accent" id="audit-log-refresh-btn">🔄 <span data-i18n="modals.audit_log.refresh">Refresh</span></button>
           <div class="organize-spacer"></div>
           <button class="btn-sm btn-accent" id="audit-log-export-btn">📥 <span data-i18n="modals.audit_log.export">Export JSON</span></button>

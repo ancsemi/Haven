@@ -1486,9 +1486,15 @@ be handed to others through the role system, one permission at a time.
   against a domain policy you control, and rejects them before they are saved. This
   matters more than it sounds: Haven renders linked images and previews from the
   other site, so a hostile link exposes the IP of everyone who scrolls past it
-- **Audit log**: a record of channel changes, role updates, bans, kicks, warnings,
-  notes, sign-ups, deleted accounts and server setting changes, with who did
-  what. A note on someone never shows to them, even if they can read the log
+- **Audit Log** (its own page in Settings): a record of channel changes, role
+  updates, bans, kicks, warnings, notes, sign-ups, deleted accounts, automod
+  blocks and server setting changes, with who did what. Each entry keeps the
+  account's id and real username, so it still says who it was after the
+  account is deleted; while the account exists it shows their display name.
+  The member box finds people as you type (tick **ID** to search by id) and
+  shows everything they did and everything done to them; **View member in
+  Audit Log** on someone's menu opens it the same way. A note on someone never
+  shows to them, even if they can read the log
 - **Guests**: an optional "Join as Guest" button on the login page. Guests pick a
   username, get a temporary account with no password, see only the channels you
   whitelist, cannot DM, and are deleted when they disconnect
