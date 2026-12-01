@@ -1492,8 +1492,8 @@ be handed to others through the role system, one permission at a time.
   account's id and real username, so it still says who it was after the
   account is deleted; while the account exists it shows their display name.
   The member box finds people as you type (tick **ID** to search by id) and
-  shows everything they did and everything done to them; **View member in
-  Audit Log** on someone's menu opens it the same way. A note on someone never
+  shows everything they did and everything done to them; **Logs** on someone's menu opens it the same
+  way, or their Message Logs. A note on someone never
   shows to them, even if they can read the log
 - **Logging**: how long Haven keeps deleted messages and every earlier version
   of an edited one for moderators, 0 (off, the default) to 90 days, one setting

@@ -5317,7 +5317,7 @@
     "my_history": "My moderation history",
     "add_mod_note": "Add mod note",
     "add_mod_note_title": "Add mod note: {{name}}",
-    "view_in_audit_log": "View member in Audit Log",
+    "logs": "Logs",
     "warn_title": "Warn {{name}}",
     "warn_desc": "They see the reason in a notice only they can see. It stays on their moderation history.",
     "reason_placeholder": "Reason (required)",

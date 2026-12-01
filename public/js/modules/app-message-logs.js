@@ -31,6 +31,14 @@ async _retentionNotice(kind, inDm = false) {
   return parts.join(' ');
 },
 
+// Opens the message logs on everything kept from one member.
+_openMessageLogsFor(userId) {
+  this.socket.emit('search-members', { query: String(userId), idOnly: true }, (resp) => {
+    const member = resp?.results?.find(m => m.id === userId) || { id: userId, displayName: `ID ${userId}` };
+    this._messageLogsOpenFor?.({ member, kind: 'all' });
+  });
+},
+
 _setupMessageLogs() {
   if (this._messageLogsSetup) return;
   this._messageLogsSetup = true;
@@ -213,8 +221,8 @@ _setupMessageLogs() {
   document.getElementById('message-logs-show-all')?.addEventListener('click', () => { setLinked(null); load(false); });
 
   // Opened from a jump link: some messages, or everything a member had deleted.
-  this._messageLogsOpenFor = ({ messageIds = null, member = null }) => {
-    kindEl.value = member ? 'deleted' : 'all';
+  this._messageLogsOpenFor = ({ messageIds = null, member = null, kind = member ? 'deleted' : 'all' }) => {
+    kindEl.value = kind;
     lookup.set(member);
     if (wipeBtn) wipeBtn.style.display = member && this.user?.isAdmin ? '' : 'none';
     setLinked(messageIds);

@@ -29,6 +29,38 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
     btn.addEventListener('click', onClick);
     menu.appendChild(btn);
   };
+  // A button that opens a list of items beside it: [label, title, onClick].
+  const addSubmenu = (label, items) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'user-ctx-submenu-wrapper';
+    const trigger = document.createElement('button');
+    trigger.className = 'user-ctx-submenu-trigger';
+    trigger.innerHTML = `${label} <span class="user-ctx-arrow">▸</span>`;
+    wrap.appendChild(trigger);
+    const submenu = document.createElement('div');
+    submenu.className = 'user-ctx-submenu';
+    for (const [text, title, onClick] of items) {
+      const btn = document.createElement('button');
+      btn.textContent = text;
+      if (title) btn.title = title;
+      btn.addEventListener('click', onClick);
+      submenu.appendChild(btn);
+    }
+    // Flip submenu left if it would overflow viewport right edge
+    wrap.addEventListener('mouseenter', () => {
+      const wrapRect = wrap.getBoundingClientRect();
+      const submenuWidth = Math.max(submenu.scrollWidth || 0, 180);
+      if (wrapRect.right + submenuWidth > window.innerWidth) {
+        submenu.style.left = 'auto';
+        submenu.style.right = '100%';
+      } else {
+        submenu.style.left = '100%';
+        submenu.style.right = 'auto';
+      }
+    });
+    wrap.appendChild(submenu);
+    menu.appendChild(wrap);
+  };
   const addDivider = () => {
     const div = document.createElement('div');
     div.className = 'user-ctx-divider';
@@ -81,42 +113,13 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
     ((!ch.is_private && ch.code_visibility !== 'private') || this.user?.isAdmin || ch.canInvitePrivate)
   );
   if (inviteChannels.length > 0) {
-    const inviteItem = document.createElement('div');
-    inviteItem.className = 'user-ctx-submenu-wrapper';
-    const inviteBtn = document.createElement('button');
-    inviteBtn.className = 'user-ctx-submenu-trigger';
-    inviteBtn.innerHTML = `📨 ${t('context.invite_to_channel')} <span class="user-ctx-arrow">▸</span>`;
-    inviteItem.appendChild(inviteBtn);
-
-    const submenu = document.createElement('div');
-    submenu.className = 'user-ctx-submenu';
-    for (const ch of inviteChannels) {
-      const chBtn = document.createElement('button');
-      chBtn.textContent = `# ${ch.name}`;
-      chBtn.title = ch.topic || ch.name;
-      chBtn.addEventListener('click', () => {
-        this.socket.emit('invite-to-channel', {
-          targetUserId,
-          channelId: ch.id
-        });
-        this._hideUserContextMenu();
+    addSubmenu(`📨 ${t('context.invite_to_channel')}`, inviteChannels.map(ch => [`# ${ch.name}`, ch.topic || ch.name, () => {
+      this.socket.emit('invite-to-channel', {
+        targetUserId,
+        channelId: ch.id
       });
-      submenu.appendChild(chBtn);
-    }
-    // Flip submenu left if it would overflow viewport right edge
-    inviteItem.addEventListener('mouseenter', () => {
-      const wrapRect = inviteItem.getBoundingClientRect();
-      const submenuWidth = Math.max(submenu.scrollWidth || 0, 180);
-      if (wrapRect.right + submenuWidth > window.innerWidth) {
-        submenu.style.left = 'auto';
-        submenu.style.right = '100%';
-      } else {
-        submenu.style.left = '100%';
-        submenu.style.right = 'auto';
-      }
-    });
-    inviteItem.appendChild(submenu);
-    menu.appendChild(inviteItem);
+      this._hideUserContextMenu();
+    }]));
   }
 
   // Set Nickname
@@ -200,10 +203,11 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
       this._hideUserContextMenu();
       this._openModHistory(targetUserId, targetName);
     });
-    if ((this.user?.isAdmin || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addBtn(`📜 ${t('mod_cases.view_in_audit_log')}`, () => {
-      this._hideUserContextMenu();
-      this._openAuditLogFor(targetUserId);
-    });
+    // Their entries in the audit log and the message logs.
+    if ((this.user?.isAdmin || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addSubmenu(`📜 ${t('mod_cases.logs')}`, [
+      [t('settings.pages.audit'), '', () => { this._hideUserContextMenu(); this._openAuditLogFor(targetUserId); }],
+      [t('message_logs.title'), '', () => { this._hideUserContextMenu(); this._openMessageLogsFor(targetUserId); }],
+    ]);
     if (canBan && targetUserId !== this.user?.id) addBtn(`🖥️ ${t('users.gear_menu.sessions')}`, () => {
       this._hideUserContextMenu();
       this._openMemberSessions(targetUserId, targetName);
