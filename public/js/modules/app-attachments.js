@@ -767,6 +767,12 @@ async _flushThreadPending(parentId, { text = '', replyTo } = {}) {
   const files = [...this._threadPending];
   this._threadPending = [];
   this._renderThreadPending();
+  if (text && this._lastSendDraft?.code === parentId) {
+    this._lastSendDraft.requeue = () => {
+      this._threadPending = [...files, ...(this._threadPending || [])];
+      this._renderThreadPending();
+    };
+  }
   if (!this._forumBlogOn?.(this.currentChannel)) {
     const to = replyTo !== undefined ? replyTo
       : (this._threadReplyingTo ? this._threadReplyingTo.id : (this._forumBlogDefaultReply?.() || null));

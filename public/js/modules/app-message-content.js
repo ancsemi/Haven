@@ -1168,6 +1168,18 @@ _startEditMessage(msgEl, msgId) {
       return;
     }
     if (newContent === rawText) return cancel();
+    // An edit auto-mod refuses opens again with what was typed.
+    const typed = textarea.value;
+    this._lastEditDraft = { at: Date.now(), reopen: () => {
+      if (!msgEl.isConnected || msgEl.classList.contains('editing')) return null;
+      this._startEditMessage(msgEl, msgId);
+      const box = msgEl.querySelector('textarea');
+      if (box) {
+        box.value = typed;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return box;
+    } };
 
     // E2E: encrypt edited DM content. The PiP can edit a DM that isn't
     // the active channel, so resolve the partner against the container's
