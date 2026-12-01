@@ -346,6 +346,13 @@ _formatContent(str, opts) {
       : `<img ${this._imgSrcAttr(safeUrl)} class="chat-image" alt="${alt || 'image'}">`);
     return ph('MDLINK', idx);
   });
+  // [text](/#audit-log/ID) and [text](/#message-log/...): the app's own
+  // jump links, opened in place (app-message-logs.js).
+  html = html.replace(/\[([^\]]+)\]\((\/#(?:audit-log\/\d+|message-log\/(?:member\/\d+|\d+(?:,\d+)*)))\)/g, (full, text, href) => {
+    const idx = mdLinks.length;
+    mdLinks.push(`<a href="${this._escapeHtml(href)}" class="haven-jump-link">${text}</a>`);
+    return ph('MDLINK', idx);
+  });
   // [text](url)
   html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (full, text, url) => {
     const safeUrl = this._rawHttpUrl(url);

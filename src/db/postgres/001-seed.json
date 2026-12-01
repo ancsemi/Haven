@@ -1038,7 +1038,7 @@
       "value": "false"
     },
     {
-      "key": "automod_log_channel",
+      "key": "audit_events_channel",
       "value": ""
     },
     {

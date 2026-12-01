@@ -254,16 +254,34 @@
   font-size: 0.7rem;
   color: var(--text-muted, #888);
 }
+.audit-log-row.focused {
+  background: var(--bg-hover, rgba(124, 92, 252, 0.12));
+  box-shadow: inset 3px 0 0 var(--accent, #7c5cfc);
+}
+.message-logs-linked {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary, #bbb);
+}
 .audit-log-row .audit-deleted {
   color: var(--text-muted, #888);
   font-weight: 400;
   font-size: 0.85em;
 }
 .audit-log-row .audit-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
   font-size: 0.72rem;
   color: var(--text-muted, #888);
   margin-top: 0.125rem;
   white-space: nowrap;
+}
+.audit-log-row .audit-meta .chat-timestamp {
+  background: none;
+  padding: 0;
 }
 .audit-log-row .audit-details {
   font-size: 0.75rem;

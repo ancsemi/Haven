@@ -212,6 +212,41 @@ _setupMessageLogs() {
   });
   document.getElementById('message-logs-show-all')?.addEventListener('click', () => { setLinked(null); load(false); });
 
+  // Opened from a jump link: some messages, or everything a member had deleted.
+  this._messageLogsOpenFor = ({ messageIds = null, member = null }) => {
+    kindEl.value = member ? 'deleted' : 'all';
+    lookup.set(member);
+    if (wipeBtn) wipeBtn.style.display = member && this.user?.isAdmin ? '' : 'none';
+    setLinked(messageIds);
+    modal.style.display = 'flex';
+    load(false);
+  };
+
+  // Jump links in messages and embeds, and in the address when the app was
+  // opened from one.
+  const jump = (href) => {
+    const m = /#(audit-log|message-log)\/(?:(member)\/)?([\d,]+)$/.exec(href || '');
+    if (!m) return false;
+    const ids = m[3].split(',').map(Number).filter(n => Number.isInteger(n) && n > 0);
+    if (!ids.length) return false;
+    if (m[1] === 'audit-log') this._openAuditLogAt?.(ids[0]);
+    else if (m[2]) {
+      this.socket.emit('search-members', { query: String(ids[0]), idOnly: true }, (resp) => {
+        this._messageLogsOpenFor({ member: resp?.results?.find(r => r.id === ids[0]) || { id: ids[0], displayName: `ID ${ids[0]}` } });
+      });
+    } else this._messageLogsOpenFor({ messageIds: ids });
+    return true;
+  };
+  document.addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest?.('a.haven-jump-link');
+    if (!a || !jump(a.getAttribute('href'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  if (jump(window.location.hash)) history.replaceState(null, '', window.location.pathname + window.location.search);
+  document.getElementById('close-message-logs-btn')?.addEventListener('click', () => { modal.style.display = 'none'; });
+  modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
 },
 
 };

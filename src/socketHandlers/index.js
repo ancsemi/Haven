@@ -98,6 +98,7 @@ const { createAuditStream } = require('../auditStream');
 const registerMessageLog = require('./messageLog');
 const registerMessageStats = require('./messageStats');
 const { createMessageLog } = require('../messageLog');
+const { createAuditEvents } = require('../auditEvents');
 const createLiveAccess = require('./liveAccess');
 const { createMemberView } = require('../memberView');
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
@@ -153,6 +154,8 @@ function setupSocketHandlers(io, db, opts = {}) {
 
   // Bot accounts that follow the audit log live (src/auditStream.js).
   const auditStream = createAuditStream({ db, userHasPermission, onLost: checkBotAuditStream });
+  // And to the Events channel, when the admin picked one (src/auditEvents.js).
+  const auditEvents = createAuditEvents({ db, io, getUserHighestRole });
   // And that hear of deleted and edited messages (src/messageLog.js).
   const messageLog = createMessageLog({ db, userHasPermission, roleGateAllows, onLost: checkBotAuditStream });
 
@@ -670,6 +673,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       }
       const info = _auditInsert.run(actorId, actorUsername, action, targetType, targetId, targetName, details);
       auditStream.publish(Number(info.lastInsertRowid));
+      auditEvents.post(Number(info.lastInsertRowid));
     } catch (err) {
       console.warn('[audit] log failed:', err.message);
     }
@@ -2645,7 +2649,6 @@ function setupSocketHandlers(io, db, opts = {}) {
       });
 
       applyAutomodEscalation(outcome, verdict);
-      mirrorAutomodToLogChannel(verdict, outcome);
       return true;
     }
 
@@ -2739,34 +2742,6 @@ function setupSocketHandlers(io, db, opts = {}) {
           console.log(`🛡️  Auto-mod banned "${socket.user.username}" after ${outcome.count} strikes`);
         } catch (err) { console.error('automod ban failed:', err); }
       }
-    }
-
-    // Optional mirror into a moderator channel so staff see automod activity
-    // without having to open the admin panel.
-    function mirrorAutomodToLogChannel(verdict, outcome) {
-      const code = (automod.settings().automod_log_channel || '').trim();
-      if (!code) return;
-      try {
-        const ch = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
-        if (!ch) return;
-        const summary = `🛡️ Blocked ${verdict.rule} from **${socket.user.displayName}**` +
-          (verdict.host ? `: \`${verdict.host}\`` : '') +
-          // Blocks that are not strikes (an older account's link) say so.
-          (outcome.count
-            ? ` (strike ${outcome.count}${outcome.action !== 'none' && outcome.action !== 'warn' ? `, ${outcome.action}` : ''})`
-            : ' (not counted as a strike)');
-        const result = db.prepare(
-          'INSERT INTO messages (channel_id, user_id, content) VALUES (?, NULL, ?)'
-        ).run(ch.id, summary);
-        io.to(`channel:${code}`).emit('new-message', {
-          channelCode: code,
-          message: {
-            id: result.lastInsertRowid, content: summary, created_at: new Date().toISOString(),
-            username: 'Auto-Mod', user_id: 0, reply_to: null, replyContext: null,
-            reactions: [], edited_at: null, system: true
-          }
-        });
-      } catch (err) { console.error('automod log mirror failed:', err); }
     }
 
     // ── Slash command processor (per-socket) ──────────────

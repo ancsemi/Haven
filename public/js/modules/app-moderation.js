@@ -125,6 +125,11 @@ _attachMemberLookup(input, idBox, onChange) {
   };
 },
 
+// Opens the audit log at one entry, as a jump link asks.
+_openAuditLogAt(id) {
+  this._setupAuditLog();
+  this._auditLogOpenAt?.(id);
+},
 
 _setupAuditLog() {
   if (this._auditLogSetup) return;
@@ -171,12 +176,12 @@ _setupAuditLog() {
   const actionIcon = (action) => ICONS[action] || (ICON_PREFIXES.find(([pre]) => action.startsWith(pre)) || [null, '•'])[1];
 
   const _esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // When it happened, relative in the row's bottom right, the full date on
+  // hover, kept current.
   const _formatTime = (iso) => {
     if (!iso) return '';
-    try {
-      const d = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
-      return this._fmtDateTime(d);
-    } catch { return iso; }
+    const ms = Date.parse(iso.endsWith('Z') ? iso : iso + 'Z');
+    return (Number.isFinite(ms) && this._formatTimestampToken(Math.floor(ms / 1000), 'R')) || _esc(iso);
   };
   // "autoAssignTakenFrom" reads "auto assign taken from".
   const keyLabel = (k) => String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase();
@@ -229,7 +234,7 @@ _setupAuditLog() {
     for (let i = start; i < this._auditRows.length; i++) {
       const r = this._auditRows[i];
       const row = document.createElement('div');
-      row.className = 'audit-log-row';
+      row.className = 'audit-log-row' + (r.id === focusId ? ' focused' : '');
       // A member acting on themselves (their own account, an automod block)
       // is named once.
       const self = r.target_type === 'user' && r.target_id != null && r.target_id === r.actor_id;
@@ -243,7 +248,7 @@ _setupAuditLog() {
             ${target}
           </div>
           ${detailsHtml(r)}
-          <div class="audit-meta">${_formatTime(r.created_at)} · #${r.id}</div>
+          <div class="audit-meta"><span>#${r.id}</span>${_formatTime(r.created_at)}</div>
         </div>`;
       frag.appendChild(row);
     }
@@ -274,8 +279,11 @@ _setupAuditLog() {
     userId: lookup.memberId(),
   });
 
-  const load = (append = false) => {
-    const opts = { limit: 50, ...filters(), beforeId: append ? this._auditOldestId : 0 };
+  // startId: open at that entry, newest first from there, and mark it.
+  let focusId = 0;
+  const load = (append = false, startId = 0) => {
+    if (!append) focusId = startId;
+    const opts = { limit: 50, ...filters(), beforeId: append ? this._auditOldestId : (startId ? startId + 1 : 0) };
     if (!append) {
       this._auditRows = [];
       this._auditOldestId = 0;
@@ -316,6 +324,13 @@ _setupAuditLog() {
     modal.style.display = 'flex';
     load(false);
   });
+  // Opened from a jump link: at that entry, with nothing filtered.
+  this._auditLogOpenAt = (id) => {
+    lookup.set(null);
+    filterAction.value = '';
+    modal.style.display = 'flex';
+    load(false, id);
+  };
   // Opened from a member's menu: the log already narrowed to them.
   this._auditLogOpenFor = (member) => {
     lookup.set(member);
@@ -387,7 +402,9 @@ _initAutomodPanel() {
   on('automod-min-account-hours', 'change', (e) => setKey('automod_link_min_account_hours', String(parseInt(e.target.value, 10) || 0)));
   on('automod-new-account-post-minutes', 'change', (e) => setKey('automod_new_account_post_minutes', String(Math.min(10080, Math.max(0, parseInt(e.target.value, 10) || 0)))));
   on('automod-exempt-level', 'change', (e) => setKey('automod_link_exempt_level', String(parseInt(e.target.value, 10) || 0)));
-  on('automod-log-channel', 'change', (e) => setKey('automod_log_channel', e.target.value.trim()));
+  on('audit-events-channel', 'change', (e) => setKey('audit_events_channel', e.target.value));
+  // Channels made since the page opened show up the next time it is opened.
+  on('audit-events-channel', 'focus', () => this._fillAuditEventsChannels());
 
   // The five escalation fields are one JSON setting, so any change resends
   // the whole object. Server-side validation rejects incoherent ladders
@@ -536,6 +553,19 @@ _syncAutomodVisibility() {
   body.style.pointerEvents = enabled ? '' : 'none';
 },
 
+// The Events channel picker: every server channel, current pick kept.
+_fillAuditEventsChannels(current) {
+  const select = document.getElementById('audit-events-channel');
+  if (!select) return;
+  const chosen = current ?? select.value;
+  while (select.options.length > 1) select.remove(1);
+  const list = (this.channels || []).filter(c => !c.is_dm && !c.is_group && c.code)
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  for (const c of list) select.appendChild(new Option(`#${c.name}`, c.code));
+  if (chosen && !list.some(c => c.code === chosen)) select.appendChild(new Option(chosen, chosen));
+  select.value = chosen || '';
+},
+
 _applyAutomodSettings() {
   const s = this.serverSettings || {};
   const bool = (id, key, dflt) => {
@@ -569,8 +599,7 @@ _applyAutomodSettings() {
   num('automod-min-account-hours', 'automod_link_min_account_hours', '0');
   num('automod-new-account-post-minutes', 'automod_new_account_post_minutes', '0');
   num('automod-exempt-level', 'automod_link_exempt_level', '50');
-  const logCh = document.getElementById('automod-log-channel');
-  if (logCh) logCh.value = s.automod_log_channel || '';
+  this._fillAuditEventsChannels(s.audit_events_channel || '');
   // Only redraw the word groups when the stored value changed, so an admin
   // mid-edit is not wiped by an unrelated setting arriving.
   if (this._automodWordsSeen !== (s.automod_words || '[]')) {

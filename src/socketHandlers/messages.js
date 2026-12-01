@@ -1105,7 +1105,7 @@ module.exports = function register(socket, ctx) {
       const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(channel.id)?.name || null;
       logAudit({ actor: socket.user, action: 'messages_bulk_delete',
         target_type: 'channel', target_id: channel.id, target_name: chName,
-        details: { count: othersDeleted.length, authors: names } });
+        details: { count: othersDeleted.length, authors: names, messageIds: othersDeleted.map(r => r.id).slice(0, 100) } });
     }
 
     // Move attachment files to deleted-attachments/ for each deleted message,

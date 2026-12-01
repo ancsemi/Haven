@@ -3588,7 +3588,6 @@
             <label class="select-row"><span data-i18n="settings.admin.automod_ban_at">Ban after</span><input type="number" class="settings-number-input" id="automod-ban-at" min="0" max="1000" step="1"></label>
             <label class="toggle-row" style="margin-top:6px"><span data-i18n="settings.admin.automod_ban_ip">Auto-bans also ban the IP</span><input type="checkbox" id="automod-ban-ip"></label>
             <small class="settings-hint" data-i18n="settings.admin.automod_ban_ip_hint">⚠️ Leave off unless you understand the risk. Shared and mobile-carrier addresses mean an IP ban can catch people who did nothing.</small>
-            <label class="select-row" style="margin-top:8px"><span data-i18n="settings.admin.automod_log_channel">Log to channel</span><input type="text" class="settings-text-input" id="automod-log-channel" data-i18n-placeholder="settings.admin.automod_log_channel_placeholder" placeholder="channel code (optional)" maxlength="8" style="max-width:9rem"></label>
 
             <small class="settings-group-label" style="margin-top:14px;display:block">📊 <span data-i18n="settings.admin.automod_activity_group">Recent activity</span></small>
             <div class="settings-btn-grid" style="margin-top:6px">
@@ -4114,6 +4113,14 @@
           <button class="btn-sm btn-full btn-accent" id="open-message-logs-btn" style="margin-top:6px;">💬 <span data-i18n="settings.admin.message_logs.open_btn">View Message Logs</span></button>
         </div>
 
+        <!-- Events channel: every audit log entry posted as it happens (Admin only) -->
+        <div class="admin-settings" id="section-audit-events" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+          <h5 class="settings-section-subtitle">📣 <span data-i18n="settings.admin.audit_events.title">Events channel</span></h5>
+          <small class="settings-hint" data-i18n="settings.admin.audit_events.hint">Post every audit log entry to a channel as it happens. Everyone who can read the channel sees every event, mod notes included, so pick a staff only channel.</small>
+          <label class="select-row" style="margin-top:8px">
+            <span data-i18n="settings.admin.audit_events.channel">Channel</span>
+            <select id="audit-events-channel"><option value="" data-i18n="settings.admin.audit_events.none">Off</option></select>
+          </label>
         </div>
       </div>
         </div><!-- /settings-body-admin -->
@@ -4668,6 +4675,10 @@
           </div>
           <label class="member-lookup-id"><input type="checkbox" id="message-logs-id-only"> <span data-i18n="modals.audit_log.id_only">ID</span></label>
           <button class="btn-sm btn-danger" id="message-logs-wipe-btn" style="display:none">🧹 <span data-i18n="message_logs.wipe_btn">Wipe saved messages</span></button>
+        </div>
+        <div id="message-logs-linked" class="message-logs-linked" style="display:none">
+          <span data-i18n="message_logs.linked">Showing the messages from a link.</span>
+          <button class="btn-xs" id="message-logs-show-all" data-i18n="message_logs.show_all">Show everything</button>
         </div>
         <div id="message-logs-list" class="audit-log-list message-logs-list"></div>
         <button class="btn-sm audit-log-load-more" id="message-logs-load-more" style="display:none" data-i18n="message_logs.load_more">Load more</button>

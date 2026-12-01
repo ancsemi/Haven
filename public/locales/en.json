@@ -2414,8 +2414,6 @@
       "automod_ban_at": "Ban after",
       "automod_ban_ip": "Auto-bans also ban the IP",
       "automod_ban_ip_hint": "⚠️ Leave off unless you understand the risk. Shared and mobile-carrier addresses mean an IP ban can catch people who did nothing.",
-      "automod_log_channel": "Log to channel",
-      "automod_log_channel_placeholder": "channel code (optional)",
       "automod_activity_group": "Recent activity",
       "automod_refresh": "Refresh",
       "automod_ai_group": "AI link checks (experimental)",
@@ -2548,6 +2546,12 @@
         "title": "Message Logs",
         "hint": "Deleted and edited messages Haven is keeping under the Logging settings, with their attachments.",
         "open_btn": "View Message Logs"
+      },
+      "audit_events": {
+        "title": "Events channel",
+        "hint": "Post every audit log entry to a channel as it happens. Everyone who can read the channel sees every event, mod notes included, so pick a staff only channel.",
+        "channel": "Channel",
+        "none": "Off"
       },
       "no_banned_ips": "No banned IPs.",
       "roles_inherited_label": "Inherited (read-only)",

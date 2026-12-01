@@ -171,7 +171,7 @@ module.exports = function register(socket, ctx) {
       'automod_link_min_account_hours', 'automod_new_account_post_minutes', 'automod_scan_edits', 'automod_scan_profile',
       'automod_scan_dms', 'automod_block_ip_urls', 'automod_block_punycode',
       'automod_block_obfuscated', 'automod_preview_allowlist_only', 'automod_escalation',
-      'automod_ban_ip', 'automod_log_channel', 'automod_words',
+      'automod_ban_ip', 'automod_words',
       'role_gate_notice', // TEMPORARY (#5649): one-time admin notice, remove after the 4.8.x cycle
       'voice_force_relay',
       // Large Server Setup: the voice relay (src/voiceRelay)
@@ -180,6 +180,7 @@ module.exports = function register(socket, ctx) {
       'fcm_enabled', // admin gate for Google FCM mobile push; off = FCM sends skipped (web-push unaffected)
       'fcm_hide_content',
       'message_log_days', // days deleted and edited messages are kept for moderators (src/messageLogStore.js)
+      'audit_events_channel', // channel code every audit log entry is posted to (src/auditEvents.js)
       'member_list_needs_permission', // View Channel Members also hides the sidebar, @ list and new DMs (#5931)
       'unicode_emoji_auto_update' // monthly refresh of the built-in emoji set from unicode.org, opt-in
     ];
@@ -222,7 +223,7 @@ module.exports = function register(socket, ctx) {
     }
     if (key === 'automod_link_min_account_hours') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 8760) return; }
     if (key === 'automod_new_account_post_minutes') { const n = parseInt(value, 10); if (!Number.isInteger(n) || n < 0 || n > 10080 || String(n) !== String(value).trim()) return; }
-    if (key === 'automod_log_channel' && value && !/^[a-f0-9]{8}$/i.test(value)) return;
+    if (key === 'audit_events_channel' && value && !/^[a-f0-9]{8}$/i.test(value)) return;
     if (key === 'role_gate_notice' && !['0', '1'].includes(value)) return;
     // Word groups (#5614): stored normalised, so a hand-edited or oversized
     // payload never reaches the matcher.

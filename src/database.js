@@ -480,7 +480,10 @@ function initDatabase() {
   insertSetting.run('automod_preview_allowlist_only', 'true'); // closes the passive IP leak via og:image
   insertSetting.run('automod_escalation', '{"windowHours":24,"warnAt":1,"muteAt":3,"muteMinutes":60,"banAt":0}'); // bans are left to people
   insertSetting.run('automod_ban_ip', 'false');               // escalated bans also ban recent IPs
-  insertSetting.run('automod_log_channel', '');               // channel code to mirror automod actions into
+  // The Events channel posts every audit log entry, automod's included, so
+  // the old automod log channel setting is gone (src/auditEvents.js).
+  insertSetting.run('audit_events_channel', '');
+  db.prepare("DELETE FROM server_settings WHERE key = 'automod_log_channel'").run();
   insertSetting.run('automod_seeded', 'false');               // starter allowlist planted once, see below
 
   // (v3.43.0) Server-side media proxy. Remote images are fetched by the server

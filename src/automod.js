@@ -48,7 +48,6 @@ const DEFAULTS = {
     windowHours: 24, warnAt: 1, muteAt: 3, muteMinutes: 60, banAt: 0
   }),
   automod_ban_ip: 'false',                  // escalated bans also ban the offender's recent IPs
-  automod_log_channel: '',                  // channel code to mirror automod actions into
   // Word groups (#5614): [{ name, words: [...], strikes }]. A message carrying
   // any word of a group is blocked and counts `strikes` towards escalation.
   automod_words: '[]'

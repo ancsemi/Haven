@@ -170,8 +170,12 @@ _botEmbedHtml(e) {
     ? `<div class="bot-embed-fields">${e.fields.map(f => `<div class="bot-embed-field${f.inline ? ' inline' : ''}"><div class="bot-embed-field-name">${esc(f.name)}</div><div class="bot-embed-field-value">${this._formatContent(f.value)}</div></div>`).join('')}</div>`
     : '';
   const image = e.image ? this._botImgHtml(e.image.url, 'bot-embed-image') : '';
-  const footerBits = [e.footer ? esc(e.footer.text) : '', e.timestamp ? esc(this._fmtDateTime(e.timestamp)) : ''].filter(Boolean).join(' • ');
-  const footer = footerBits ? `<div class="bot-embed-footer">${e.footer?.icon_url ? this._botImgHtml(e.footer.icon_url, 'bot-embed-footer-icon') : ''}<span>${footerBits}</span></div>` : '';
+  // The time reads as relative ("5 minutes ago") in the bottom right, with
+  // the full date on hover, and keeps itself current.
+  const when = e.timestamp ? this._formatTimestampToken(Math.floor(Date.parse(e.timestamp) / 1000), 'R') : '';
+  const footer = e.footer || when
+    ? `<div class="bot-embed-footer">${e.footer?.icon_url ? this._botImgHtml(e.footer.icon_url, 'bot-embed-footer-icon') : ''}${e.footer ? `<span>${esc(e.footer.text)}</span>` : ''}${when ? `<span class="bot-embed-time">${when}</span>` : ''}</div>`
+    : '';
   const thumb = e.thumbnail ? this._botImgHtml(e.thumbnail.url, 'bot-embed-thumb') : '';
   return `<div class="bot-embed"${color ? ` style="--embed-c:${color}"` : ''}><div class="bot-embed-main">${author}${title}${desc}${fields}${image}${footer}</div>${thumb}</div>`;
 },

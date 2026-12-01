@@ -1287,6 +1287,8 @@ html.reduce-motion .forum-unread-dot { animation: none; }
 .bot-embed-footer { color: var(--text-muted); font-size: 0.72rem; }
 .bot-embed-author-icon, .bot-embed-footer-icon { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
 .bot-embed-footer-icon { width: 16px; height: 16px; }
+.bot-embed-time { margin-left: auto; white-space: nowrap; }
+.bot-embed-time .chat-timestamp { background: none; padding: 0; }
 .bot-embed-title { font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
 .bot-embed-title a, .bot-embed-author a { color: var(--accent); }
 .bot-embed-desc, .bot-embed-field-value { font-size: 0.875rem; color: var(--text-secondary); overflow-wrap: anywhere; }

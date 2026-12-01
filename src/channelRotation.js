@@ -20,7 +20,7 @@ function persistChannelCodeRotation(db, channelId, oldCode, newCode) {
     return db.prepare(`
       UPDATE server_settings
       SET value = ?
-      WHERE key = 'automod_log_channel' AND value = ?
+      WHERE key = 'audit_events_channel' AND value = ?
     `).run(newCode, oldCode).changes > 0;
   });
   return rotate();

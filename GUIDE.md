@@ -1506,6 +1506,12 @@ be handed to others through the role system, one permission at a time.
   the admin takes the mark off, and the admin can wipe everything kept from
   one member. While messages are logged, members are told how long when they
   delete a message, their account or set a self-destruct timer
+- **Events channel**: posts every audit log entry to a channel you pick as it
+  happens, with who did it, the colour of their name, what happened and how
+  long ago. Each post links to its audit log entry, and one about deleting or
+  preserving messages links to them in Message Logs while they are kept.
+  Everyone who can read the channel sees every entry, notes included, so use a
+  staff only channel. It replaces the old automod log channel
 - **Guests**: an optional "Join as Guest" button on the login page. Guests pick a
   username, get a temporary account with no password, see only the channels you
   whitelist, cannot DM, and are deleted when they disconnect
@@ -1794,7 +1800,7 @@ Content-Type: application/json
 }
 ```
 
-**Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `timestamp` (ISO 8601), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files.
+**Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `timestamp` (ISO 8601, shown as a relative time such as "5 minutes ago" in the bottom right, the full date on hover), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files.
 
 **Components** are up to 5 action rows (`"type": 1`). A row holds up to 5 buttons, or one dropdown:
 
