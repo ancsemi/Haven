@@ -2063,6 +2063,45 @@ socket.on('bot-interaction', ({ interaction }) => {
 });
 ```
 
+**Following the audit log.** A bot that can read the audit log (give it a role with **View Audit Log**) can get each new entry the moment it is written, for a mod log or a member's history. People read the log in Settings; only bot accounts can follow it.
+
+```js
+socket.emit('subscribe-audit-log', { actions: ['user_ban', 'user_warn', 'user_note'] }, (res) => {
+  // { ok: true, lastId } or { error }
+});
+socket.on('audit-entry', (row) => {
+  // { id, created_at, actor_id, actor_username, action, target_type,
+  //   target_id, target_name, details }
+});
+socket.on('audit-log-unsubscribed', ({ reason }) => { /* it lost the permission */ });
+```
+
+- Leave `actions` out to get every action. Subscribing again replaces the list, and `unsubscribe-audit-log` stops it.
+- An entry looks the same as a row from `get-audit-log`: `created_at` is UTC (`2026-11-24T10:00:00Z`) and `details` is JSON text. Entries arrive in `id` order, each `id` larger than the last.
+- The bot sees what the log would show it: channel codes are hidden unless it is the admin, and a note about the bot itself is left out.
+- Entries are only sent while the bot is connected, so save the `id` of the last one handled. After a restart, subscribe first, then call `get-audit-log { afterId: <saved id> }`, which pages forward oldest first (up to 200 a page with `limit`), until you reach `lastId`. An entry can arrive both ways, so skip ids you already have.
+- The permission is checked at every entry. A bot that loses it gets `audit-log-unsubscribed` and nothing more until it subscribes again.
+
+**Deleted and edited messages.** A bot with **View Audit Log** can also hear when a message in a channel it can read is deleted or edited.
+
+```js
+socket.emit('subscribe-message-changes', (res) => { /* { ok, textIncluded } or { error } */ });
+socket.on('mod-message-deleted', (e) => {
+  // { channel: { id, code, name }, by, at, textIncluded,
+  //   messages: [{ id, threadId, createdAt, author, content? }] }
+});
+socket.on('mod-message-edited', (e) => {
+  // { channel, by, at, textIncluded,
+  //   message: { id, threadId, createdAt, author, before?, after? } }
+});
+```
+
+- `author` and `by` are `{ id, username, displayName }` for a person and `{ webhook }` for a webhook. A delete lists every message that went, the thread replies under a deleted message included. Times are UTC.
+- The text (`content`, or `before` and `after`) is only there while the admin turns on **Settings → Bots & data → Let bots see the text of deleted and edited messages**, which starts off. `textIncluded` says which it is.
+- DMs and groups never reach a bot, nor self-destructing messages, which are meant to vanish. Auto-cleanup, a channel clearing itself, a member clearing all their own messages at once and removing a banned member's messages are not sent either; the audit log records those.
+- Haven keeps none of it, so there is nothing to catch up on: what happens while the bot is offline is missed.
+- `unsubscribe-message-changes` stops it, and a bot that loses View Audit Log gets `message-changes-unsubscribed`.
+
 ---
 
 ## Troubleshooting
