@@ -1734,12 +1734,6 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       if (words) await setting('automod_words', words.value);
       else await db.prepare("DELETE FROM server_settings WHERE key = 'automod_words'").run();
     }
-    // The PostgreSQL preview has no expiry worker. A timed request must not
-    // silently create a permanent room.
-    for (const [event, data] of [['create-channel', {}], ['create-sub-channel', { parentCode: root.code }]]) {
-      assert.match(await emit(maker, event, 'error-msg', { ...data, name: 'Structure timer', temporary: true, duration: 1 }), /Timed channels/);
-    }
-    assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'Structure timer'").get(), undefined);
     const privateRoom = await create(maker, 'Structure private', { isPrivate: true, addAllMembers: true });
     assert.deepEqual(await members(privateRoom.id), [creator.id]);
     assert.match(await emit(visitor, 'create-sub-channel', 'error-msg', { parentCode: privateRoom.code, name: 'Hidden' }), /Parent channel not found/);
@@ -1814,6 +1808,201 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     } finally {
       await db.exec('DROP TRIGGER reject_creator_role ON user_roles; DROP FUNCTION reject_creator_role()');
     }
+  });
+  await t.test('channel deletion, expiry and forum settings use the PostgreSQL server', async st => {
+    const owner = adminAccount.user.id;
+    const mod = await fixtureAccount('ExpiryMod');
+    const admin = (await connect(adminAccount.token)).socket;
+    const second = (await connect(adminAccount.token)).socket;
+    const editor = (await connect(mod.token)).socket;
+    const fixture = "SELECT id FROM channels WHERE name LIKE 'Lifecycle %'";
+    st.after(async () => {
+      for (const s of [admin, second, editor]) s.disconnect();
+      await db.prepare(`UPDATE messages SET is_archived = 0 WHERE channel_id IN (${fixture})`).run();
+      await db.prepare(`DELETE FROM channels WHERE id IN (${fixture})`).run();
+    });
+    const create = (name, extra) => emit(admin, 'create-channel', 'channel-created', { name: 'Lifecycle ' + name, isPrivate: true, ...extra });
+    const room = id => db.prepare('SELECT * FROM channels WHERE id = ?').get(id);
+    const addMember = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
+    const message = (ch, content, archived = 0, thread = null) => db.prepare(
+      'INSERT INTO messages (channel_id, user_id, content, is_archived, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id'
+    ).get(ch.id, owner, content, archived, thread);
+    async function sub(parent, suffix, extra) {
+      const name = 'Lifecycle ' + suffix;
+      admin.emit('create-sub-channel', { parentCode: parent.code, name, ...extra });
+      await drain(admin);
+      return db.prepare('SELECT * FROM channels WHERE name = ?').get(name);
+    }
+    const parent = await create('forum', { isForum: true, temporary: true, duration: 2 });
+    const child = await sub(parent, 'timed child', { temporary: true, duration: 1 });
+    assert.ok(child.expires_at);
+    const lists = packet(admin, 'channels-list', rows => rows.some(c => c.code === child.code));
+    admin.emit('get-channels');
+    const rows = await lists;
+    assert.equal(rows.find(c => c.id === parent.id).expires_at, parent.expires_at);
+    assert.match(rows.find(c => c.id === child.id).expires_at, /Z$/);
+
+    await addMember.run(parent.id, mod.id);
+    await addMember.run(child.id, mod.id);
+    const role = await db.prepare("INSERT INTO roles (name, scope) VALUES ('Lifecycle manager', 'channel') RETURNING id").get();
+    const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    for (const perm of ['manage_channel_settings', 'manage_sub_channels']) await grant.run(role.id, perm);
+    await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(mod.id, role.id, parent.id);
+    const timer = (s, ch, hours, mode, response = 'toast') => emit(s, 'set-channel-expiry', response, { code: ch.code, hours, mode });
+    assert.match(await timer(editor, parent, 1, 'delete', 'error-msg'), /permission to delete/);
+    assert.match(await emit(editor, 'toggle-cleanup-exempt', 'error-msg', { code: parent.code }), /Only admins/);
+    const toggle = s => emit(s, 'toggle-cleanup-exempt', 'toast', { code: parent.code });
+    await Promise.all([toggle(admin), toggle(second)]);
+    assert.equal((await room(parent.id)).cleanup_exempt, 0);
+    await toggle(admin);
+    await grant.run(role.id, 'delete_channel');
+    assert.match(await timer(editor, parent, 2, 'delete', 'error-msg'), /exempt from cleanup/);
+    assert.match((await timer(editor, parent, 999, 'clear')).message, /every 720h/);
+    assert.equal((await room(parent.id)).auto_delete_interval_hours, 720);
+    assert.match((await timer(editor, parent, 0, 'delete')).message, /removed/);
+    assert.equal((await room(parent.id)).expires_at, null);
+
+    await emit(editor, 'get-channels', 'channels-list');
+    const layout = data => editor.timeout(10000).emitWithAck('set-forum-layout', { code: parent.code, ...data });
+    const tags = await emit(editor, 'set-forum-tags', 'forum-tags-updated', {
+      code: parent.code, tags: [' Help ', { name: 'help' }, { name: 'Art', emoji: ' 🎨 ' }],
+    });
+    assert.deepEqual(tags.tags, [{ name: 'Help' }, { name: 'Art', emoji: '🎨' }]);
+    const saved = await layout({ view: 'gallery', shape: '3:4', tile: 20.3, locked: true });
+    assert.equal(saved.success, true);
+    assert.equal(saved.layout.tile, 20.5);
+    assert.deepEqual(JSON.parse((await room(parent.id)).forum_layout), saved.layout);
+    await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(parent.id, mod.id);
+    assert.match((await layout({})).error, /permission/);
+    let leaked = false;
+    editor.on('forum-tags-updated', () => { leaked = true; });
+    await emit(admin, 'set-forum-tags', 'forum-tags-updated', { code: parent.code, tags: [] });
+    await drain(editor);
+    assert.equal(leaked, false);
+    assert.equal((await room(parent.id)).forum_tags, null);
+
+    const elsewhere = await create('elsewhere');
+    const head = await message(child, 'head');
+    const reply = await message(elsewhere, 'saved reply', 1, head.id);
+    assert.match(await emit(editor, 'delete-sub-channel', 'error-msg', { code: child.code }), /protected messages/);
+    assert.match(await emit(admin, 'delete-channel', 'error-msg', { code: parent.code }), /protected messages/);
+    const dm = await db.prepare("INSERT INTO channels (code, name, is_dm) VALUES ('a12ed000', 'Lifecycle DM', 1) RETURNING id, code").get();
+    assert.match(await emit(admin, 'delete-channel', 'error-msg', { code: dm.code }), /Channel not found/);
+    assert.ok(await room(dm.id));
+    await db.prepare('UPDATE messages SET is_archived = 0 WHERE id = ?').run(reply.id);
+    assert.equal(await emit(editor, 'delete-sub-channel', 'error-msg', { code: child.code }), 'Sub-channel deleted');
+    assert.equal(await room(child.id), undefined);
+    const nested = await sub(parent, 'nested');
+    const files = ['lifecycle-owned.png', 'lifecycle-shared.png', 'lifecycle-foreign.png'];
+    for (const name of files) {
+      fs.writeFileSync(path.join(data, 'uploads', name), 'fixture');
+      await db.prepare("INSERT INTO upload_ownership (rel_path, user_id, scope) VALUES (?, ?, 'channel')").run(name, name === files[2] ? mod.id : owner);
+    }
+    await message(nested, files.map(f => '/uploads/' + f).join(' '));
+    await message(elsewhere, '/uploads/' + files[1]);
+    await db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) SELECT id, channel_id, user_id FROM messages WHERE channel_id = ?').run(nested.id);
+    await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) SELECT id, user_id, 'x' FROM messages WHERE channel_id = ?").run(nested.id);
+    // A late failure on the parent rolls back its children's rows as well.
+    await db.exec(`CREATE FUNCTION reject_lifecycle_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test delete failure'; END $$;
+      CREATE TRIGGER reject_lifecycle_delete BEFORE DELETE ON channels FOR EACH ROW
+      WHEN (OLD.id = ${parent.id}) EXECUTE FUNCTION reject_lifecycle_delete()`);
+    try {
+      assert.equal(await emit(admin, 'delete-channel', 'error-msg', { code: parent.code }), 'Failed to delete channel');
+      assert.ok(await room(nested.id));
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(nested.id)).n, 1);
+      assert.equal(await db.prepare("SELECT id FROM audit_log WHERE action = 'channel_delete' AND target_id = ?").get(nested.id), undefined);
+      assert.equal(fs.existsSync(path.join(data, 'uploads', files[0])), true);
+    } finally {
+      await db.exec('DROP TRIGGER reject_lifecycle_delete ON channels; DROP FUNCTION reject_lifecycle_delete()');
+    }
+    const deleted = packet(admin, 'channel-deleted', e => e.code === parent.code);
+    admin.emit('delete-channel', { code: parent.code });
+    await deleted;
+    assert.equal(await room(nested.id), undefined);
+    assert.equal(await room(parent.id), undefined);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', 'deleted-attachments', files[0])), true);
+    for (const name of files.slice(1)) assert.equal(fs.existsSync(path.join(data, 'uploads', name)), true);
+    const audits = await db.prepare("SELECT target_id, details FROM audit_log WHERE action = 'channel_delete' AND target_id IN (?, ?, ?) ORDER BY id").all(child.id, parent.id, nested.id);
+    assert.deepEqual(audits.map(x => x.target_id), [child.id, parent.id, nested.id]);
+    assert.equal(JSON.parse(audits[2].details).deleted_with_parent, parent.code);
+
+    const recurring = await create('recurring');
+    const permanent = await create('protected');
+    const expired = await create('expired', { temporary: true, duration: 1 });
+    const orphan = await sub(expired, 'surviving child');
+    const once = await create('old clear');
+    await timer(admin, recurring, 3, 'clear');
+    await timer(admin, permanent, 1, 'delete');
+    const keep = await message(recurring, 'keep', 1);
+    const drop = await message(recurring, 'discard');
+    const thread = await message(permanent, 'head');
+    await message(elsewhere, 'protected reply', 1, thread.id);
+    await message(permanent, 'discard');
+    await message(once, 'clear once');
+    for (const row of [keep, drop]) {
+      await db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)').run(row.id, recurring.id, owner);
+      await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, 'x')").run(row.id, owner);
+    }
+    await db.prepare("UPDATE channels SET auto_delete_mode = 'clear', auto_delete_interval_hours = NULL WHERE id = ?").run(once.id);
+    await db.prepare('UPDATE channels SET is_temp_voice = 1 WHERE id = ?').run(permanent.id);
+    const receipts = [];
+    admin.on('channel-deleted', e => receipts.push(e));
+    admin.on('channel-messages-cleared', e => receipts.push(e));
+    await db.prepare('UPDATE channels SET expires_at = ? WHERE id IN (?, ?, ?, ?)').run(new Date(Date.now() - 60000).toISOString(),
+      recurring.id, permanent.id, expired.id, once.id);
+    // The actual server's minute timer covers a recurring clear, an older
+    // row with no repeat interval, and deletion with and without protection.
+    for (let i = 0; i < 140 && receipts.length < 4; i++) await wait(500);
+    assert.deepEqual(receipts.map(e => [e.code, e.reason]).sort(), [
+      [recurring.code, 'auto-clear'], [permanent.code, 'auto-clear'], [expired.code, 'expired'], [once.code, 'auto-clear'],
+    ].sort());
+    assert.equal(await room(expired.id), undefined);
+    assert.equal((await room(orphan.id)).parent_channel_id, null);
+    assert.equal((await room(once.id)).expires_at, null);
+    assert.equal((await room(permanent.id)).is_temp_voice, 0);
+    assert.equal((await room(permanent.id)).expires_at, null);
+    const rearmed = (await room(recurring.id)).expires_at;
+    assert.ok(Math.abs(Date.parse(rearmed.replace(' ', 'T') + 'Z') - Date.now() - 3 * 3600000) < 60000);
+    const remaining = await db.prepare('SELECT id FROM messages WHERE channel_id IN (?, ?, ?) ORDER BY id').all(recurring.id, permanent.id, once.id);
+    assert.deepEqual(remaining.map(m => m.id), [keep.id, thread.id]);
+    for (const table of ['pinned_messages', 'reactions']) {
+      const refs = await db.prepare(`SELECT message_id FROM ${table} WHERE message_id IN (?, ?)`).all(keep.id, drop.id);
+      assert.deepEqual(refs, [{ message_id: keep.id }]);
+    }
+
+    const { sweepExpiredChannels } = require('../src/db/channelDeletion');
+    const raced = await create('racing timer');
+    const past = new Date(Date.now() - 60000).toISOString();
+    const arm = () => db.prepare("UPDATE channels SET expires_at = ?, auto_delete_mode = 'clear', auto_delete_interval_hours = 1 WHERE id = ?").run(past, raced.id);
+    const observed = [];
+    const sweep = () => sweepExpiredChannels(db, result => observed.push(result.channel.id));
+    await arm();
+    await Promise.all([sweep(), sweep()]);
+    assert.deepEqual(observed, [raced.id]);
+
+    await arm();
+    const sentinel = await message(raced, 'saved after cancelling');
+    let pending;
+    try {
+      await db.withTransaction(async tx => {
+        await tx.prepare('UPDATE channels SET expires_at = NULL WHERE id = ?').run(raced.id);
+        const { pid } = await tx.prepare('SELECT pg_backend_pid() AS pid').get();
+        pending = sweep();
+        // Wait until the sweep found the old expiry and is waiting on our
+        // update. On release it must recheck the timer and keep the message.
+        for (let i = 0; i < 150; i++) {
+          const waiting = await db.prepare('SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) LIMIT 1').get(pid);
+          if (waiting) return;
+          await wait(20);
+        }
+        assert.fail('expiry worker never waited for the timer update');
+      });
+    } finally {
+      await pending;
+    }
+    assert.deepEqual(observed, [raced.id]);
+    assert.ok(await db.prepare('SELECT id FROM messages WHERE id = ?').get(sentinel.id));
   });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');

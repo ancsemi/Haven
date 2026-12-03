@@ -173,7 +173,7 @@ CREATE TABLE "channels" (
   "parent_channel_id" BIGINT DEFAULT NULL,
   "position" BIGINT DEFAULT 0,
   "is_private" BIGINT DEFAULT 0,
-  "expires_at" TIMESTAMP(0) WITHOUT TIME ZONE DEFAULT NULL,
+  "expires_at" TIMESTAMP(3) WITHOUT TIME ZONE DEFAULT NULL,
   "is_temp_voice" BIGINT DEFAULT 0,
   "streams_enabled" BIGINT DEFAULT 1,
   "music_enabled" BIGINT DEFAULT 1,
