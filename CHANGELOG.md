@@ -30,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- The copy buttons for a bot's token and a webhook's address could do nothing at all, with no message, on a server reached over plain http or when the browser refused. They now fall back to the older way of copying, confirm with a toast, and say so when the copy could not be made.
 - In the Webhooks window, Save Changes and Delete were at the bottom of the scrolling settings, out of sight until you scrolled all the way down. They now stay in view under the settings, and the Save button itself says Saved when the change goes through.
 - Settings > Admin > Manage Webhooks did nothing when clicked in the early access builds. The new bot forms had taken over the function that opens it.
 - After a large import every channel could stay slow to load, the small ones too. The server read through every message in the database every 10 seconds (to find burn-after-reading messages that were due), again for each channel list, and again for Mark all as read, and answered nothing else meanwhile. All three now go straight to the rows they need; on a 1.7 million message test database they went from 90 to 350 milliseconds each to under 1 millisecond. The new index is built once at the first start after updating (thanks Amnibro, #5970).
