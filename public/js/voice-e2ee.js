@@ -149,7 +149,7 @@
           } else {
             const peer = recvState.get(opts.peerId);
             if (bytes.length < TRAILER_LEN + 16 || bytes[bytes.length - 2] !== MAGIC_0 || bytes[bytes.length - 1] !== MAGIC_1) {
-              if (!peer || !peer.strict) controller.enqueue(frame);
+              if (!sendState.enabled || !peer || !peer.strict) controller.enqueue(frame);
               return;
             }
             if (!peer) return;
@@ -207,7 +207,7 @@
     get needsInsertableFlag() { return this.mode === 'encoded-streams'; }
     get active() {
       if (!this.supported || !this._sendEnabled) return false;
-      return this._peerCapable.size > 0 && [...this._peerCapable.values()].every(Boolean);
+      return this._peerCapable.size > 0 && [...this._peerCapable.entries()].every(([id, ok]) => ok && this._recvMap.has(id));
     }
     setPeerCapable(peerId, capable) {
       this._peerCapable.set(Number(peerId), !!capable);
@@ -221,8 +221,8 @@
       this._recomputeSendEnabled();
     }
     _recomputeSendEnabled() {
-      const peers = [...this._peerCapable.values()];
-      this._sendEnabled = !!(this.supported && this.rawSendKey && (peers.length === 0 || peers.every(Boolean)));
+      const entries = [...this._peerCapable.entries()];
+      this._sendEnabled = !!(this.supported && this.rawSendKey && entries.length > 0 && entries.every(([id, ok]) => ok && this._recvMap.has(id)));
       if (this._worker) this._worker.postMessage({ type: 'set-send-enabled', enabled: this._sendEnabled });
     }
     async rotateSendKey() {
@@ -259,6 +259,7 @@
           strict: !!strict,
         });
       }
+      this._recomputeSendEnabled();
     }
     attachSender(sender, kind = 'audio') {
       if (!this.supported || !sender || this._attached.has(sender)) return;
@@ -304,7 +305,7 @@
               const entry = this._recvMap.get(id);
               const out = await decryptFrame(frame.data, {
                 keysById: entry?.keys, senderId: id, isVideo, frameType: frame.type,
-                allowPlaintext: !(entry && entry.strict),
+                allowPlaintext: !(this._sendEnabled && entry && entry.strict),
               });
               if (out) { frame.data = out.buffer; ctrl.enqueue(frame); }
             }

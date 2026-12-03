@@ -987,7 +987,10 @@ async _initE2E() {
       // On auto-login (no password), recover the sync key from localStorage
       try {
         const savedKey = localStorage.getItem('haven_sync_key');
-        if (savedKey) this._e2eWrappingKey = savedKey;
+        if (savedKey) {
+          this._e2eWrappingKey = savedKey;
+          if (this.e2e && !this.e2e._wrappingKeyCache) this.e2e._wrappingKeyCache = savedKey;
+        }
       } catch { /* storage blocked (private mode): keep the default */ }
     }
     if (ok) {

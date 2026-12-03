@@ -2475,7 +2475,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     }
 
     const FLOOD_EXEMPT = new Set([
-      'voice-offer', 'voice-answer', 'voice-ice-candidate',
+      'voice-offer', 'voice-answer', 'voice-ice-candidate', 'voice-e2ee-key',
       // A relayed call's setup: a burst of these when joining a big call,
       // each checked against the caller being in that call.
       ...registerVoiceRelay.RELAY_EVENTS,

@@ -730,7 +730,7 @@ _listenPresenceAndVoice() {
         const now = Date.now();
         if ((now - (this._lastEmptyRosterPollAt || 0)) > 2000 && this.socket?.connected) {
           this._lastEmptyRosterPollAt = now;
-          this.socket.emit('request-voice-users', { code: data.channelCode, iAmInVoice: true });
+          this.socket.emit('request-voice-users', { code: data.channelCode, iAmInVoice: true, ...(this.voice?._e2ee?.supported && this.e2e?.ready ? { voiceE2ee: true } : {}) });
         }
       } else {
         this._renderVoiceUsers(users, data.channelCode);

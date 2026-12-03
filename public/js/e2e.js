@@ -592,19 +592,22 @@ class HavenE2E {
     if (!reset && this.pqReady) {
       if (!probe.pqPublicKey || probe.pqPublicKey === this._pqPublicKeyB64) {
         if (!probe.pqPublicKey || (wrappingKey && !probe.pqEncryptedKey)) {
+          if (!probe.pqPublicKey && !wrappingKey) return false;
           const bk = wrappingKey ? await this._wrapPQ(wrappingKey) : {};
           const res = await this._request(socket, 'publish-pq-keys', { pqPublicKey: this._pqPublicKeyB64, pqSigningKey: this._pqSigningKeyB64, ...bk }, ['pq-keys-published', 'pq-keys-conflict']);
           if (res?.event === 'pq-keys-conflict' && !retried) return this._initPQOnce(socket, wrappingKey, false, true);
         }
         return true;
       }
+      this._clearPQMemory();
+      return false;
     }
-    if (!probe.pqPublicKey || reset) {
+    if ((!probe.pqPublicKey || reset) && wrappingKey) {
       const kemSeed = crypto.getRandomValues(new Uint8Array(64));
       const dsaSeed = crypto.getRandomValues(new Uint8Array(32));
       this._setPQSeeds(kemSeed, dsaSeed);
       await this._saveLocalPQ().catch(() => {});
-      const bk = wrappingKey ? await this._wrapPQ(wrappingKey) : {};
+      const bk = await this._wrapPQ(wrappingKey);
       const res = await this._request(socket, 'publish-pq-keys', { pqPublicKey: this._pqPublicKeyB64, pqSigningKey: this._pqSigningKeyB64, ...bk, force: reset }, ['pq-keys-published', 'pq-keys-conflict']);
       if (res?.event === 'pq-keys-conflict' && !retried) return this._initPQOnce(socket, wrappingKey, false, true);
       if (res?.event === 'pq-keys-published') {

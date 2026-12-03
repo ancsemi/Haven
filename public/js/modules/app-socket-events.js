@@ -1166,7 +1166,7 @@ _listenAdminAndPrefs() {
             console.debug('[VoiceWatchdog] tick', { channel: code, lastUserCount: lastUsers.length });
           }
         }
-        this.socket.emit('request-voice-users', { code, iAmInVoice: true });
+        this.socket.emit('request-voice-users', { code, iAmInVoice: true, ...(this.voice?._e2ee?.supported && this.e2e?.ready ? { voiceE2ee: true } : {}) });
       } catch (e) {
         console.warn('[VoiceWatchdog] tick failed:', e);
       }

@@ -546,7 +546,8 @@ class VoiceManager {
     const now = Date.now();
     if (this.socket && this.socket.connected && now - (this._lastReassertAt || 0) > 3000) {
       this._lastReassertAt = now;
-      this.socket.emit('voice-rejoin', { code, ...this.getRelayClientInfo() });
+      const voiceE2ee = !!(this._e2ee?.supported && this._getVoiceE2eeApp()?.e2e?.ready);
+      this.socket.emit('voice-rejoin', { code, ...this.getRelayClientInfo(), ...(voiceE2ee ? { voiceE2ee: true } : {}) });
     }
     return true;
   }
@@ -613,9 +614,11 @@ class VoiceManager {
   }
 
   getRelayClientInfo() {
+    const e2ee = !!(this._e2ee?.supported && this._getVoiceE2eeApp()?.e2e?.ready);
     return {
       // Sent with every join and rejoin: this client can use the voice relay.
       relay: typeof window !== 'undefined' && typeof window.HavenRelaySession === 'function' ? 1 : 0,
+      ...(e2ee ? { voiceE2ee: true } : {}),
     };
   }
 
@@ -699,6 +702,7 @@ class VoiceManager {
       const canRelay = typeof window !== 'undefined' && typeof window.HavenRelaySession === 'function';
       this._callTransport = data.transport === 'relay' && canRelay ? 'relay' : 'direct';
       if (this._callTransport === 'relay') {
+        this._voiceE2eeStop();
         this._ensureRelay(channelCode, { resync: !!data.rejoin });
       } else if (this._relay) {
         this._closeRelay();
@@ -717,6 +721,7 @@ class VoiceManager {
       // [VoiceDiag] fast-path in src/socketHandlers/voice.js.
       if (data.skipRenegotiate) {
         console.log('[Voice] voice-existing-users with skipRenegotiate, keeping existing peers');
+        this._voiceE2eeSyncPeers(data.users || [], false);
         this._rearmScreenWatchdogs();
         return;
       }
@@ -1806,7 +1811,9 @@ class VoiceManager {
 
       // Do not let Socket.IO buffer a stale voice-join if the connection
       // dropped while microphone and noise processing were being prepared.
+      await this._voiceE2eeStart();
       if (this.socket && this.socket.connected === false) {
+        this._voiceE2eeStop();
         this._dropUnjoinedMic();
         return false;
       }
@@ -1824,7 +1831,6 @@ class VoiceManager {
       // Persist voice channel for auto-rejoin after page refresh or server restart
       try { localStorage.setItem('haven_voice_channel', channelCode); } catch { /* storage blocked (private mode): nothing is remembered, nothing else breaks */ }
 
-      await this._voiceE2eeStart();
       const voiceE2ee = !!(this._e2ee?.supported && this._getVoiceE2eeApp()?.e2e?.ready);
       this.socket.emit('voice-join', { code: channelCode, ...this.getRelayClientInfo(), ...(voiceE2ee ? { voiceE2ee: true } : {}) });
       // Inform peers / UI about our mute state so they show the muted icon
@@ -4969,9 +4975,10 @@ class VoiceManager {
     if (!this._e2ee?.supported) return;
     const capableIds = [];
     for (const u of users || []) {
-      if (!u || u.isBot || u.id === this.localUserId) continue;
-      this._e2ee.setPeerCapable(u.id, !!u.voiceE2ee);
-      if (u.voiceE2ee) capableIds.push(u.id);
+      if (!u || u.id === this.localUserId) continue;
+      const cap = !u.isBot && !!u.voiceE2ee;
+      this._e2ee.setPeerCapable(u.id, cap);
+      if (cap) capableIds.push(u.id);
     }
     this._updateVoiceE2eeBadge();
     if (!capableIds.length) return;
@@ -4983,11 +4990,12 @@ class VoiceManager {
     run().catch(err => console.warn('[VoiceE2EE] Distribute failed:', err?.message || err));
   }
   _voiceE2eeOnPeerJoin(user) {
-    if (!this._e2ee?.supported || !user || user.isBot || user.id === this.localUserId) return;
-    this._e2ee.setPeerCapable(user.id, !!user.voiceE2ee);
+    if (!this._e2ee?.supported || !user || user.id === this.localUserId) return;
+    const cap = !user.isBot && !!user.voiceE2ee;
+    this._e2ee.setPeerCapable(user.id, cap);
     this._updateVoiceE2eeBadge();
     const targets = [...this._e2ee._peerCapable.entries()].filter(([, ok]) => ok).map(([id]) => id);
-    if (!targets.length) return;
+    if (!targets.length || !cap) return;
     this._e2ee.rotateSendKey()
       .then(() => this._voiceE2eeDistribute(targets))
       .then(() => this._updateVoiceE2eeBadge())
@@ -5023,7 +5031,7 @@ class VoiceManager {
       signingJwk: signRes?.jwk || null,
       pqSigningKey: signRes?.pqSigningKey || pub?.pqSigningKey || null,
     };
-    if (entry.jwk) this._e2eePeerKeys?.set(userId, entry);
+    if (entry.jwk && entry.signingJwk) this._e2eePeerKeys?.set(userId, entry);
     return entry;
   }
   async _voiceE2eeDistribute(targetIds) {
