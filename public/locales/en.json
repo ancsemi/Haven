@@ -4791,6 +4791,10 @@
     "sync_updated": "Server list updated: {{added}} added, {{removed}} removed, {{renamed}} renamed",
     "sync_failed": "Sync failed",
     "same_server_as": "Same server as {{name}}",
+    "same_title": "Same server, listed twice",
+    "same_message": "{{name}} is in your server list at two addresses, {{a}} and {{b}}. They are the same server. Which one do you want to keep?",
+    "same_keep": "Keep {{address}}",
+    "same_keep_both": "Keep both",
     "desktop_not_changed": "Haven Desktop did not make that change"
   },
   "common": {

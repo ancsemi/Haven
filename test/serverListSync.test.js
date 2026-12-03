@@ -436,6 +436,12 @@ test('a server on another hostname repeating a fingerprint is not hidden as a du
   await page.manager.checkAll();
   assert.deepEqual(urls(page.manager.railServers(B)), [F, R]);
   assert.equal(page.manager.otherServers(B)[1].duplicateOf, undefined);
+  // Not hidden, but noticed: the person is asked which address to keep,
+  // once, and never about a pair they already answered for.
+  const pairs = page.manager.sameServerPairs(B);
+  assert.deepEqual(plain(pairs.map(p => [p.first.url, p.second.url])), [[F, R]]);
+  page.manager.markSamePairAsked(pairs[0].key);
+  assert.deepEqual(plain(page.manager.sameServerPairs(B)), []);
 });
 
 test('an old Desktop app without the shared list still works as before', async () => {

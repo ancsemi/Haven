@@ -535,6 +535,39 @@ class ServerManager {
     });
   }
 
+  /** Listed servers that answer with the same fingerprint at different
+   *  hostnames: most likely one server at two addresses (it moved, or has a
+   *  second domain). getAll() never hides these on its own, because a
+   *  fingerprint is self-reported, so the person is asked instead. Returns
+   *  the pairs not answered yet: [{ first, second, key }]. */
+  sameServerPairs(currentOrigin) {
+    const asked = this._loadSamePairsAsked();
+    const firstByFingerprint = new Map();
+    const pairs = [];
+    for (const s of this.otherServers(currentOrigin)) {
+      const fp = s.status.online === true ? s.status.fingerprint : null;
+      if (!fp || s.duplicateOf) continue;
+      const first = firstByFingerprint.get(fp);
+      if (!first) { firstByFingerprint.set(fp, s); continue; }
+      const key = [first.url, s.url].sort().join(' ');
+      if (!asked.has(key)) pairs.push({ first, second: s, key });
+    }
+    return pairs;
+  }
+
+  _loadSamePairsAsked() {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('haven_same_server_asked') || '[]'));
+    } catch { return new Set(); } // unreadable: ask again
+  }
+
+  /** Remember that the person answered for this pair, so it is not asked again. */
+  markSamePairAsked(key) {
+    const asked = this._loadSamePairsAsked();
+    asked.add(key);
+    localStorage.setItem('haven_same_server_asked', JSON.stringify([...asked].slice(-50)));
+  }
+
   /** Loopback, .local and private network addresses. */
   _isLocalHost(host) {
     if (!host) return false;

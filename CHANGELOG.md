@@ -30,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- A server that changed address, or has two, could sit in your server list twice (the Haven community server did after its move to community.haven-app.com, when another device still had the old address). Haven now notices, asks which address you want to keep, and removes the other everywhere.
 - The copy buttons for a bot's token and a webhook's address could do nothing at all, with no message, on a server reached over plain http or when the browser refused. They now fall back to the older way of copying, confirm with a toast, and say so when the copy could not be made.
 - In the Webhooks window, Save Changes and Delete were at the bottom of the scrolling settings, out of sight until you scrolled all the way down. They now stay in view under the settings, and the Save button itself says Saved when the change goes through.
 - Settings > Admin > Manage Webhooks did nothing when clicked in the early access builds. The new bot forms had taken over the function that opens it.
