@@ -30,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- A layout plugin such as Channel Tabs could take 20 seconds or more to rearrange the sidebar after the page opened, showing Haven's plain sidebar until then, in the browser and in the desktop app. Plugins and themes waited for every picture on the page to finish loading, including the icons of the other servers in your server list, so one slow or offline server held them back until its connection gave up. They now start as soon as the app does.
 - A server added as localhost on one computer showed up as a dead entry on your other devices, and removing that dead entry there took the real server off the computer it runs on. A localhost address now stays on the machine it was added on: it is not synced to other devices, and a removal made elsewhere cannot touch it.
 - A server that changed address, or has two, could sit in your server list twice (the Haven community server did after its move to community.haven-app.com, when another device still had the old address). Haven now notices, asks which address you want to keep, and removes the other everywhere.
 - The copy buttons for a bot's token and a webhook's address could do nothing at all, with no message, on a server reached over plain http or when the browser refused. They now fall back to the older way of copying, confirm with a toast, and say so when the copy could not be made.
