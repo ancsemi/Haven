@@ -1451,8 +1451,8 @@ body:has(#thread-panel.thread-panel-forum:not(.pip)) :is(#sidebar-toggle-btn, #s
 .thread-message.editing .thread-msg-toolbar {
   display: none !important;
 }
-/* With a mouse the toolbar sits at the bottom of the message: beside the
-   reaction chips when it has some (_placeMessageToolbar), else in the corner.
+/* With a mouse the toolbar sits in the bottom right corner of the message,
+   lifted only when reaction chips reach under it (_placeMessageToolbar).
    A touch screen opens it from the ... button, at the top. */
 @media (hover: hover) and (pointer: fine) {
   .msg-toolbar,

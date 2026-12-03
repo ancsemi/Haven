@@ -51,9 +51,10 @@ _bindCodeBlockCopy() {
   });
 },
 
-// Beside the last reaction chip when there is room, level with the chips. With
-// no chips the stylesheet's bottom corner stands. Either way it stays on screen
-// on a message taller than the list.
+// Always the stylesheet's bottom right corner, reactions or not, so it is in
+// the same place on every message. Only when reaction chips reach under that
+// corner does it lift to just above them. It stays on screen on a message
+// taller than the list.
 _placeMessageToolbar(msgEl) {
   const bar = msgEl.querySelector('.msg-toolbar, .thread-msg-toolbar');
   if (!bar) return;
@@ -65,23 +66,19 @@ _placeMessageToolbar(msgEl) {
   const boxRect = box.getBoundingClientRect();
   let bottom = null;
 
-  const chips = [...(msgEl.querySelector('.reactions-row')?.children || [])].map(c => c.getBoundingClientRect());
-  if (chips.length) {
-    const lastRowTop = Math.max(...chips.map(c => c.top));
-    const lastRow = chips.filter(c => c.top === lastRowTop);
-    const left = Math.max(...lastRow.map(c => c.right)) - boxRect.left + 8;
-    if (left + bar.offsetWidth <= boxRect.width - 8) {
-      bar.style.left = `${left}px`;
-      bar.style.right = 'auto';
-      bottom = boxRect.bottom - lastRow[0].bottom - (bar.offsetHeight - lastRow[0].height) / 2;
-      bar.style.bottom = `${bottom}px`;
-    }
+  const at = bar.getBoundingClientRect();
+  const under = [...(msgEl.querySelector('.reactions-row')?.children || [])]
+    .map(c => c.getBoundingClientRect())
+    .filter(c => c.right > at.left - 8 && c.left < at.right && c.bottom > at.top && c.top < at.bottom);
+  if (under.length) {
+    bottom = boxRect.bottom - Math.min(...under.map(c => c.top)) + 4;
+    bar.style.bottom = `${bottom}px`;
   }
 
   const list = msgEl.closest('#messages, #thread-messages, #dm-pip-messages');
-  const below = list ? bar.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom : 0;
-  if (below > 0) {
-    const now = bottom ?? (boxRect.bottom - bar.getBoundingClientRect().bottom);
+  const below = list ? at.bottom - list.getBoundingClientRect().bottom : 0;
+  if (below > 0 && bottom === null) {
+    const now = boxRect.bottom - at.bottom;
     bar.style.bottom = `${now + below + 4}px`;
   }
 },
