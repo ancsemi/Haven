@@ -23,28 +23,38 @@ class HavenE2E {
     this._db = null;
     this._keyPair = null;
     this._publicKeyJwk = null;
-    this._sharedKeys = {};     // "userId:x" → CryptoKey
+    this._sharedKeys = {};
+    this._sharedRawKeys = {};
     this._ready = false;
-    this._keysWereReset = false; // true when init generated fresh keys over existing server data
-    this._serverBackupExists = false; // true if server has an encrypted backup (even if unwrap failed)
-    this._freshlyGenerated = false; // true when init just generated new keys (triggers backup upload)
+    this._keysWereReset = false;
+    this._serverBackupExists = false;
+    this._freshlyGenerated = false;
+    this._wrappingKeyCache = null;
+    this._pqKemSeed = null;
+    this._pqKemPair = null;
+    this._pqDsaSeed = null;
+    this._pqDsaPair = null;
+    this._pqPublicKeyB64 = null;
+    this._pqSigningKeyB64 = null;
+    this._selfDmKey = null;
+    this._pqResetPending = false;
+    this._pqInit = null;
   }
-
-  /* ─── Public getters ──────────────────────────────── */
-
-  get ready()          { return this._ready; }
-  get publicKeyJwk()   { return this._publicKeyJwk; }
-  get keysWereReset()  { return this._keysWereReset; }
-
-  /* ─── Lifecycle ───────────────────────────────────── */
-
-  /**
-   * Derive a wrapping key from the user's password.
-   * This is a one-way derivation: password cannot be recovered from the result.
-   * Uses PBKDF2 with a fixed domain-separation salt (the final wrap adds a random salt).
-   * @param  {string} password - The user's plaintext password
-   * @return {Promise<string>} 64-char hex string
-   */
+  static _getPQ() {
+    if (typeof globalThis !== 'undefined' && globalThis.HavenPQ) return globalThis.HavenPQ;
+    if (typeof require === 'function') { try { return require('./pq-crypto.js'); } catch { return null; } }
+    return null;
+  }
+  get ready()           { return this._ready; }
+  get publicKeyJwk()    { return this._publicKeyJwk; }
+  get keysWereReset()   { return this._keysWereReset; }
+  get pqReady()         { return !!(this._pqKemPair && this._pqDsaPair); }
+  get pqPublicKeyB64()  { return this._pqPublicKeyB64; }
+  get pqSigningKeyB64() { return this._pqSigningKeyB64; }
+  get pqKemPublicKey()  { return this._pqKemPair ? this._pqKemPair.publicKey : null; }
+  get pqKemSecretKey()  { return this._pqKemPair ? this._pqKemPair.secretKey : null; }
+  get pqDsaPublicKey()  { return this._pqDsaPair ? this._pqDsaPair.publicKey : null; }
+  get pqDsaSecretKey()  { return this._pqDsaPair ? this._pqDsaPair.secretKey : null; }
   static async deriveWrappingKey(password) {
     const enc = new TextEncoder();
     const raw = await crypto.subtle.importKey(
@@ -56,30 +66,17 @@ class HavenE2E {
     );
     return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
   }
-
-  /**
-   * Initialise E2E. Resolves true if the key pair is usable.
-   * @param {Object}      socket     - Socket.IO instance
-   * @param {string|null} wrappingKey - Hex key derived from the user's password.
-   *                                    Null on auto-login (IndexedDB-only mode).
-   */
   async init(socket, wrappingKey) {
     try {
       await this._openDB();
+      if (wrappingKey) this._wrappingKeyCache = wrappingKey;
       this._keysWereReset = false;
       this._serverBackupExists = false;
-      this._serverBackupState = 'unknown';  // 'present' | 'none' | 'unknown'
-      this._divergent = false;              // local pub != server pub
-      this._ghostState = false;             // init aborted to protect a possibly-good server backup
-
-      /* 1. Fast path: local IndexedDB */
+      this._serverBackupState = 'unknown';
+      this._divergent = false;
+      this._ghostState = false;
       this._keyPair = await this._loadLocal();
-
-      /* 1b. If loaded from IndexedDB, probe server state explicitly.
-       *     Three outcomes:
-       *       present: verify local pub matches server pub; flag divergence if not
-       *       none:    server actually has no backup; re-upload ours
-       *       unknown: request timed out; do NOT mutate server state */
+      await this._loadLocalPQ().catch(() => {});
       if (this._keyPair && socket && wrappingKey) {
         const probe = await this._fetchBackupWithState(socket);
         this._serverBackupState = probe.status;
@@ -91,31 +88,20 @@ class HavenE2E {
               this._divergent = true;
               console.warn('[E2E] Local key diverges from server backup, awaiting user action');
             }
-          } catch { /* best-effort divergence check */ }
+          } catch {}
         } else if (probe.status === 'none') {
-          // Server confirmed empty, so safe to re-upload our local key
           try { await this._uploadBackup(socket, wrappingKey); this._serverBackupExists = true; }
           catch (err) { console.warn('[E2E] Re-upload after recovery failed:', err.message); }
         } else {
-          // probe.status === 'unknown': flaky network. Do NOT upload; it would
-          // clobber whatever the server actually has.
           console.warn('[E2E] Could not reach server for backup probe, skipping re-upload to avoid clobber');
         }
       }
-
-      /* 2. Cross-device: try server backup (only if we have a wrapping key) */
       if (!this._keyPair && socket && wrappingKey) {
         const restored = await this._restoreFromServerWithState(socket, wrappingKey);
         this._keyPair = restored.pair;
         this._serverBackupState = restored.status;
         if (restored.status === 'present') this._serverBackupExists = true;
       }
-
-      /* 3. No key anywhere: generate ONLY if we affirmatively confirmed the
-       *    server has no backup. On 'unknown' we bail out entirely: generating
-       *    a fresh key here and uploading would clobber a potentially-good
-       *    backup once the network comes back. A 5-min cooldown prevents
-       *    flap-regenerate storms across reconnects. */
       if (!this._keyPair && wrappingKey) {
         if (this._serverBackupState !== 'none') {
           this._ghostState = true;
@@ -135,8 +121,6 @@ class HavenE2E {
         this._freshlyGenerated = true;
         console.log('[E2E] Generated new key pair (first-time setup, server confirmed empty)');
       }
-
-      /* 4. Auto-login without IndexedDB: E2E unavailable until real login */
       if (!this._keyPair) {
         if (this._serverBackupExists) {
           console.warn('[E2E] Server backup exists but could not be decrypted; password may be wrong');
@@ -146,20 +130,12 @@ class HavenE2E {
         this._ready = false;
         return false;
       }
-
       this._publicKeyJwk = await crypto.subtle.exportKey('jwk', this._keyPair.publicKey);
-
-      /* Upload encrypted backup so other devices can sync.
-       * Only upload when we just GENERATED a new key (first-time setup).
-       * Do NOT upload when loaded from IndexedDB: the server backup may
-       * contain a NEWER key from another device, and overwriting it would
-       * break cross-device sync and cause infinite conflict loops. */
       if (socket && wrappingKey && this._freshlyGenerated) {
         try { await this._uploadBackup(socket, wrappingKey); }
         catch (err) { console.warn('[E2E] Backup upload failed:', err.message); }
         this._freshlyGenerated = false;
       }
-
       this._ready = true;
       console.log('[E2E] Ready');
       return true;
@@ -169,25 +145,18 @@ class HavenE2E {
       return false;
     }
   }
-
-  /** True if local and server backups disagree on the public key. UI can prompt user to sync or reset. */
   get divergent() { return !!this._divergent; }
-
-  /** True if init bailed out to protect a possibly-good server backup. UI should prompt for action. */
   get ghostState() { return !!this._ghostState; }
-
-  /** Last observed server backup state: 'present' | 'none' | 'unknown'. */
   get serverBackupState() { return this._serverBackupState || 'unknown'; }
-
-  /**
-   * Generate fresh keys, upload backup, publish to server.
-   * Old encrypted messages become permanently unreadable.
-   */
   async resetKeys(socket, wrappingKey) {
     if (!wrappingKey) return false;
     try {
+      this._wrappingKeyCache = wrappingKey;
       this._sharedKeys = {};
+      this._sharedRawKeys = {};
       this._signingPair = null;
+      this._pqResetPending = true;
+      this._clearPQMemory();
       this._keyPair = await this._generate();
       await this._saveLocal(this._keyPair);
       this._publicKeyJwk = await crypto.subtle.exportKey('jwk', this._keyPair.publicKey);
@@ -201,31 +170,94 @@ class HavenE2E {
       return false;
     }
   }
-
-  /**
-   * Re-wrap and upload the private key with a new wrapping key.
-   * Call after password change (derive new key from new password), or with
-   * { separatePassphrase } when switching between the login password and a
-   * passphrase of the user's own.
-   */
   async reWrapKey(socket, newWrappingKey, extra = {}) {
     if (!this._ready || !this._keyPair) return;
+    this._wrappingKeyCache = newWrappingKey;
     await this._uploadBackup(socket, newWrappingKey, extra);
+    if (this.pqReady && socket) {
+      try { await this._uploadPQBackup(socket, newWrappingKey); }
+      catch (err) { console.warn('[E2E] PQ backup re-wrap failed:', err.message); }
+    }
   }
-
-  /**
-   * Invalidate the cached shared secret for a partner whose key changed.
-   */
   clearSharedKey(userId) {
-    this._sharedKeys = Object.fromEntries(
-      Object.entries(this._sharedKeys).filter(([k]) => !k.startsWith(userId + ':'))
-    );
+    const drop = (m) => Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith(userId + ':')));
+    this._sharedKeys = drop(this._sharedKeys);
+    this._sharedRawKeys = drop(this._sharedRawKeys);
   }
-
-  /* ─── Encrypt / Decrypt ───────────────────────────── */
-
-  async encrypt(plaintext, partnerId, partnerJwk) {
+  _clearPQMemory() {
+    this._pqKemSeed = null;
+    this._pqKemPair = null;
+    this._pqDsaSeed = null;
+    this._pqDsaPair = null;
+    this._pqPublicKeyB64 = null;
+    this._pqSigningKeyB64 = null;
+    this._selfDmKey = null;
+  }
+  _setPQSeeds(kemSeed, dsaSeed) {
+    const pq = HavenE2E._getPQ();
+    if (!pq || !kemSeed || !dsaSeed || kemSeed.length !== 64 || dsaSeed.length !== 32) return false;
+    this._pqKemSeed = new Uint8Array(kemSeed);
+    this._pqDsaSeed = new Uint8Array(dsaSeed);
+    this._pqKemPair = pq.mlKem1024.keygen(this._pqKemSeed);
+    this._pqDsaPair = pq.mlDsa87.keygen(this._pqDsaSeed);
+    this._pqPublicKeyB64 = this._toB64(this._pqKemPair.publicKey);
+    this._pqSigningKeyB64 = this._toB64(this._pqDsaPair.publicKey);
+    this._selfDmKey = null;
+    return true;
+  }
+  async _getSelfDmKey() {
+    if (this._selfDmKey) return this._selfDmKey;
+    if (!this._pqKemSeed) throw new Error('PQ keys not ready');
+    const enc = new TextEncoder();
+    const ikm = await crypto.subtle.importKey('raw', this._pqKemSeed, 'HKDF', false, ['deriveKey']);
+    this._selfDmKey = await crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('haven-pq-self-v1'), info: enc.encode('aes-gcm-key') },
+      ikm, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    );
+    return this._selfDmKey;
+  }
+  async _deriveDmV4Key(ssEcdh, ssKem, ekBytes) {
+    const enc = new TextEncoder();
+    const ikm = new Uint8Array(ssEcdh.length + ssKem.length);
+    ikm.set(ssEcdh, 0);
+    ikm.set(ssKem, ssEcdh.length);
+    const hk = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+    ikm.fill(0);
+    const ekHash = this._toB64(new Uint8Array(await crypto.subtle.digest('SHA-256', ekBytes)));
+    const rawBits = new Uint8Array(await crypto.subtle.deriveBits(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('haven-pq-dm-v4'), info: enc.encode(`aes-gcm-key|${ekHash}`) },
+      hk, 256
+    ));
+    const aesKey = await crypto.subtle.importKey('raw', rawBits, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    return { rawBits, aesKey };
+  }
+  async encrypt(plaintext, partnerId, partnerJwk, partnerPqPublicKey = null) {
     if (!this._ready) throw new Error('E2E not ready');
+    const pq = HavenE2E._getPQ();
+    if (partnerPqPublicKey && this.pqReady && pq) {
+      const enc = new TextEncoder();
+      const ek = this._fromB64(partnerPqPublicKey);
+      const ssEcdh = await this.pairKeyRaw(partnerId, partnerJwk);
+      const { ciphertext, sharedSecret } = pq.mlKem1024.encaps(ek);
+      const { rawBits, aesKey } = await this._deriveDmV4Key(ssEcdh, sharedSecret, ek);
+      sharedSecret.fill(0);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: enc.encode('haven-pq-dm-v4') },
+        aesKey, enc.encode(plaintext)
+      );
+      const selfKey = await this._getSelfDmKey();
+      const ivSelf = crypto.getRandomValues(new Uint8Array(12));
+      const swCt = new Uint8Array(await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: ivSelf, additionalData: enc.encode('haven-pq-self-v1') },
+        selfKey, rawBits
+      ));
+      rawBits.fill(0);
+      const sw = new Uint8Array(12 + swCt.length);
+      sw.set(ivSelf, 0);
+      sw.set(swCt, 12);
+      return JSON.stringify({ v: 4, kem: this._toB64(ciphertext), sw: this._toB64(sw), iv: this._toB64(iv), ct: this._toB64(new Uint8Array(ct)) });
+    }
     const key = await this._deriveShared(partnerId, partnerJwk);
     const iv  = crypto.getRandomValues(new Uint8Array(12));
     const ct  = await crypto.subtle.encrypt(
@@ -239,8 +271,6 @@ class HavenE2E {
       ct: this._toB64(new Uint8Array(ct))
     });
   }
-
-  /** Encrypt raw bytes (e.g. image data). Returns Uint8Array: [12-byte IV][ciphertext]. */
   async encryptBytes(arrayBuffer, partnerId, partnerJwk) {
     if (!this._ready) throw new Error('E2E not ready');
     const key = await this._deriveShared(partnerId, partnerJwk);
@@ -251,57 +281,94 @@ class HavenE2E {
     out.set(new Uint8Array(ct), 12);
     return out;
   }
-
-  /** Decrypt raw bytes produced by encryptBytes. Returns ArrayBuffer. */
   async decryptBytes(encData, partnerId, partnerJwk) {
     const key = await this._deriveShared(partnerId, partnerJwk);
     const iv  = encData.slice(0, 12);
     const ct  = encData.slice(12);
     return crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
   }
-
+  async encryptBytesWithRandomKey(arrayBuffer) {
+    const rawFk = crypto.getRandomValues(new Uint8Array(32));
+    const key = await crypto.subtle.importKey('raw', rawFk, { name: 'AES-GCM' }, false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, arrayBuffer);
+    const out = new Uint8Array(12 + ct.byteLength);
+    out.set(iv, 0);
+    out.set(new Uint8Array(ct), 12);
+    const fk = this._toB64Url(rawFk);
+    rawFk.fill(0);
+    return { encrypted: out, fk };
+  }
+  async decryptBytesWithKey(encData, fkB64Url) {
+    const rawFk = this._fromB64Url(fkB64Url);
+    const key = await crypto.subtle.importKey('raw', rawFk, { name: 'AES-GCM' }, false, ['decrypt']);
+    rawFk.fill(0);
+    return crypto.subtle.decrypt({ name: 'AES-GCM', iv: encData.slice(0, 12) }, key, encData.slice(12));
+  }
   async decrypt(json, partnerId, partnerJwk) {
     try {
-      const { v, iv, ct } = JSON.parse(json);
-      if (v !== 1 && v !== 2) return null;   // accept v1 (legacy) and v2
+      const o = JSON.parse(json);
+      if (o.v === 4) {
+        const pq = HavenE2E._getPQ();
+        if (!this.pqReady || !pq || !o.iv || !o.ct) return null;
+        const enc = new TextEncoder();
+        const iv = this._fromB64(o.iv);
+        const ct = this._fromB64(o.ct);
+        const aad = enc.encode('haven-pq-dm-v4');
+        if (o.kem && partnerJwk) {
+          try {
+            const ssKem = pq.mlKem1024.decaps(this._pqKemPair.secretKey, this._fromB64(o.kem));
+            const ssEcdh = await this.pairKeyRaw(partnerId, partnerJwk);
+            const { rawBits, aesKey } = await this._deriveDmV4Key(ssEcdh, ssKem, this._pqKemPair.publicKey);
+            ssKem.fill(0);
+            rawBits.fill(0);
+            const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, aesKey, ct);
+            return new TextDecoder().decode(pt);
+          } catch {}
+        }
+        if (o.sw) {
+          const sw = this._fromB64(o.sw);
+          const selfKey = await this._getSelfDmKey();
+          const rawMsgKey = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: sw.slice(0, 12), additionalData: enc.encode('haven-pq-self-v1') },
+            selfKey, sw.slice(12)
+          );
+          const msgKey = await crypto.subtle.importKey('raw', rawMsgKey, { name: 'AES-GCM' }, false, ['decrypt']);
+          const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, msgKey, ct);
+          return new TextDecoder().decode(pt);
+        }
+        return null;
+      }
+      if (o.v !== 1 && o.v !== 2) return null;
       const key = await this._deriveShared(partnerId, partnerJwk);
       const plain = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: this._fromB64(iv) },
+        { name: 'AES-GCM', iv: this._fromB64(o.iv) },
         key,
-        this._fromB64(ct)
+        this._fromB64(o.ct)
       );
       return new TextDecoder().decode(plain);
     } catch {
       return null;
     }
   }
-
   static isEncrypted(content) {
     if (!content || content.length < 20) return false;
     try {
       const o = JSON.parse(content);
-      return o && (o.v === 1 || o.v === 2) && o.iv && o.ct;
+      return !!(o && (o.v === 1 || o.v === 2 || (o.v === 4 && o.kem && o.sw)) && o.iv && o.ct);
     } catch { return false; }
   }
-
-  /* ─── Verification ────────────────────────────────── */
-
-  /**
-   * Derive a human-readable safety number from two public JWKs.
-   * Both users get the same code (keys sorted canonically by 'x').
-   * Format: 12 groups of 5 digits (60 digits), Signal-style.
-   */
-  async getVerificationCode(myJwk, theirJwk) {
-    const sorted = [myJwk, theirJwk].sort((a, b) => (a.x < b.x ? -1 : a.x > b.x ? 1 : 0));
-    // Normalize to only the essential fields in a fixed order so that local keys
-    // (which may carry 'ext', 'key_ops', etc.) and server-fetched keys (plain JSON)
-    // produce identical strings, and therefore identical safety numbers.
+  async getVerificationCode(myJwk, theirJwk, myPqPub = null, theirPqPub = null, myPqSign = null, theirPqSign = null) {
     const normalize = jwk => ({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y });
-    const data = new TextEncoder().encode(JSON.stringify(normalize(sorted[0])) + JSON.stringify(normalize(sorted[1])));
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-    // 32 bytes → 12 groups (3 bytes each = 36 bytes, but we XOR-fold excess)
-    // Use first 30 bytes directly → 10 groups, then fold remaining 2 bytes
-    // Simpler: take 4 bytes per group from SHA-512
+    const usePq = !!(myPqPub && theirPqPub);
+    const items = [
+      { jwk: normalize(myJwk), pq: usePq ? `${myPqPub}|${myPqSign || ''}` : '' },
+      { jwk: normalize(theirJwk), pq: usePq ? `${theirPqPub}|${theirPqSign || ''}` : '' },
+    ].sort((a, b) => (a.jwk.x < b.jwk.x ? -1 : a.jwk.x > b.jwk.x ? 1 : 0));
+    const payload = usePq
+      ? `haven-pq-safety-v1|${JSON.stringify(items[0].jwk)}|${items[0].pq}|${JSON.stringify(items[1].jwk)}|${items[1].pq}`
+      : JSON.stringify(items[0].jwk) + JSON.stringify(items[1].jwk);
+    const data = new TextEncoder().encode(payload);
     const hash512 = new Uint8Array(await crypto.subtle.digest('SHA-512', data));
     let code = '';
     for (let g = 0; g < 12; g++) {
@@ -312,23 +379,22 @@ class HavenE2E {
     }
     return code;
   }
-
-  /* ─── ECDH shared secret derivation ───────────────── */
-
+  async pairKeyRaw(partnerId, partnerJwk) {
+    const cacheKey = `${partnerId}:${partnerJwk.x}`;
+    if (this._sharedRawKeys[cacheKey]) return new Uint8Array(this._sharedRawKeys[cacheKey]);
+    const theirKey = await crypto.subtle.importKey(
+      'jwk', partnerJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, []
+    );
+    const bits = new Uint8Array(await crypto.subtle.deriveBits(
+      { name: 'ECDH', public: theirKey }, this._keyPair.privateKey, 256
+    ));
+    this._sharedRawKeys[cacheKey] = bits;
+    return new Uint8Array(bits);
+  }
   async _deriveShared(partnerId, partnerJwk) {
     const cacheKey = `${partnerId}:${partnerJwk.x}`;
     if (this._sharedKeys[cacheKey]) return this._sharedKeys[cacheKey];
-
-    const theirKey = await crypto.subtle.importKey(
-      'jwk', partnerJwk,
-      { name: 'ECDH', namedCurve: 'P-256' },
-      false, []
-    );
-    const bits = await crypto.subtle.deriveBits(
-      { name: 'ECDH', public: theirKey },
-      this._keyPair.privateKey,
-      256
-    );
+    const bits = await this.pairKeyRaw(partnerId, partnerJwk);
     const hkdfKey = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
     const aes = await crypto.subtle.deriveKey(
       {
@@ -345,9 +411,6 @@ class HavenE2E {
     this._sharedKeys[cacheKey] = aes;
     return aes;
   }
-
-  /* ─── Key wrapping (PBKDF2 + AES-GCM) ────────────── */
-
   async _deriveWrappingKey(secret, salt) {
     const raw = await crypto.subtle.importKey(
       'raw', new TextEncoder().encode(secret), 'PBKDF2', false, ['deriveKey']
@@ -360,7 +423,6 @@ class HavenE2E {
       ['encrypt', 'decrypt']
     );
   }
-
   async _wrap(secret) {
     const jwk = await crypto.subtle.exportKey('jwk', this._keyPair.privateKey);
     const salt = crypto.getRandomValues(new Uint8Array(32));
@@ -375,7 +437,6 @@ class HavenE2E {
     blob.set(new Uint8Array(ct), 12);
     return { encryptedKey: this._toB64(blob), salt: this._toB64(salt) };
   }
-
   async _unwrap(secret, encB64, saltB64) {
     const wk = await this._deriveWrappingKey(secret, this._fromB64(saltB64));
     const blob = this._fromB64(encB64);
@@ -385,6 +446,33 @@ class HavenE2E {
       blob.slice(12)
     );
     return JSON.parse(new TextDecoder().decode(plain));
+  }
+  async _wrapPQ(secret) {
+    if (!this._pqKemSeed || !this._pqDsaSeed) throw new Error('PQ keys not ready');
+    const enc = new TextEncoder();
+    const salt = crypto.getRandomValues(new Uint8Array(32));
+    const wk = await this._deriveWrappingKey(secret, salt);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const payload = JSON.stringify({ v: 1, kemSeed: this._toB64(this._pqKemSeed), dsaSeed: this._toB64(this._pqDsaSeed) });
+    const ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode('haven-pq-key-backup-v1') },
+      wk, enc.encode(payload)
+    );
+    const blob = new Uint8Array(12 + ct.byteLength);
+    blob.set(iv, 0);
+    blob.set(new Uint8Array(ct), 12);
+    return { pqEncryptedKey: this._toB64(blob), pqKeySalt: this._toB64(salt) };
+  }
+  async _unwrapPQ(secret, encB64, saltB64) {
+    const enc = new TextEncoder();
+    const wk = await this._deriveWrappingKey(secret, this._fromB64(saltB64));
+    const blob = this._fromB64(encB64);
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: blob.slice(0, 12), additionalData: enc.encode('haven-pq-key-backup-v1') },
+      wk, blob.slice(12)
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plain));
+    return { kemSeed: this._fromB64(parsed.kemSeed), dsaSeed: this._fromB64(parsed.dsaSeed) };
   }
 
   async _importPair(privJwk) {
@@ -464,12 +552,71 @@ class HavenE2E {
       socket.emit('store-encrypted-key', { encryptedKey, salt, ...extra });
     });
   }
-
-  /**
-   * Publish our public key to the server.
-   * @param {Object}  socket
-   * @param {boolean} force - Overwrite even if server has a different key
-   */
+  async _uploadPQBackup(socket, secret) {
+    const { pqEncryptedKey, pqKeySalt } = await this._wrapPQ(secret);
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('PQ backup upload timeout')), 5000);
+      socket.once('pq-backup-stored', () => { clearTimeout(t); resolve(); });
+      socket.emit('store-pq-backup', { pqEncryptedKey, pqKeySalt });
+    });
+  }
+  initPQ(socket, wrappingKey = this._wrappingKeyCache, { force = false } = {}) {
+    if (!HavenE2E._getPQ() || !this._ready || !socket) return Promise.resolve(false);
+    if (this.pqReady && !force && !this._pqResetPending) return Promise.resolve(true);
+    if (!this._pqInit) {
+      this._pqInit = this._initPQOnce(socket, wrappingKey || this._wrappingKeyCache, force).finally(() => { this._pqInit = null; });
+    }
+    return this._pqInit;
+  }
+  async _initPQOnce(socket, wrappingKey, force, retried = false) {
+    const pq = HavenE2E._getPQ();
+    if (!pq || !this._ready || !socket) return false;
+    const reply = await this._request(socket, 'get-encrypted-key', undefined, 'encrypted-key-result');
+    const probe = reply && reply.data;
+    if (!probe) return false;
+    const reset = !!(force || this._pqResetPending);
+    if (!reset && probe.pqEncryptedKey && probe.pqKeySalt && wrappingKey) {
+      try {
+        const { kemSeed, dsaSeed } = await this._unwrapPQ(wrappingKey, probe.pqEncryptedKey, probe.pqKeySalt);
+        if (this._setPQSeeds(kemSeed, dsaSeed)) {
+          await this._saveLocalPQ().catch(() => {});
+          if (!probe.pqPublicKey || probe.pqPublicKey !== this._pqPublicKeyB64) {
+            await this._request(socket, 'publish-pq-keys', { pqPublicKey: this._pqPublicKeyB64, pqSigningKey: this._pqSigningKeyB64 }, ['pq-keys-published', 'pq-keys-conflict']);
+          }
+          return true;
+        }
+      } catch (err) {
+        console.warn('[E2E] PQ backup unwrap failed:', err.message);
+      }
+    }
+    if (!reset && this.pqReady) {
+      if (!probe.pqPublicKey || probe.pqPublicKey === this._pqPublicKeyB64) {
+        if (!probe.pqPublicKey || (wrappingKey && !probe.pqEncryptedKey)) {
+          if (!probe.pqPublicKey && !wrappingKey) return false;
+          const bk = wrappingKey ? await this._wrapPQ(wrappingKey) : {};
+          const res = await this._request(socket, 'publish-pq-keys', { pqPublicKey: this._pqPublicKeyB64, pqSigningKey: this._pqSigningKeyB64, ...bk }, ['pq-keys-published', 'pq-keys-conflict']);
+          if (res?.event === 'pq-keys-conflict' && !retried) return this._initPQOnce(socket, wrappingKey, false, true);
+        }
+        return true;
+      }
+      this._clearPQMemory();
+      return false;
+    }
+    if ((!probe.pqPublicKey || reset) && wrappingKey) {
+      const kemSeed = crypto.getRandomValues(new Uint8Array(64));
+      const dsaSeed = crypto.getRandomValues(new Uint8Array(32));
+      this._setPQSeeds(kemSeed, dsaSeed);
+      await this._saveLocalPQ().catch(() => {});
+      const bk = await this._wrapPQ(wrappingKey);
+      const res = await this._request(socket, 'publish-pq-keys', { pqPublicKey: this._pqPublicKeyB64, pqSigningKey: this._pqSigningKeyB64, ...bk, force: reset }, ['pq-keys-published', 'pq-keys-conflict']);
+      if (res?.event === 'pq-keys-conflict' && !retried) return this._initPQOnce(socket, wrappingKey, false, true);
+      if (res?.event === 'pq-keys-published') {
+        if (reset) this._pqResetPending = false;
+        return true;
+      }
+    }
+    return this.pqReady;
+  }
   publishKey(socket, force = false) {
     return new Promise(resolve => {
       const t = setTimeout(() => resolve({ ok: false, conflict: false }), 5000);
@@ -477,16 +624,14 @@ class HavenE2E {
         clearTimeout(t);
         resolve({ ok: true, conflict: false });
         this.initSigning(socket).catch(err => console.warn('[E2E] Signing key setup failed:', err.message));
+        this.initPQ(socket, this._wrappingKeyCache, { force }).catch(err => console.warn('[E2E] PQ key setup failed:', err.message));
       });
       socket.once('public-key-conflict', (data) => {
         clearTimeout(t);
         if (force) {
-          // Explicit key reset: overwrite server key
           socket.emit('publish-public-key', { jwk: this._publicKeyJwk, force: true });
           resolve({ ok: true, conflict: false });
         } else {
-          // Server has a different key, so don't auto-overwrite.
-          // Return conflict so the caller can decide (sync from server, prompt user, etc.)
           console.warn('[E2E] Public key conflict: server has a different key');
           resolve({ ok: false, conflict: true, serverKey: data?.existing || null });
         }
@@ -592,19 +737,22 @@ class HavenE2E {
     this._signingPublicJwk = publicJwk;
     return true;
   }
-  requestPartnerKey(socket, userId) {
+  requestPartnerKeys(socket, userId) {
     return new Promise(resolve => {
-      const t = setTimeout(() => resolve(null), 5000);
+      const t = setTimeout(() => resolve({ jwk: null, pqPublicKey: null, pqSigningKey: null }), 5000);
       const handler = (data) => {
         if (data.userId === userId) {
           clearTimeout(t);
           socket.off('public-key-result', handler);
-          resolve(data.jwk || null);
+          resolve({ jwk: data.jwk || null, pqPublicKey: data.pqPublicKey || null, pqSigningKey: data.pqSigningKey || null });
         }
       };
       socket.on('public-key-result', handler);
       socket.emit('get-public-key', { userId });
     });
+  }
+  requestPartnerKey(socket, userId) {
+    return this.requestPartnerKeys(socket, userId).then(r => r.jwk);
   }
 
   /* ─── Server restore helper ───────────────────────── */
@@ -712,11 +860,19 @@ class HavenE2E {
         return { ok: false, reason: 'bad-password' };
       }
 
-      // Unwrap succeeded, so NOW it's safe to swap the local keypair.
       await this._clearLocal();
       this._sharedKeys = {};
+      this._sharedRawKeys = {};
+      this._clearPQMemory();
+      this._wrappingKeyCache = wrappingKey;
       this._keyPair = await this._importPair(jwk);
       await this._saveLocal(this._keyPair);
+      if (probe.data.pqEncryptedKey && probe.data.pqKeySalt && HavenE2E._getPQ()) {
+        try {
+          const { kemSeed, dsaSeed } = await this._unwrapPQ(wrappingKey, probe.data.pqEncryptedKey, probe.data.pqKeySalt);
+          if (this._setPQSeeds(kemSeed, dsaSeed)) await this._saveLocalPQ().catch(() => {});
+        } catch (pqErr) { console.warn('[E2E] PQ sync unwrap failed:', pqErr.message); }
+      }
       this._publicKeyJwk = await crypto.subtle.exportKey('jwk', this._keyPair.publicKey);
       this._ready = true;
       console.log('[E2E] Synced keys from server backup');
@@ -726,30 +882,24 @@ class HavenE2E {
       return { ok: false, reason: 'error' };
     }
   }
-
-  /**
-   * Clear local IndexedDB keys.
-   */
   _clearLocal() {
     return new Promise((resolve, reject) => {
       const tx = this._db.transaction('keys', 'readwrite');
       const s  = tx.objectStore('keys');
       s.delete('pub');
       s.delete('priv');
+      s.delete('pq_kem_seed');
+      s.delete('pq_dsa_seed');
       tx.oncomplete = () => resolve();
       tx.onerror    = () => reject(tx.error);
     });
   }
-
-  /* ─── IndexedDB cache ─────────────────────────────── */
-
   async _generate() {
     return crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' },
       true, ['deriveKey', 'deriveBits']
     );
   }
-
   _openDB() {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open('haven_e2e', 2);
@@ -761,7 +911,6 @@ class HavenE2E {
       req.onerror  = () => reject(req.error);
     });
   }
-
   _saveLocal(pair) {
     return new Promise((resolve, reject) => {
       const tx = this._db.transaction('keys', 'readwrite');
@@ -772,7 +921,6 @@ class HavenE2E {
       tx.onerror    = () => reject(tx.error);
     });
   }
-
   _loadLocal() {
     return new Promise((resolve, reject) => {
       const tx = this._db.transaction('keys', 'readonly');
@@ -783,22 +931,53 @@ class HavenE2E {
       tx.onerror    = () => reject(tx.error);
     });
   }
-
-  /* ─── Base64 helpers ──────────────────────────────── */
-
+  _saveLocalPQ() {
+    if (!this._db || !this._pqKemSeed || !this._pqDsaSeed) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const tx = this._db.transaction('keys', 'readwrite');
+      const s = tx.objectStore('keys');
+      s.put(new Uint8Array(this._pqKemSeed), 'pq_kem_seed');
+      s.put(new Uint8Array(this._pqDsaSeed), 'pq_dsa_seed');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+  _loadLocalPQ() {
+    if (!this._db || !HavenE2E._getPQ()) return Promise.resolve(false);
+    return new Promise((resolve, reject) => {
+      const tx = this._db.transaction('keys', 'readonly');
+      const s = tx.objectStore('keys');
+      const a = s.get('pq_kem_seed');
+      const b = s.get('pq_dsa_seed');
+      tx.oncomplete = () => {
+        const k = a.result instanceof Uint8Array ? a.result : (a.result ? new Uint8Array(a.result) : null);
+        const d = b.result instanceof Uint8Array ? b.result : (b.result ? new Uint8Array(b.result) : null);
+        resolve(!!(k && d && this._setPQSeeds(k, d)));
+      };
+      tx.onerror = () => reject(tx.error);
+    });
+  }
   _toB64(buf) {
     const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
     let bin = '';
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     return btoa(bin);
   }
-
   _fromB64(b64) {
+    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'));
     const bin = atob(b64);
     const buf = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
     return buf;
   }
+  _toB64Url(buf) {
+    return this._toB64(buf).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+  _fromB64Url(str) {
+    const norm = str.replace(/-/g, '+').replace(/_/g, '/');
+    return this._fromB64(norm + '==='.slice((norm.length + 3) % 4));
+  }
 }
-
-window.HavenE2E = HavenE2E;
+if (typeof window !== 'undefined') window.HavenE2E = HavenE2E;
+if (typeof module !== 'undefined' && module.exports) module.exports = HavenE2E;

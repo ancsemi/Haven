@@ -426,6 +426,7 @@ class HavenApp {
     // when the user activates a published file theme (#5359)
     window.havenSocket = this.socket;
     this.voice = new VoiceManager(this.socket);
+    this.voice._app = this;
     // Every call setting is read and changed through this (see call-settings.js).
     this.callSettings = createCallSettings({ getVoice: () => this.voice });
     if (this.user && this.user.id) this.voice.localUserId = this.user.id;

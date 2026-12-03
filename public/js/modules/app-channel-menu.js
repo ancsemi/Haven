@@ -37,12 +37,15 @@ _bindChannelMenu() {
       const addAllMembers = document.getElementById('new-channel-add-all')?.checked || false;
       const isForum = document.getElementById('new-channel-forum')?.checked || false;
       const isCalendar = document.getElementById('new-channel-calendar')?.checked || false;
+      const encrypted = document.getElementById('new-channel-encrypted')?.checked || false;
       if (name) {
-        this.socket.emit('create-channel', { name, isPrivate, temporary, duration, addAllMembers, isForum, isCalendar, ...this._channelTemplateExtras() });
+        this.socket.emit('create-channel', { name, isPrivate, temporary, duration, addAllMembers, isForum, isCalendar, encrypted, ...this._channelTemplateExtras() });
         this._resetChannelTemplate();
         nameInput.value = '';
         const pvt = document.getElementById('new-channel-private');
         if (pvt) pvt.checked = false;
+        const enc = document.getElementById('new-channel-encrypted');
+        if (enc) enc.checked = false;
         const tmp = document.getElementById('new-channel-temporary');
         if (tmp) tmp.checked = false;
         const all = document.getElementById('new-channel-add-all');

@@ -616,6 +616,7 @@ if (!sslCert && !sslKey) {
 
 const useSSL = !!(sslCert && sslKey) && !forceHttp;
 let tlsIssue = null;
+let pqTlsEnabled = false;
 
 app.use(helmet({
   contentSecurityPolicy: {
@@ -1265,7 +1266,9 @@ app.get('/api/public-config', async (req, res) => {
       // client id stay server-side; the client needs neither.
       oidc_enabled: oidcConfig.enabled,
       oidc_button_label: oidcConfig.enabled ? oidcConfig.buttonLabel : '',
-      tls_issue: tlsIssue
+      tls_issue: tlsIssue,
+      pq_tls: pqTlsEnabled,
+      pqe_version: 1
     });
   } catch {
     res.json({ default_theme: '', default_locale: '', server_title: '' });
@@ -1699,7 +1702,7 @@ function findWebhook(token) {
   if (!token || typeof token !== 'string' || token.length !== 64) return null;
   const db = require('./src/database').getDb();
   const row = db.prepare(
-    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
+    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND COALESCE(c.encrypted, 0) = 0 AND ${CREATOR_NOT_BANNED_SQL}`
   ).get(token) || null;
   // The token stops working once its maker can no longer open the channel
   // (src/botAccess.js).
@@ -3055,12 +3058,15 @@ if (forceHttp) {
 
 if (useSSL) {
   try {
+    const pqKeys = require('./src/pqKeys');
+    pqTlsEnabled = pqKeys.detectPqTlsSupport();
     const sslOptions = {
       cert: fs.readFileSync(sslCert),
-      key: fs.readFileSync(sslKey)
+      key: fs.readFileSync(sslKey),
+      ...(pqTlsEnabled ? { ecdhCurve: pqKeys.PQ_TLS_CURVES } : {})
     };
     server = createHttpsServer(sslOptions, app);
-    console.log('🔒 HTTPS enabled');
+    console.log(pqTlsEnabled ? '🔒 HTTPS enabled (PQ TLS 1.3 SecP384r1MLKEM1024/X25519MLKEM768)' : '🔒 HTTPS enabled');
     try {
       const { inspectCertChain, certAdvice } = require('./src/certCheck');
       const status = inspectCertChain(sslOptions.cert);
@@ -3124,7 +3130,7 @@ const io = new Server(server, {
   cors: {
     origin: false,         // same-origin only, no cross-site connections
   },
-  maxHttpBufferSize: 64 * 1024,  // 64KB max per message (was 1MB)
+  maxHttpBufferSize: 1024 * 1024,
   pingTimeout: 60000,
   pingInterval: 25000,
   connectTimeout: 10000,

@@ -1,51 +1,31 @@
-/**
- * Haven: group DM crypto primitives (v1)
- *
- * Deliberately free of storage, sockets and DOM so the same file runs in the
- * browser and under `node --test`. All state is passed in; nothing is cached
- * here. `HavenE2E` owns key management and calls into this.
- *
- *   confidentiality  epoch key, AES-256-GCM, wrapped per member over the
- *                    existing pairwise ECDH secret
- *   authenticity     ECDSA P-256 signature per message, over a digest that
- *                    binds channel, epoch, sender and the previous message
- *   integrity of the
- *   transcript       `prev` chains each message to the one its sender saw
- *
- * The signature is what makes a single shared group key safe: every member can
- * decrypt, but only the holder of a signing key can author.
- */
 (function (root, factory) {
-  const api = factory(
-    (typeof crypto !== 'undefined' && crypto.subtle)
-      ? crypto
-      : require('crypto').webcrypto
-  );
+  const pq = (typeof root !== 'undefined' && root.HavenPQ) || (typeof require === 'function' ? (() => { try { return require('./pq-crypto.js'); } catch { return null; } })() : null);
+  const api = factory((typeof crypto !== 'undefined' && crypto.subtle) ? crypto : require('crypto').webcrypto, pq);
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HavenGroupCrypto = api;
-})(typeof self !== 'undefined' ? self : globalThis, function (cryptoRef) {
+})(typeof self !== 'undefined' ? self : globalThis, function (cryptoRef, HavenPQ) {
   'use strict';
-
   const subtle = cryptoRef.subtle;
   const enc = new TextEncoder();
   const dec = new TextDecoder();
-
   const SIG_CONTEXT = 'havenmsg:v1';
   const ROSTER_CONTEXT = 'havenroster:v1';
+  const PQ_ROSTER_CONTEXT = 'havenpqroster:v1';
   const EPOCH_CONTEXT = 'havenepoch:v1';
   const EPOCH_COMMIT_CONTEXT = 'havenepochkey:v1';
+  const VOICE_CONTEXT = 'havenvoice:v1';
   const WRAP_INFO = 'haven-group-key-wrap';
-
-  /* ── encoding ─────────────────────────────────────── */
-
+  const PQ_GROUP_WRAP_SALT = 'haven-pq-group-wrap-v1';
+  const PQ_GROUP_WRAP_AAD = 'haven-group-key-wrap-pq';
+  const PQ_VOICE_WRAP_SALT = 'haven-pq-voice-wrap-v1';
+  const PQ_VOICE_WRAP_AAD = 'haven-voice-key-wrap-pq';
   const b64 = (bytes) => {
     const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     if (typeof Buffer !== 'undefined') return Buffer.from(arr).toString('base64');
     let s = '';
-    for (const b of arr) s += String.fromCharCode(b);
+    for (let i = 0; i < arr.length; i++) s += String.fromCharCode(arr[i]);
     return btoa(s);
   };
-
   const unb64 = (str) => {
     if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(str, 'base64'));
     const bin = atob(str);
@@ -53,134 +33,148 @@
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   };
-
-  /* ── identity ─────────────────────────────────────── */
-
-  /** Signing identity. Separate from the ECDH key: P-256 cannot do both. */
+  const getPQ = () => HavenPQ || (typeof globalThis !== 'undefined' ? globalThis.HavenPQ : null);
+  const concat = (a, b) => {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
+  };
+  const lp = (parts) => enc.encode(parts.map((p) => `${p.length}:${p}`).join('|'));
+  async function keyHashB64(raw) {
+    return b64(new Uint8Array(await subtle.digest('SHA-256', raw)));
+  }
+  async function deriveHybridAesKey(ssEcdh, ssKem, ekBytes, saltStr) {
+    const ikm = concat(ssEcdh instanceof Uint8Array ? ssEcdh : new Uint8Array(ssEcdh), ssKem);
+    const hkdfKey = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+    ikm.fill(0);
+    const info = `aes-gcm-key|${await keyHashB64(ekBytes)}`;
+    return subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(saltStr), info: enc.encode(info) },
+      hkdfKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
   async function generateSigningKeyPair() {
     return subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   }
-
   async function exportPublicJwk(key) {
     const jwk = await subtle.exportKey('jwk', key);
-    // Only the fields that define the point. Local keys carry ext/key_ops that
-    // server-fetched copies do not, and any digest over the JWK must match
-    // across both, the same normalisation the pairwise safety number uses.
     return { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y };
   }
-
   const importVerifyKey = (jwk) =>
     subtle.importKey('jwk', { ...jwk, ext: true }, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
-
-  /* ── epoch keys ───────────────────────────────────── */
-
   async function generateEpochKey() {
     return subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
   }
-
-  /**
-   * Wrap an epoch key for one member under the pairwise ECDH secret.
-   * `pairKey` is the AES-GCM key both sides already derive for 1:1 DMs, so no
-   * new key agreement is introduced.
-   */
   async function wrapEpochKey(epochKey, pairKey) {
     const raw = new Uint8Array(await subtle.exportKey('raw', epochKey));
     const iv = cryptoRef.getRandomValues(new Uint8Array(12));
-    const ct = await subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: enc.encode(WRAP_INFO) }, pairKey, raw
-    );
+    const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(WRAP_INFO) }, pairKey, raw);
     raw.fill(0);
     return JSON.stringify({ v: 1, iv: b64(iv), ct: b64(new Uint8Array(ct)) });
   }
-
-  async function unwrapEpochKey(wrapped, pairKey) {
+  async function wrapRawKeyPQ(rawKeyBytes, ssEcdh, memberPqEkB64, salt = PQ_GROUP_WRAP_SALT, aad = PQ_GROUP_WRAP_AAD) {
+    const pq = getPQ();
+    if (!pq) throw new Error('PQ crypto unavailable');
+    const ek = unb64(memberPqEkB64);
+    const { ciphertext, sharedSecret } = pq.mlKem1024.encaps(ek);
+    const wrapKey = await deriveHybridAesKey(ssEcdh, sharedSecret, ek, salt);
+    sharedSecret.fill(0);
+    const iv = cryptoRef.getRandomValues(new Uint8Array(12));
+    const ct = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, wrapKey, rawKeyBytes);
+    return JSON.stringify({ v: 2, kem: b64(ciphertext), iv: b64(iv), ct: b64(new Uint8Array(ct)) });
+  }
+  async function wrapEpochKeyPQ(epochKey, ssEcdh, memberPqEkB64, salt = PQ_GROUP_WRAP_SALT, aad = PQ_GROUP_WRAP_AAD) {
+    const raw = new Uint8Array(await subtle.exportKey('raw', epochKey));
+    try { return await wrapRawKeyPQ(raw, ssEcdh, memberPqEkB64, salt, aad); }
+    finally { raw.fill(0); }
+  }
+  async function unwrapRawKey(wrapped, pairKey, pqOpts = null) {
     const o = typeof wrapped === 'string' ? JSON.parse(wrapped) : wrapped;
+    if (o && o.v === 2) {
+      const pq = getPQ();
+      if (!pq || !pqOpts || !pqOpts.ssEcdh || !pqOpts.myPqSecretKey || !pqOpts.myPqPublicKey) {
+        throw new Error('PQ key required to unwrap v2 epoch key');
+      }
+      const ssKem = pq.mlKem1024.decaps(pqOpts.myPqSecretKey, unb64(o.kem));
+      const wrapKey = await deriveHybridAesKey(pqOpts.ssEcdh, ssKem, pqOpts.myPqPublicKey, pqOpts.salt || PQ_GROUP_WRAP_SALT);
+      ssKem.fill(0);
+      const raw = await subtle.decrypt(
+        { name: 'AES-GCM', iv: unb64(o.iv), additionalData: enc.encode(pqOpts.aad || PQ_GROUP_WRAP_AAD) },
+        wrapKey, unb64(o.ct)
+      );
+      return new Uint8Array(raw);
+    }
     const raw = await subtle.decrypt(
       { name: 'AES-GCM', iv: unb64(o.iv), additionalData: enc.encode(WRAP_INFO) },
       pairKey, unb64(o.ct)
     );
+    return new Uint8Array(raw);
+  }
+  async function unwrapEpochKey(wrapped, pairKey, pqOpts = null) {
+    const raw = await unwrapRawKey(wrapped, pairKey, pqOpts);
     return subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
   }
-
-  /* ── message signing ──────────────────────────────── */
-
-  /**
-   * The signed input. Every field that must not be swapped is inside it:
-   * moving a valid ciphertext to another channel or epoch, or re-attributing
-   * it to another sender, all invalidate the signature.
-   * Length-prefixed so no combination of values can collide with another.
-   */
   function signingInput({ channelId, epoch, senderId, prev, iv, ct }) {
-    const parts = [SIG_CONTEXT, String(channelId), String(epoch), String(senderId), prev || '', iv, ct];
-    return enc.encode(parts.map((p) => `${p.length}:${p}`).join('|'));
+    return lp([SIG_CONTEXT, String(channelId), String(epoch), String(senderId), prev || '', iv, ct]);
   }
-
   const sign = async (signingPrivateKey, fields) =>
-    b64(new Uint8Array(await subtle.sign(
-      { name: 'ECDSA', hash: 'SHA-256' }, signingPrivateKey, signingInput(fields)
-    )));
-
+    b64(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingPrivateKey, signingInput(fields))));
   async function verify(signingPublicJwk, sig, fields) {
     try {
-      return await subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        await importVerifyKey(signingPublicJwk),
-        unb64(sig), signingInput(fields)
-      );
-    } catch {
-      return false;
-    }
+      return await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await importVerifyKey(signingPublicJwk), unb64(sig), signingInput(fields));
+    } catch { return false; }
   }
-
-  /* ── envelopes ────────────────────────────────────── */
-
-  /** SHA-256 of an envelope, used as the next message's `prev`. */
+  function signPQ(pqSigningSecretKey, fields) {
+    const pq = getPQ();
+    if (!pq || !pqSigningSecretKey) return null;
+    return b64(pq.mlDsa87.sign(pqSigningSecretKey, signingInput(fields)));
+  }
+  function verifyPQ(pqSigningPublicKeyB64, pqSigB64, fields) {
+    try {
+      const pq = getPQ();
+      if (!pq || !pqSigningPublicKeyB64 || !pqSigB64) return false;
+      return pq.mlDsa87.verify(unb64(pqSigningPublicKeyB64), signingInput(fields), unb64(pqSigB64));
+    } catch { return false; }
+  }
   async function envelopeHash(envelope) {
     const s = typeof envelope === 'string' ? envelope : JSON.stringify(envelope);
     return b64(new Uint8Array(await subtle.digest('SHA-256', enc.encode(s))));
   }
-
-  async function encryptGroupMessage(plaintext, { epochKey, epoch, channelId, senderId, prev, signingPrivateKey }) {
+  async function encryptGroupMessage(plaintext, { epochKey, epoch, channelId, senderId, prev, signingPrivateKey, pqSigningSecretKey = null }) {
     const iv = cryptoRef.getRandomValues(new Uint8Array(12));
     const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, epochKey, enc.encode(plaintext));
     const ivB = b64(iv);
     const ctB = b64(new Uint8Array(ct));
-    const sig = await sign(signingPrivateKey, { channelId, epoch, senderId, prev, iv: ivB, ct: ctB });
-    return { v: 3, e: epoch, prev: prev || null, iv: ivB, ct: ctB, sig };
+    const fields = { channelId, epoch, senderId, prev, iv: ivB, ct: ctB };
+    const sig = await sign(signingPrivateKey, fields);
+    const out = { v: 3, e: epoch, prev: prev || null, iv: ivB, ct: ctB, sig };
+    if (pqSigningSecretKey && getPQ()) out.pqSig = signPQ(pqSigningSecretKey, fields);
+    return out;
   }
-
-  /**
-   * Verify then decrypt, in that order, and never the reverse. Returns
-   * { ok, plaintext, reason }. A caller that ignores `ok` and reads
-   * `plaintext` gets null, so a forged message cannot be rendered by mistake.
-   */
-  async function decryptGroupMessage(envelope, { epochKey, channelId, senderId, signingPublicJwk }) {
+  async function decryptGroupMessage(envelope, { epochKey, channelId, senderId, signingPublicJwk, pqSigningPublicKey = null, requirePq = false }) {
     const env = typeof envelope === 'string' ? JSON.parse(envelope) : envelope;
     if (!env || env.v !== 3) return { ok: false, plaintext: null, reason: 'unsupported-version' };
     if (!env.sig) return { ok: false, plaintext: null, reason: 'unsigned' };
-
-    const good = await verify(signingPublicJwk, env.sig, {
-      channelId, epoch: env.e, senderId, prev: env.prev, iv: env.iv, ct: env.ct
-    });
+    const fields = { channelId, epoch: env.e, senderId, prev: env.prev, iv: env.iv, ct: env.ct };
+    const good = await verify(signingPublicJwk, env.sig, fields);
     if (!good) return { ok: false, plaintext: null, reason: 'bad-signature' };
-
+    if (requirePq && !env.pqSig) return { ok: false, plaintext: null, reason: 'pq-downgrade' };
+    if (env.pqSig && pqSigningPublicKey) {
+      if (!verifyPQ(pqSigningPublicKey, env.pqSig, fields)) return { ok: false, plaintext: null, reason: 'bad-pq-signature' };
+    } else if (requirePq) {
+      return { ok: false, plaintext: null, reason: 'bad-pq-signature' };
+    }
     try {
       const pt = await subtle.decrypt({ name: 'AES-GCM', iv: unb64(env.iv) }, epochKey, unb64(env.ct));
-      return { ok: true, plaintext: dec.decode(pt), reason: null };
+      return { ok: true, plaintext: dec.decode(pt), reason: null, pqVerified: !!(env.pqSig && pqSigningPublicKey) };
     } catch {
-      // Right signature, wrong key: the usual cause is an epoch the reader
-      // does not hold, e.g. history from before they joined.
       return { ok: false, plaintext: null, reason: 'wrong-epoch-key' };
     }
   }
-
-  /* ── roster gossip ────────────────────────────────── */
-
-  /**
-   * Digest over every member's keys. Members compare digests; agreement means
-   * nobody has been handed a substituted key. A 1:1 cannot do this, having no
-   * third party to disagree with.
-   */
   async function rosterDigest(members) {
     const canon = members
       .map((m) => ({
@@ -194,13 +188,18 @@
     const bytes = await subtle.digest('SHA-256', enc.encode(`${ROSTER_CONTEXT}|${canon}`));
     return b64(new Uint8Array(bytes));
   }
-
-  /* ── epoch statements ─────────────────────────────── */
-
-  /**
-   * A commitment to an epoch key: SHA-256 over the raw key, so a signature can
-   * name the exact key without revealing it.
-   */
+  async function pqRosterDigest(members) {
+    const hashKey = async (k) => (k ? keyHashB64(unb64(k)) : '');
+    const sorted = [...members].sort((a, b) => Number(a.id) - Number(b.id));
+    const parts = [];
+    for (const m of sorted) {
+      const kh = await hashKey(m.pqPublicKey);
+      const sh = await hashKey(m.pqSigningKey);
+      parts.push(`${Number(m.id)}:${kh}:${sh}`);
+    }
+    const bytes = await subtle.digest('SHA-256', enc.encode(`${PQ_ROSTER_CONTEXT}|${parts.join('|')}`));
+    return b64(new Uint8Array(bytes));
+  }
   async function epochKeyCommit(epochKey) {
     const raw = new Uint8Array(await subtle.exportKey('raw', epochKey));
     const ctx = enc.encode(EPOCH_COMMIT_CONTEXT);
@@ -212,41 +211,56 @@
     buf.fill(0);
     return b64(digest);
   }
-
-  /**
-   * What the member who publishes an epoch signs: this key, for this group and
-   * epoch, wrapped for exactly the members (and keys) in `roster`, which is a
-   * rosterDigest. Without it a wrapped key proves only who wrapped it, not
-   * which group or epoch it was meant for.
-   */
   function epochInput({ channelId, epoch, publisherId, keyCommit, roster }) {
-    const parts = [EPOCH_CONTEXT, String(channelId), String(epoch), String(publisherId), keyCommit || '', roster || ''];
-    return enc.encode(parts.map((p) => `${p.length}:${p}`).join('|'));
+    return lp([EPOCH_CONTEXT, String(channelId), String(epoch), String(publisherId), keyCommit || '', roster || '']);
   }
-
+  function pqEpochInput(fields, pqRosterDigestStr) {
+    return enc.encode(`${dec.decode(epochInput(fields))}|pq:${pqRosterDigestStr}`);
+  }
   const signEpoch = async (signingPrivateKey, fields) =>
-    b64(new Uint8Array(await subtle.sign(
-      { name: 'ECDSA', hash: 'SHA-256' }, signingPrivateKey, epochInput(fields)
-    )));
-
+    b64(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingPrivateKey, epochInput(fields))));
   async function verifyEpoch(signingPublicJwk, sig, fields) {
     try {
-      return await subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        await importVerifyKey(signingPublicJwk),
-        unb64(sig), epochInput(fields)
-      );
-    } catch {
-      // A malformed key or signature is simply not a valid signature.
-      return false;
-    }
+      return await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await importVerifyKey(signingPublicJwk), unb64(sig), epochInput(fields));
+    } catch { return false; }
   }
-
-  /**
-   * Walk a channel's messages and report transcript breaks. Concurrent sends
-   * legitimately share a `prev`, so a fork is not a fault. Only a `prev`
-   * naming an envelope that never arrived is.
-   */
+  function signEpochPQ(pqSigningSecretKey, fields, pqRosterDigestStr) {
+    const pq = getPQ();
+    if (!pq || !pqSigningSecretKey) return null;
+    return b64(pq.mlDsa87.sign(pqSigningSecretKey, pqEpochInput(fields, pqRosterDigestStr)));
+  }
+  function verifyEpochPQ(pqSigningPublicKeyB64, pqSigB64, fields, pqRosterDigestStr) {
+    try {
+      const pq = getPQ();
+      if (!pq || !pqSigningPublicKeyB64 || !pqSigB64) return false;
+      return pq.mlDsa87.verify(unb64(pqSigningPublicKeyB64), pqEpochInput(fields, pqRosterDigestStr), unb64(pqSigB64));
+    } catch { return false; }
+  }
+  function voiceSignInput({ channelId, senderId, targetUserId, keyId, wrapped }) {
+    return lp([VOICE_CONTEXT, String(channelId), String(senderId), String(targetUserId), String(keyId), wrapped]);
+  }
+  async function signVoiceKey(signingPrivateKey, pqSigningSecretKey, fields) {
+    const msg = voiceSignInput(fields);
+    const sig = b64(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingPrivateKey, msg)));
+    const pq = getPQ();
+    const pqSig = pq && pqSigningSecretKey ? b64(pq.mlDsa87.sign(pqSigningSecretKey, msg)) : null;
+    return { sig, pqSig };
+  }
+  async function verifyVoiceKey(signingPublicJwk, pqSigningPublicKeyB64, sig, pqSig, fields, requirePq = false) {
+    try {
+      const msg = voiceSignInput(fields);
+      const ok = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await importVerifyKey(signingPublicJwk), unb64(sig), msg);
+      if (!ok) return false;
+      if (requirePq && !pqSig) return false;
+      if (pqSig && pqSigningPublicKeyB64) {
+        const pq = getPQ();
+        return !!(pq && pq.mlDsa87.verify(unb64(pqSigningPublicKeyB64), msg, unb64(pqSig)));
+      }
+      return !requirePq;
+    } catch { return false; }
+  }
+  const wrapVoiceKeyPQ = (rawMediaKey, ssEcdh, peerPqEkB64) => wrapRawKeyPQ(rawMediaKey, ssEcdh, peerPqEkB64, PQ_VOICE_WRAP_SALT, PQ_VOICE_WRAP_AAD);
+  const unwrapVoiceKeyPQ = (wrapped, pairKey, pqOpts) => unwrapRawKey(wrapped, pairKey, pqOpts ? { ...pqOpts, salt: PQ_VOICE_WRAP_SALT, aad: PQ_VOICE_WRAP_AAD } : null);
   function verifyChain(envelopeHashes, messages) {
     const seen = new Set(envelopeHashes);
     const breaks = [];
@@ -256,14 +270,15 @@
     }
     return { ok: breaks.length === 0, breaks };
   }
-
   return {
     generateSigningKeyPair, exportPublicJwk,
-    generateEpochKey, wrapEpochKey, unwrapEpochKey,
-    sign, verify, signingInput,
+    generateEpochKey, wrapEpochKey, wrapEpochKeyPQ, wrapRawKeyPQ, unwrapEpochKey, unwrapRawKey,
+    sign, verify, signPQ, verifyPQ, signingInput,
     encryptGroupMessage, decryptGroupMessage, envelopeHash,
-    rosterDigest, verifyChain,
-    epochKeyCommit, signEpoch, verifyEpoch,
+    rosterDigest, pqRosterDigest, verifyChain,
+    epochKeyCommit, epochInput, pqEpochInput, signEpoch, verifyEpoch, signEpochPQ, verifyEpochPQ,
+    voiceSignInput, signVoiceKey, verifyVoiceKey, wrapVoiceKeyPQ, unwrapVoiceKeyPQ,
+    keyHashB64, deriveHybridAesKey,
     _b64: b64, _unb64: unb64,
   };
 });

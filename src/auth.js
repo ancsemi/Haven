@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -1748,6 +1748,10 @@ router.post('/recover-account', authLimiter, async (req, res) => {
         e2e_key_salt = NULL,
         e2e_secret = NULL,
         e2e_passphrase = 0,
+        pq_public_key = NULL,
+        pq_signing_key = NULL,
+        pq_encrypted_key = NULL,
+        pq_key_salt = NULL,
         temp_password_hash = NULL,
         must_change_password = 0
       WHERE id = ?

@@ -73,9 +73,10 @@ async switchChannel(code) {
   if (jumpBtn) jumpBtn.classList.remove('visible');
   const channel = this.channels.find(c => c.code === code);
   const isDm = channel && channel.is_dm;
+  const isEncCh = !!(channel && channel.encrypted && !isDm);
   const displayName = isDm && channel.is_group ? `👥 ${this._groupName(channel)}` : isDm && channel.dm_target
     ? `@ ${this._getNickname(channel.dm_target.id, channel.dm_target.username)}`
-    : channel ? `# ${channel.name}` : code;
+    : channel ? `${isEncCh ? '🛡️ ' : '# '}${channel.name}` : code;
 
   document.getElementById('channel-header-name').textContent = displayName;
   this._markDmView(!!isDm);
@@ -152,14 +153,16 @@ async switchChannel(code) {
       else mobileJoin.style.setProperty('display', 'none', 'important');
     }
   }
-  document.getElementById('search-toggle-btn').style.display = '';
+  document.getElementById('search-toggle-btn').style.display = isEncCh ? 'none' : '';
   document.getElementById('pinned-toggle-btn').style.display = '';
   const _galleryBtn = document.getElementById('gallery-toggle-btn');
-  if (_galleryBtn) _galleryBtn.style.display = isDm ? 'none' : '';
+  if (_galleryBtn) _galleryBtn.style.display = (isDm || isEncCh) ? 'none' : '';
   // (#5506) Same reasoning as the gallery: DM content is end-to-end encrypted,
   // so a server-built list of it would have nothing readable to show.
   const _threadsBtn = document.getElementById('threads-toggle-btn');
-  if (_threadsBtn) _threadsBtn.style.display = isDm ? 'none' : '';
+  if (_threadsBtn) _threadsBtn.style.display = (isDm || isEncCh) ? 'none' : '';
+  const _e2eBtn = document.getElementById('e2e-menu-btn');
+  if (_e2eBtn && isEncCh) _e2eBtn.style.display = 'inline-flex';
   this._updateThreadsButtonBadge?.();
   // Auto-close pinned panel and Pins PiP on channel switch so stale pins don't linger
   document.getElementById('pinned-panel').style.display = 'none';
@@ -246,6 +249,9 @@ async switchChannel(code) {
     } catch (err) {
       console.warn('[Haven] DM partner key fetch failed, continuing unencrypted:', err);
     }
+  } else if (isEncCh && this.e2e?.ready) {
+    this._groupEnsure?.(channel.code).catch(() => {});
+    this._updateE2EIndicator?.();
   }
   this.socket.emit('get-messages', this._getMessagesParams ? this._getMessagesParams(code) : { code });
   // Belt-and-braces mark-read: if the server already told us the latest
@@ -617,7 +623,7 @@ _renderChannels() {
     const isAnnouncement = ch.notification_type === 'announcement';
     const isTemporary = !!ch.expires_at;
     const isTempVoice = !!ch.is_temp_voice;
-    const hashIcon = isSub ? (ch.is_private ? '🔒' : '↳') : (isTempVoice ? '🔊' : (isTemporary ? '⏱️' : (isAnnouncement ? '📢' : (ch.is_calendar ? '📅' : ch.is_forum ? '🗂️' : (ch.is_nsfw ? '🔞' : '#')))));
+    const hashIcon = isSub ? (ch.is_private ? '🔒' : '↳') : (isTempVoice ? '🔊' : (isTemporary ? '⏱️' : (isAnnouncement ? '📢' : (ch.is_calendar ? '📅' : ch.is_forum ? '🗂️' : (ch.is_nsfw ? '🔞' : ch.encrypted ? '🛡️' : '#')))));
     // NSFW channels stay out of sight when the user asked for that (phone in
     // public), except the one they are actually in.
     if (ch.is_nsfw && this._hideNsfw && this._hideNsfw() && ch.code !== this.currentChannel) el.style.display = 'none';
