@@ -26,7 +26,7 @@ const GRID_SHOWN = 9;
 export const MEDIA_GROUP_LAYOUTS = ['grid', 'stacked'];
 
 const PICTURE_LINE = /^(?:spoiler-img:)?\/uploads\/(?:[\w\-]+\/)?[\w\-.]+\.(?:jpg|jpeg|png|gif|webp|svg)$/i;
-const E2E_PICTURE_LINE = /^(?:spoiler-img:)?e2e-img:image\/(?:jpeg|png|gif|webp|svg\+xml):\/uploads\/[\w\-.]+$/i;
+const E2E_PICTURE_LINE = /^(?:spoiler-img:)?e2e-img:image\/(?:jpeg|png|gif|webp|svg\+xml):\/uploads\/[\w\-.]+(?:#fk=[A-Za-z0-9_-]{32,64})?$/i;
 const VIDEO_LINE = /^\[file:[^\]\n]+\]\((\/uploads\/[^\s|)]+\.(?:mp4|webm|mov|m4v))\|[^)\n]+\)$/i;
 const VIDEO_NAME = /\.(?:mp4|webm|mov|m4v)$/i;
 // The picture types an encrypted DM picture can be shown as; others go as files.
@@ -325,7 +325,16 @@ async _mediaUploadLine(file, { partner = null, isDm = false } = {}) {
   try {
     if (partner) {
       if (this._refuseBlockedUploadType(file)) return null;
-      const encrypted = await this._e2eEncryptBytes(partner, await file.arrayBuffer());
+      const rawBuf = await file.arrayBuffer();
+      let encrypted;
+      let fk = null;
+      if (!partner.group && this.e2e?.pqReady && partner.pqPublicKey) {
+        const res = await this.e2e.encryptBytesWithRandomKey(rawBuf);
+        encrypted = res.encrypted;
+        fk = res.fk;
+      } else {
+        encrypted = await this._e2eEncryptBytes(partner, rawBuf);
+      }
       const fd = new FormData();
       fd.append('scope', 'dm');
       const asPicture = isImage && E2E_PICTURE_MIME.test(type);
@@ -333,8 +342,8 @@ async _mediaUploadLine(file, { partner = null, isDm = false } = {}) {
       const data = await this._uploadWithProgress('/api/upload-file', fd);
       if (!data || !data.url) throw new Error(t('toasts.encrypted_image_failed'));
       const line = asPicture
-        ? `${spoiler}e2e-img:${type}:${data.url}`
-        : `e2e-file:${JSON.stringify({ mime: type || 'application/octet-stream', size: file.size, url: data.url, name: file.name || 'file' })}`;
+        ? `${spoiler}e2e-img:${type}:${data.url}${fk ? `#fk=${fk}` : ''}`
+        : `e2e-file:${JSON.stringify({ mime: type || 'application/octet-stream', size: file.size, url: data.url, name: file.name || 'file', ...(fk ? { fk } : {}) })}`;
       return { line, url: data.url };
     }
     const fd = new FormData();

@@ -1093,9 +1093,10 @@ async _e2eSetupListeners() {
   if (this._e2eListenersAttached) return;
   this._e2eListenersAttached = true;
 
+  if (!this._dmPqPublicKeys) this._dmPqPublicKeys = {};
+  if (!this._dmPqSigningKeys) this._dmPqSigningKeys = {};
   this.socket.on('public-key-result', (data) => {
     if (!data || !data.userId) return;
-    // Remembered so the DM header can say messages there are not encrypted.
     if (!data.jwk) {
       this._e2eNoKey.add(data.userId);
       this._updateE2EIndicator();
@@ -1104,21 +1105,21 @@ async _e2eSetupListeners() {
     this._e2eNoKey.delete(data.userId);
     const oldKey = this._dmPublicKeys[data.userId];
     const changed = oldKey && (oldKey.x !== data.jwk.x || oldKey.y !== data.jwk.y);
-    // The first key seen for a partner is remembered on this device.
-    if (data.userId !== this.user?.id) this._e2ePinCheck(data.userId, data.jwk);
+    const oldPq = this._dmPqPublicKeys[data.userId];
+    const pqChanged = !!(oldPq && data.pqPublicKey && oldPq !== data.pqPublicKey);
+    if (data.userId !== this.user?.id) {
+      this._e2ePinCheck(data.userId, data.jwk);
+      if (data.pqPublicKey) this._e2ePqPinCheck(data.userId, data.pqPublicKey, data.pqSigningKey || null);
+    }
     this._dmPublicKeys[data.userId] = data.jwk;
+    if (data.pqPublicKey) this._dmPqPublicKeys[data.userId] = data.pqPublicKey;
+    if (data.pqSigningKey) this._dmPqSigningKeys[data.userId] = data.pqSigningKey;
     this._updateE2EIndicator();
-
-    if (changed && this.e2e) {
+    if ((changed || pqChanged) && this.e2e) {
       this.e2e.clearSharedKey(data.userId);
       console.warn(`[E2E] Partner ${data.userId} key changed, cache invalidated`);
-      // Noted in their DM for the rest of the session (see _renderMessages).
       this._noteE2EKeyChange(data.userId);
     }
-
-    // Resolve any pending requestPartnerKey promises for this user
-    // (not used when e2e.requestPartnerKey handles it, but covers
-    //  the case where _fetchDMPartnerKey fires a fire-and-forget)
     this._retryDecryptForUser(data.userId);
   });
 
@@ -1469,66 +1470,74 @@ _getE2EPartner() {
 _getE2EPartnerFor(code) {
   if (!this.e2e || !this.e2e.ready) return null;
   const ch = this.channels.find(c => c.code === code);
-  if (ch && ch.is_dm && ch.is_group) return { group: true, code: ch.code, userId: null, publicKeyJwk: null };
+  if (ch && ((ch.is_dm && ch.is_group) || ch.encrypted)) return { group: true, encrypted: !!ch.encrypted, code: ch.code, userId: null, publicKeyJwk: null, pqPublicKey: null, pqSigningKey: null };
   if (!ch || !ch.is_dm || !ch.dm_target) return null;
-  const jwk = this._dmPublicKeys[ch.dm_target.id];
-  return jwk ? { userId: ch.dm_target.id, publicKeyJwk: jwk } : null;
+  const id = ch.dm_target.id;
+  const jwk = this._dmPublicKeys[id];
+  const self = ch.is_self_dm || id === this.user?.id;
+  const pqPublicKey = self ? (this.e2e.pqPublicKeyB64 || null) : (this._dmPqPublicKeys?.[id] || null);
+  const pqSigningKey = self ? (this.e2e.pqSigningKeyB64 || null) : (this._dmPqSigningKeys?.[id] || null);
+  return jwk ? { userId: id, publicKeyJwk: jwk, pqPublicKey, pqSigningKey } : null;
 },
-
-// ── Partner key pinning ───────────────────────────────
-// The first key seen for each DM partner is remembered on this device. A
-// different one later means they reset their keys, or someone in between
-// swapped it, and nothing is encrypted to it until the sender accepts it.
 _e2ePinStore() {
   return `haven_e2e_pins_${this.user?.id}`;
 },
-
 _e2ePinFingerprint(jwk) {
   return `${jwk.x}.${jwk.y}`;
 },
-
 _e2ePins() {
   try { return JSON.parse(localStorage.getItem(this._e2ePinStore()) || '{}') || {}; } catch { return {}; }
 },
-
 _e2ePinSet(userId, jwk) {
   try {
     const pins = this._e2ePins();
     pins[userId] = this._e2ePinFingerprint(jwk);
     localStorage.setItem(this._e2ePinStore(), JSON.stringify(pins));
-  } catch { /* no storage: nothing is remembered */ }
+  } catch {}
 },
-
-/** 'new' (and now remembered), 'same', or 'changed'. */
 _e2ePinCheck(userId, jwk) {
   const pinned = this._e2ePins()[userId];
   if (!pinned) { this._e2ePinSet(userId, jwk); return 'new'; }
   return pinned === this._e2ePinFingerprint(jwk) ? 'same' : 'changed';
 },
-
-/** Web Crypto only exists on HTTPS (and localhost), so plain HTTP has no E2E. */
+_e2ePqPinStore() {
+  return `haven_e2e_pqpins_${this.user?.id}`;
+},
+_e2ePqPins() {
+  try { return JSON.parse(localStorage.getItem(this._e2ePqPinStore()) || '{}') || {}; } catch { return {}; }
+},
+_e2ePqPinSet(userId, pqPub, pqSign = null) {
+  if (!pqPub) return;
+  try {
+    const pins = this._e2ePqPins();
+    const prev = pins[userId] || '';
+    const keepSign = pqSign || (prev.includes('|') ? prev.split('|')[1] : '');
+    pins[userId] = `${pqPub.slice(0, 64)}|${keepSign.slice(0, 64)}`;
+    localStorage.setItem(this._e2ePqPinStore(), JSON.stringify(pins));
+  } catch {}
+},
+_e2ePqPinCheck(userId, pqPub, pqSign = null) {
+  if (!pqPub) return 'none';
+  const pinned = this._e2ePqPins()[userId];
+  if (!pinned) { this._e2ePqPinSet(userId, pqPub, pqSign); return 'new'; }
+  const [pKem, pDsa] = pinned.split('|');
+  if (pKem !== pqPub.slice(0, 64)) return 'changed';
+  if (pqSign && pDsa && pDsa !== pqSign.slice(0, 64)) return 'changed';
+  if (pqSign && !pDsa) this._e2ePqPinSet(userId, pqPub, pqSign);
+  return 'same';
+},
 _e2eSupported() {
   return typeof HavenE2E !== 'undefined' && !!(window.crypto && window.crypto.subtle);
 },
-
-/**
- * Every DM send asks here first. Resolves { partner } to encrypt for,
- * { partner: null } to send as it is (not a DM, or the sender agreed to send
- * it unencrypted), or null when the sender backed out. A DM used to go out
- * unencrypted, without asking, whenever a key was missing, and a partner's
- * key could be swapped without anyone noticing.
- */
 _dmSendGate(code) {
   const ch = this.channels?.find(c => c.code === code);
-  if (ch?.is_dm && ch.is_group) return this._groupSendGate(code);
+  if (ch && ((ch.is_dm && ch.is_group) || ch.encrypted)) return this._groupSendGate(code);
   if (!ch || !ch.is_dm || !ch.dm_target) return Promise.resolve({ partner: null });
-  // One question per conversation at a time, so a batch of files asks once.
   if (this._dmGateAsking.has(code)) return this._dmGateAsking.get(code);
   const asking = this._dmSendGateAsk(ch).finally(() => this._dmGateAsking.delete(code));
   this._dmGateAsking.set(code, asking);
   return asking;
 },
-
 async _dmSendGateAsk(ch) {
   const code = ch.code;
   const partnerId = ch.dm_target.id;
@@ -1537,12 +1546,23 @@ async _dmSendGateAsk(ch) {
   let partner = this._getE2EPartnerFor(code);
   if (!partner && this.e2e?.ready) {
     try {
-      const jwk = await this.e2e.requestPartnerKey(this.socket, partnerId);
-      if (jwk) { this._dmPublicKeys[partnerId] = jwk; partner = this._getE2EPartnerFor(code); }
-    } catch { /* same as no key */ }
+      const res = typeof this.e2e.requestPartnerKeys === 'function'
+        ? await this.e2e.requestPartnerKeys(this.socket, partnerId)
+        : { jwk: await this.e2e.requestPartnerKey(this.socket, partnerId), pqPublicKey: null, pqSigningKey: null };
+      if (res.jwk) {
+        this._dmPublicKeys[partnerId] = res.jwk;
+        if (!this._dmPqPublicKeys) this._dmPqPublicKeys = {};
+        if (!this._dmPqSigningKeys) this._dmPqSigningKeys = {};
+        if (res.pqPublicKey) this._dmPqPublicKeys[partnerId] = res.pqPublicKey;
+        if (res.pqSigningKey) this._dmPqSigningKeys[partnerId] = res.pqSigningKey;
+        partner = this._getE2EPartnerFor(code);
+      }
+    } catch {}
   }
   if (partner) {
-    if (self || this._e2ePinCheck(partnerId, partner.publicKeyJwk) !== 'changed') return { partner };
+    const klassChanged = !self && this._e2ePinCheck(partnerId, partner.publicKeyJwk) === 'changed';
+    const pqChanged = !self && partner.pqPublicKey && this._e2ePqPinCheck(partnerId, partner.pqPublicKey, partner.pqSigningKey) === 'changed';
+    if (!klassChanged && !pqChanged) return { partner };
     const choice = await this._askChoice(
       t('platform.e2e.key_changed_title', { name }),
       t('platform.e2e.key_changed_body', { name }),
@@ -1555,6 +1575,7 @@ async _dmSendGateAsk(ch) {
     if (choice === 'verify') this._showE2EVerification(code);
     if (choice !== 'trust') return null;
     this._e2ePinSet(partnerId, partner.publicKeyJwk);
+    if (partner.pqPublicKey) this._e2ePqPinSet(partnerId, partner.pqPublicKey, partner.pqSigningKey);
     this._updateE2EIndicator();
     return { partner };
   }
@@ -1574,34 +1595,41 @@ async _dmSendGateAsk(ch) {
   this._plainDmOk.add(code);
   return { partner: null };
 },
-
-/** A partner's key change is noted in their DM for the rest of the session. */
 _noteE2EKeyChange(userId) {
   if (this._e2eKeyNotices.has(userId)) return;
   const ch = this.channels?.find(c => c.is_dm && c.dm_target && c.dm_target.id === userId);
   if (!ch) return;
   this._e2eKeyNotices.set(userId, t('platform.e2e.partner_keys_changed', { name: ch.dm_target.username, date: this._fmtDateTime(new Date()) }));
 },
-
-/** The lock in a DM's header shows whether what you send there is encrypted. */
 _updateE2EIndicator() {
   const btn = document.getElementById('e2e-menu-btn');
   const ch = this.channels?.find(c => c.code === this.currentChannel);
-  if (!btn || !ch || !ch.is_dm || !ch.dm_target) return;
+  if (!btn || !ch) return;
+  if (ch.encrypted || (ch.is_dm && ch.is_group)) {
+    const pq = !!this.e2e?.pqReady;
+    const ready = !!this.e2e?.ready;
+    btn.textContent = !ready ? '🔓' : pq ? '🛡️' : '🔐';
+    btn.classList.toggle('e2e-off', !ready);
+    btn.classList.toggle('e2e-changed', !!(this._groups?.get(ch.code)?.changed?.size));
+    btn.title = !ready ? t('platform.e2e.status_off_locked') : pq ? 'Post-Quantum E2EE (P-256 + ML-KEM-1024 + ML-DSA-87)' : t('platform.e2e.status_on');
+    return;
+  }
+  if (!ch.is_dm || !ch.dm_target) return;
   const id = ch.dm_target.id;
   const name = ch.dm_target.username;
   const jwk = this._dmPublicKeys[id];
   const self = ch.is_self_dm || id === this.user?.id;
+  const pqPub = self ? this.e2e?.pqPublicKeyB64 : this._dmPqPublicKeys?.[id];
+  const pqActive = !!(this.e2e?.pqReady && pqPub);
   const pinned = jwk && !self ? this._e2ePins()[id] : null;
-  let icon = '🔐', off = false, changed = false, title = t('platform.e2e.status_on');
+  const pqChanged = !self && pqPub && this._e2ePqPinCheck(id, pqPub, this._dmPqSigningKeys?.[id]) === 'changed';
+  let icon = pqActive ? '🛡️' : '🔐', off = false, changed = false, title = pqActive ? 'Post-Quantum E2EE (P-256 + ML-KEM-1024)' : t('platform.e2e.status_on');
   if (!this._e2eSupported()) {
     icon = '🔓'; off = true; title = t('platform.e2e.status_off_unsupported');
   } else if (!this.e2e?.ready) {
     icon = '🔓'; off = true; title = t('platform.e2e.status_off_locked');
-  } else if (pinned && pinned !== this._e2ePinFingerprint(jwk)) {
+  } else if ((pinned && pinned !== this._e2ePinFingerprint(jwk)) || pqChanged) {
     icon = '⚠️'; changed = true; title = t('platform.e2e.status_changed', { name });
-    // Said in the conversation as well. After a reload the old key is not
-    // in memory, so this comparison is the only place the change shows up.
     this._noteE2EKeyChange(id);
   } else if (!jwk && this._e2eNoKey.has(id)) {
     icon = '🔓'; off = true; title = t('platform.e2e.status_off_no_key', { name });
@@ -1611,10 +1639,6 @@ _updateE2EIndicator() {
   btn.classList.toggle('e2e-changed', changed);
   btn.title = title;
 },
-
-/**
- * Re-fetch messages when a partner's key arrives (fixes key/message race).
- */
 _retryDecryptForUser(userId) {
   const ch = this.channels.find(c => c.code === this.currentChannel);
   if (!ch || !ch.is_dm || !ch.dm_target || ch.dm_target.id !== userId) return;
@@ -1628,33 +1652,35 @@ _retryDecryptForUser(userId) {
   this._historyAfter = null;
   this.socket.emit('get-messages', { code: this.currentChannel });
 },
-
-/**
- * Fetch the DM partner's public key (fire-and-forget, or awaitable via promise).
- * Always re-fetches to detect key changes across devices.
- */
 async _fetchDMPartnerKey(channel) {
   if (!this.e2e || !this.e2e.ready) return;
   if (!channel || !channel.is_dm || !channel.dm_target) return;
   const partnerId = channel.dm_target.id;
-  const jwk = await this.e2e.requestPartnerKey(this.socket, partnerId);
-  if (jwk) this._dmPublicKeys[partnerId] = jwk;
+  const res = typeof this.e2e.requestPartnerKeys === 'function'
+    ? await this.e2e.requestPartnerKeys(this.socket, partnerId)
+    : { jwk: await this.e2e.requestPartnerKey(this.socket, partnerId), pqPublicKey: null, pqSigningKey: null };
+  if (res.jwk) this._dmPublicKeys[partnerId] = res.jwk;
+  if (!this._dmPqPublicKeys) this._dmPqPublicKeys = {};
+  if (!this._dmPqSigningKeys) this._dmPqSigningKeys = {};
+  if (res.pqPublicKey) this._dmPqPublicKeys[partnerId] = res.pqPublicKey;
+  if (res.pqSigningKey) this._dmPqSigningKeys[partnerId] = res.pqSigningKey;
+  this._updateE2EIndicator();
 },
-
-/**
- * Show E2E verification code modal for the current DM.
- */
 async _showE2EVerification(channelCode = this.currentChannel) {
   const partner = this._getE2EPartnerFor(channelCode);
-  if (!partner || !this.e2e?.ready) {
+  if (!partner || !partner.publicKeyJwk || !this.e2e?.ready) {
     this._showToast(t('platform.e2e.no_partner_key'), 'error');
     return;
   }
   try {
-    const code = await this.e2e.getVerificationCode(this.e2e.publicKeyJwk, partner.publicKeyJwk);
+    const pqActive = !!(this.e2e.pqReady && partner.pqPublicKey);
+    const code = await this.e2e.getVerificationCode(
+      this.e2e.publicKeyJwk, partner.publicKeyJwk,
+      pqActive ? this.e2e.pqPublicKeyB64 : null, pqActive ? partner.pqPublicKey : null,
+      pqActive ? this.e2e.pqSigningKeyB64 : null, pqActive ? partner.pqSigningKey : null
+    );
     const ch = this.channels.find(c => c.code === channelCode);
     const partnerName = ch?.dm_target?.username || t('platform.e2e.partner');
-
     let overlay = document.getElementById('e2e-verify-overlay');
     if (!overlay) {
       overlay = document.createElement('div');
@@ -1665,9 +1691,11 @@ async _showE2EVerification(channelCode = this.currentChannel) {
         if (e.target === overlay) overlay.style.display = 'none';
       });
     }
+    const pqBadge = pqActive ? '<div style="font-size:0.75rem;color:var(--accent,#4ade80);margin-bottom:8px;font-weight:600">🛡️ Post-Quantum Hybrid (P-256 + ML-KEM-1024 + ML-DSA-87)</div>' : '';
     overlay.innerHTML = `
       <div class="modal" style="max-width:420px;text-align:center">
-        <h3 style="margin-bottom:8px">🔐 ${t('header.verify_encryption')}</h3>
+        <h3 style="margin-bottom:8px">${pqActive ? '🛡️' : '🔐'} ${t('header.verify_encryption')}</h3>
+        ${pqBadge}
         <p style="font-size:0.8125rem;color:var(--text-muted);margin-bottom:16px">
           ${t('modals.e2e_verify.desc', { name: this._escapeHtml(partnerName) })}
         </p>
@@ -1839,7 +1867,7 @@ _appendE2ENotice(text) {
 async _decryptMessages(messages, channelCode = null) {
   if (!messages || !messages.length) return;
   const ch = this.channels.find(c => c.code === (channelCode || this.currentChannel));
-  if (ch && ch.is_dm && ch.is_group) return this.e2e?.ready ? this._decryptGroupMessages(messages, ch) : messages.forEach(m => { if (m.user_id && m.content && m.type !== 'notice') m.content = t('groups.no_key'); });
+  if (ch && ((ch.is_dm && ch.is_group) || ch.encrypted)) return this.e2e?.ready ? this._decryptGroupMessages(messages, ch) : messages.forEach(m => { if (m.user_id && m.content && m.type !== 'notice') m.content = t('groups.no_key'); });
   if (!this.e2e || !this.e2e.ready) return;
   if (!ch || !ch.is_dm || !ch.dm_target) return;
 
@@ -1853,10 +1881,12 @@ async _decryptMessages(messages, channelCode = null) {
         msg._e2e = true;
         continue;
       }
+      const isV4 = msg.content.includes('"v":4');
       const plain = await this.e2e.decrypt(msg.content, partnerId, partnerJwk);
       if (plain !== null) {
         msg.content = plain;
         msg._e2e = true;
+        if (isV4) msg._pqVerified = true;
       } else {
         msg.content = t('platform.e2e.unable_to_decrypt');
         msg._e2e = true;
@@ -1896,7 +1926,8 @@ _decryptE2EFiles(root) {
     : this._getE2EPartner();
   rows.forEach(row => {
     row.classList.remove('e2e-file-pending');
-    const url = row.dataset.e2eUrl;
+    const url = (row.dataset.e2eUrl || '').split('#fk=')[0];
+    const fk = row.dataset.e2eFk || null;
     const mime = row.dataset.e2eMime || 'application/octet-stream';
     const name = row.dataset.e2eName || 'file';
     const btn = row.querySelector('.e2e-file-download');
@@ -1915,7 +1946,7 @@ _decryptE2EFiles(root) {
         const resp = await fetch(url);
         if (!resp.ok) throw new Error(resp.status);
         const buf = await resp.arrayBuffer();
-        const plain = await this._e2eDecryptBytes(partner, new Uint8Array(buf));
+        const plain = await this._e2eDecryptBytes(partner, new Uint8Array(buf), fk);
         const blob = new Blob([plain], { type: mime });
         const objectUrl = URL.createObjectURL(blob);
 
@@ -2074,13 +2105,15 @@ _e2ePartnerForNode(node) {
  *  revoked as soon as the image has painted (#5426) and a second look needs
  *  a second decrypt rather than the bytes kept alive on every node. (#5568) */
 _e2eImageBlob(img, partner = null) {
-  const url = img && img.dataset ? img.dataset.e2eSrc : '';
+  const rawSrc = img && img.dataset ? img.dataset.e2eSrc : '';
+  const url = (rawSrc || '').split('#fk=')[0];
+  const fk = (img && img.dataset && img.dataset.e2eFk) || (rawSrc && rawSrc.includes('#fk=') ? rawSrc.split('#fk=')[1] : null);
   const mime = (img && img.dataset && img.dataset.e2eMime) || 'image/png';
   if (!partner) partner = this._e2ePartnerForNode(img);
   if (!partner || !url || !url.startsWith('/uploads/')) return Promise.reject(new Error('not decryptable here'));
   return fetch(url)
     .then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-    .then(buf => this._e2eDecryptBytes(partner, new Uint8Array(buf)))
+    .then(buf => this._e2eDecryptBytes(partner, new Uint8Array(buf), fk))
     .then(plain => new Blob([plain], { type: mime }));
 },
 

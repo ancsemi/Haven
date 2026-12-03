@@ -646,8 +646,8 @@ module.exports = function register(socket, ctx) {
       // #code resolves by unique code (unambiguous); a bare name resolves by
       // name, which is not unique so it takes the first match.
       const target = filters.inIsCode
-        ? db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(filters.in)
-        : db.prepare('SELECT id FROM channels WHERE name = ? COLLATE NOCASE AND is_dm = 0').get(filters.in);
+        ? db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0 AND COALESCE(encrypted, 0) = 0').get(filters.in)
+        : db.prepare('SELECT id FROM channels WHERE name = ? COLLATE NOCASE AND is_dm = 0 AND COALESCE(encrypted, 0) = 0').get(filters.in);
       if (!target) return socket.emit('search-results', empty);
       if (!hasChannelAccess(target.id)) return socket.emit('search-results', empty);
       conditions.push('m.channel_id = ?');
@@ -656,7 +656,7 @@ module.exports = function register(socket, ctx) {
       const reachable = db.prepare(`
         SELECT c.id, c.role_gate FROM channel_members cm
         JOIN channels c ON c.id = cm.channel_id
-        WHERE cm.user_id = ? AND c.is_dm = 0
+        WHERE cm.user_id = ? AND c.is_dm = 0 AND COALESCE(c.encrypted, 0) = 0
       `).all(socket.user.id)
         .filter(ch => socket.user.isAdmin || ctx.roleGateAllows(socket.user.id, ch))
         .map(ch => ch.id);
@@ -1264,9 +1264,9 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'Slow down, you\'re sending messages too fast');
     }
 
-    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, read_only, is_dm, is_group, is_self_dm, is_forum, forum_tags, role_gate FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, read_only, is_dm, is_group, encrypted, is_self_dm, is_forum, forum_tags, role_gate FROM channels WHERE code = ?').get(code);
     if (!channel) return socket.emit('error-msg', 'Channel not found. Try switching channels and back');
-    if (channel.is_group && !isGroupEnvelope(content)) return socket.emit('error-msg', 'Group messages must be end-to-end encrypted. Update Haven to send here.');
+    if ((channel.is_group || channel.encrypted) && !isGroupEnvelope(content)) return socket.emit('error-msg', 'Encrypted channel messages must be end-to-end encrypted. Update Haven to send here.');
     // A top-level message in a forum is a topic, written in New Post.
     const _sizeWhy = sizeRefusal(content, channel, { maxChars: _maxChars, maxAttachments: maxAttachmentsSetting(), forumTopic: !!channel.is_forum });
     if (_sizeWhy) return socket.emit('error-msg', _sizeWhy);
@@ -1310,8 +1310,8 @@ module.exports = function register(socket, ctx) {
     // Runs before the message is persisted or broadcast. A blocked message
     // never reaches another client, which is the only way to stop the passive
     // IP leak from inline images and link-preview og:image fetches.
-    if (enforceAutomod(content, { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
-    if (parts.any && enforceAutomod(botComponents.plainText(parts), { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
+    if (!channel.encrypted && enforceAutomod(content, { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
+    if (!channel.encrypted && parts.any && enforceAutomod(botComponents.plainText(parts), { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
 
     if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
       return socket.emit('error-msg', 'This channel is read-only');
@@ -1321,7 +1321,7 @@ module.exports = function register(socket, ctx) {
     // unauthorized users can't trigger an everyone-mention notification.
     // We replace the trigger with a zero-width-joined form so the visible
     // text is preserved but the client-side mention regex no longer matches.
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
+    if (!channel.encrypted && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
       const stripped = content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1');
       if (stripped !== content) content = stripped;
       // @Role pings fan out the same way, so they sit behind the same permission. (#5579)
@@ -1682,16 +1682,17 @@ module.exports = function register(socket, ctx) {
       // A self-destructing message is kept out of push for the same reason: a
       // notification outlives the message on the phone.
       const pushContent = burnSeconds > 0 ? '🔥 Sent a burn message'
-        : destructAt ? '🔥 Sent a self-destructing message' : finalContent;
+        : destructAt ? '🔥 Sent a self-destructing message'
+        : channel.encrypted ? '🔒 Sent an encrypted message' : finalContent;
       const pushDisplayName = personaUsername || socket.user.displayName;
       sendPushNotifications(channel.id, code, channel.name, socket.user.id, pushDisplayName, pushContent,
-        { replyToUserId: replyPing ? message.replyContext?.user_id : null, pingText: finalContent, silent: !!silent });
-      fireWebhookCallbacks(channel.id, code, message);
+        { replyToUserId: replyPing ? message.replyContext?.user_id : null, pingText: channel.encrypted ? '' : finalContent, silent: !!silent });
+      if (!channel.encrypted) fireWebhookCallbacks(channel.id, code, message);
 
       // Deliberately after the broadcast: the Haven message is already sent and
       // stored, so a slow or broken Discord never holds up the channel. A
       // self-destructing message is not bridged: its Discord copy would stay.
-      if (!channel.is_dm && !destructAt) {
+      if (!channel.is_dm && !channel.encrypted && !destructAt) {
         ferryRelay({
           channelId: channel.id,
           user: socket.user,
@@ -2164,12 +2165,12 @@ module.exports = function register(socket, ctx) {
     const code = editChannelCode(data.channelCode, socket.currentChannel);
     if (!code) return;
 
-    const channel = db.prepare('SELECT id, is_dm, is_group, is_forum FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_dm, is_group, encrypted, is_forum FROM channels WHERE code = ?').get(code);
     if (!channel) return;
     // Editing takes still being there: someone removed from a channel or a
     // group could otherwise keep rewriting what they had posted in it.
     if (!(socket.user.isAdmin && !channel.is_dm) && !hasChannelAccess(channel.id)) return;
-    if (channel.is_group && !isGroupEnvelope(data.content)) return socket.emit('error-msg', 'Group messages must be end-to-end encrypted. Update Haven to send here.');
+    if ((channel.is_group || channel.encrypted) && !isGroupEnvelope(data.content)) return socket.emit('error-msg', 'Encrypted channel messages must be end-to-end encrypted. Update Haven to send here.');
 
     const msg = db.prepare(
       'SELECT id, user_id, is_archived, thread_id FROM messages WHERE id = ? AND channel_id = ?'
@@ -3047,6 +3048,8 @@ module.exports = function register(socket, ctx) {
     const parent = threadParent(db, parentId);
     if (!parent || parent.thread_id) return; // Can't create sub-threads
     if (parent.is_dm) return socket.emit('error-msg', 'Threads are not available in DMs');
+    const encRow = db.prepare('SELECT encrypted FROM channels WHERE id = ?').get(parent.channel_id);
+    if (encRow && encRow.encrypted) return socket.emit('error-msg', 'Threads are not available in encrypted channels');
     const code = parent.channel_code;
     const channel = { id: parent.channel_id, is_dm: parent.is_dm };
 

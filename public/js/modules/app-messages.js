@@ -263,7 +263,7 @@ async _sendMessage() {
   if (content && !ferryOnly) {
     // E2E: encrypt DM messages
     const ch = this.channels.find(c => c.code === this.currentChannel);
-    const isDm = ch && ch.is_dm && (ch.dm_target || ch.is_group);
+    const isDm = ch && ((ch.is_dm && (ch.dm_target || ch.is_group)) || !!ch.encrypted);
     let partner = null;
     // A DM that is not sent after all goes back in the box, with its reply.
     const replyId = payload.replyTo;

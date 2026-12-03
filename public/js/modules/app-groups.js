@@ -84,6 +84,13 @@ _isGroupDm(code) {
   const ch = this.channels?.find(c => c.code === code);
   return !!(ch && ch.is_dm && ch.is_group);
 },
+_isEncryptedChannel(code) {
+  const ch = this.channels?.find(c => c.code === code);
+  return !!(ch && ch.encrypted && !ch.is_dm);
+},
+_isGroupEncrypted(code) {
+  return this._isGroupDm(code) || this._isEncryptedChannel(code);
+},
 _isGroupEnvelope(content) {
   if (typeof content !== 'string' || content.charCodeAt(0) !== 123) return false;
   try { const o = JSON.parse(content); return !!(o && o.v === 3 && o.sig && o.iv && o.ct); } catch { return false; }
@@ -93,18 +100,9 @@ _groupState(code) {
   if (!this._groups.has(code)) this._groups.set(code, { keys: new Map(), epoch: 0, roster: null, needsRotation: false, lastHash: null, lastId: 0, busy: null, changed: new Set(), pendingRewraps: new Map(), reviewing: null, fresh: false, fetching: null });
   return this._groups.get(code);
 },
-/**
- * Whether opening a message from `epoch` is worth asking the server for keys.
- * Once a fetch has answered, a key we still lack for an epoch we already know
- * about is one we were never given (sent before we joined) or one we are
- * waiting for someone to share; asking again for every such message is what
- * flooded the server. Events that can bring a new key (a new epoch, a
- * re-shared key, a reconnect) fetch on their own.
- */
 _groupNeedsKeys(st, epoch) {
   return !st.keys.has(epoch) && (!st.fresh || epoch > st.epoch);
 },
-/** Hold off key lookups after an unanswered request or a rate-limit warning. */
 _groupThrottle(ms) {
   const fails = Math.min((this._groupBackoff?.fails || 0) + 1, 6);
   const wait = ms || Math.min(60000, 2000 * 2 ** (fails - 1));
@@ -128,10 +126,11 @@ async _groupRoster(code) {
   if (!r) return null;
   const st = this._groupState(code);
   st.roster = r.data;
-  // A current key we have not seen means the list we hold is out of date.
   for (const m of r.data.members) {
     const known = this._signerKeys?.get(m.id);
     if (known && m.signingKey && !known.some(k => k.x === m.signingKey.x && k.y === m.signingKey.y)) this._signerKeys.delete(m.id);
+    const knownPq = this._pqSignerKeys?.get(m.id);
+    if (knownPq && m.pqSigningKey && !knownPq.includes(m.pqSigningKey)) this._pqSignerKeys.delete(m.id);
   }
   return r.data;
 },
@@ -140,16 +139,17 @@ async _groupPublicKey(userId, roster) {
   const m = roster?.members?.find(x => x.id === userId);
   return m?.publicKey || this._dmPublicKeys?.[userId] || await this.e2e.requestPartnerKey(this.socket, userId);
 },
+_groupPqPublicKey(userId, roster) {
+  if (userId === this.user?.id) return this.e2e?.pqPublicKeyB64 || null;
+  const m = roster?.members?.find(x => x.id === userId);
+  return m?.pqPublicKey || this._dmPqPublicKeys?.[userId] || null;
+},
 _groupFetchKeys(code, { all = false } = {}) {
   const st = this._groupState(code);
-  // Paused by a rate-limit warning (which may have come from something else
-  // entirely): come back once the pause ends, or a group opened meanwhile
-  // would show "no key" rows until it was reopened.
   if (this._groupThrottled()) {
     if (!st.fresh) this._groupRetryLater(code, st);
     return Promise.resolve(st);
   }
-  // Every locked message on a page asks at once; they share one request.
   if (st.fetching && !all) return st.fetching;
   const run = this._groupLoadKeys(code, st, all).finally(() => { if (st.fetching === run) st.fetching = null; });
   st.fetching = run;
@@ -174,7 +174,6 @@ async _groupLoadKeys(code, st, all) {
       const key = await this._groupOpenEpochKey(code, k, roster);
       if (key) st.keys.set(k.epoch, key);
     } catch (err) {
-      // Usually sealed to a key the wrapper has since replaced.
       console.warn(`[Groups] could not open the key for epoch ${k.epoch}:`, err.message);
     }
   }
@@ -185,8 +184,6 @@ async _groupLoadKeys(code, st, all) {
   st.fresh = true;
   return st;
 },
-/** After a lookup went unanswered, try once more when the pause is over and
- *  redraw the group if that brought keys. */
 _groupRetryLater(code, st) {
   if (st.retryTimer) return;
   const wait = Math.max(0, (this._groupBackoff?.until || 0) - Date.now()) + 250;
@@ -197,14 +194,6 @@ _groupRetryLater(code, st) {
     if (st.fresh) this._groupRerender(code);
   }, wait);
 },
-/**
- * Open one wrapped epoch key, and accept it only when both hold:
- *   1. whoever wrapped it has the encryption key this device pinned for them,
- *      so the server cannot wrap a key of its own under a key it swapped in;
- *   2. the member who published the epoch signed it, for this group, this
- *      epoch and a member list that includes us, with a signing key this
- *      device has accepted for them.
- */
 async _groupOpenEpochKey(code, k, roster) {
   const me = this.user.id;
   const wrapperJwk = await this._groupPublicKey(k.wrappedBy, roster);
@@ -213,7 +202,15 @@ async _groupOpenEpochKey(code, k, roster) {
     this._groupNoteChange(code, k.wrappedBy);
     return null;
   }
-  const epochKey = await HavenGroupCrypto.unwrapEpochKey(k.wrappedKey, await this.e2e.pairKey(k.wrappedBy, wrapperJwk));
+  const wrapperPq = this._groupPqPublicKey(k.wrappedBy, roster);
+  if (k.wrappedBy !== me && wrapperPq && this._e2ePqPinCheck?.(k.wrappedBy, wrapperPq) === 'changed') {
+    this._groupNoteChange(code, k.wrappedBy);
+    return null;
+  }
+  const pqOpts = this.e2e.pqReady && typeof this.e2e.pairKeyRaw === 'function'
+    ? { ssEcdh: await this.e2e.pairKeyRaw(k.wrappedBy, wrapperJwk), myPqSecretKey: this.e2e.pqKemSecretKey, myPqPublicKey: this.e2e.pqKemPublicKey }
+    : null;
+  const epochKey = await HavenGroupCrypto.unwrapEpochKey(k.wrappedKey, await this.e2e.pairKey(k.wrappedBy, wrapperJwk), pqOpts);
   const roll = Array.isArray(k.roster) ? k.roster : [];
   if (!k.sig || !roll.some(m => m.id === me) || !roll.some(m => m.id === k.publishedBy)) {
     console.warn(`[Groups] refused the key for epoch ${k.epoch}: it has no signed statement that includes us`);
@@ -225,23 +222,36 @@ async _groupOpenEpochKey(code, k, roster) {
     roster: await HavenGroupCrypto.rosterDigest(roll),
   };
   const verdict = await this._groupVerifyBy(k.publishedBy, jwk => HavenGroupCrypto.verifyEpoch(jwk, k.sig, fields));
-  if (verdict === 'ok') return epochKey;
-  if (verdict === 'changed') this._groupNoteChange(code, k.publishedBy);
-  else console.warn(`[Groups] refused the key for epoch ${k.epoch}: its signature did not verify`);
-  return null;
+  if (verdict !== 'ok') {
+    if (verdict === 'changed') this._groupNoteChange(code, k.publishedBy);
+    else console.warn(`[Groups] refused the key for epoch ${k.epoch}: its signature did not verify`);
+    return null;
+  }
+  const pubPqKeys = await this._groupPqSignerKeys(k.publishedBy);
+  const hasPinnedPq = !!(this._pqSigPins()[k.publishedBy]?.length || pubPqKeys.length);
+  if (k.pqSig || (hasPinnedPq && k.pqRosterDigest)) {
+    const expectedPqDigest = await HavenGroupCrypto.pqRosterDigest(roll);
+    if (k.pqRosterDigest !== expectedPqDigest) {
+      console.warn(`[Groups] refused the key for epoch ${k.epoch}: PQ roster digest mismatch`);
+      return null;
+    }
+    const pqVerdict = await this._groupVerifyPqBy(k.publishedBy, pk => HavenGroupCrypto.verifyEpochPQ(pk, k.pqSig, fields, expectedPqDigest));
+    if (pqVerdict === 'changed') { this._groupNoteChange(code, k.publishedBy); return null; }
+    if (pqVerdict !== 'ok') { console.warn(`[Groups] refused the key for epoch ${k.epoch}: PQ signature did not verify`); return null; }
+  }
+  return epochKey;
 },
 _groupChannelId(code) {
   return this.channels?.find(c => c.code === code)?.id ?? this._groups?.get(code)?.roster?.id;
 },
 _groupEnsure(code) {
   const st = this._groupState(code);
-  // The roster and keys change only with membership or a new epoch, and
-  // those events clear `ready`, so a send normally costs no round trips.
   if (st.ready && st.keys.has(st.epoch) && this.e2e?.signingPrivateKey) return Promise.resolve(st);
   if (st.busy) return st.busy;
   st.busy = (async () => {
     if (!this.e2e?.ready) throw new Error('E2E not ready');
     if (!this.e2e.signingPrivateKey) await this.e2e.initSigning(this.socket);
+    if (this.e2e.initPQ && !this.e2e.pqReady) await this.e2e.initPQ(this.socket).catch(() => {});
     await this._groupRoster(code);
     await this._groupFetchKeys(code);
     if (st.needsRotation || !st.epoch) await this._groupRotate(code);
@@ -256,6 +266,7 @@ async _groupRotate(code, attempt = 0) {
   const roster = await this._groupRoster(code);
   if (!roster || !roster.members.some(m => m.id === this.user.id)) return false;
   if (!this.e2e.signingPrivateKey && !(await this.e2e.initSigning(this.socket))) return false;
+  if (this.e2e.initPQ && !this.e2e.pqReady) await this.e2e.initPQ(this.socket).catch(() => {});
   const pick = (j) => ({ kty: 'EC', crv: 'P-256', x: j.x, y: j.y });
   const epochKey = await HavenGroupCrypto.generateEpochKey();
   const keys = [];
@@ -264,22 +275,41 @@ async _groupRotate(code, attempt = 0) {
     const mine = m.id === this.user.id;
     const jwk = await this._groupPublicKey(m.id, roster);
     const signJwk = mine ? this.e2e.signingPublicJwk : m.signingKey;
+    const pqPub = mine ? (this.e2e.pqPublicKeyB64 || null) : (m.pqPublicKey || null);
+    const pqSign = mine ? (this.e2e.pqSigningKeyB64 || null) : (m.pqSigningKey || null);
     if (!jwk || !signJwk) return false;
-    // Never wrap the group key for a key this device has not accepted.
     if (!mine && this._e2ePinCheck(m.id, jwk) === 'changed') {
       this._groupNoteChange(code, m.id);
       return false;
     }
-    keys.push({ recipientId: m.id, wrappedKey: await HavenGroupCrypto.wrapEpochKey(epochKey, await this.e2e.pairKey(m.id, jwk)) });
-    snapshot.push({ id: m.id, ecdhJwk: pick(jwk), signJwk: pick(signJwk) });
+    if (!mine && pqPub && this._e2ePqPinCheck?.(m.id, pqPub, pqSign) === 'changed') {
+      this._groupNoteChange(code, m.id);
+      return false;
+    }
+    const wrappedKey = (pqPub && this.e2e.pqReady && typeof this.e2e.pairKeyRaw === 'function')
+      ? await HavenGroupCrypto.wrapEpochKeyPQ(epochKey, await this.e2e.pairKeyRaw(m.id, jwk), pqPub)
+      : await HavenGroupCrypto.wrapEpochKey(epochKey, await this.e2e.pairKey(m.id, jwk));
+    keys.push({ recipientId: m.id, wrappedKey });
+    const entry = { id: m.id, ecdhJwk: pick(jwk), signJwk: pick(signJwk) };
+    if (pqPub) entry.pqPublicKey = pqPub;
+    if (pqSign) entry.pqSigningKey = pqSign;
+    snapshot.push(entry);
   }
   const epoch = roster.epoch + 1;
-  const sig = await HavenGroupCrypto.signEpoch(this.e2e.signingPrivateKey, {
+  const fields = {
     channelId: this._groupChannelId(code), epoch, publisherId: this.user.id,
     keyCommit: await HavenGroupCrypto.epochKeyCommit(epochKey),
     roster: await HavenGroupCrypto.rosterDigest(snapshot),
-  });
-  const r = await this._groupReq('publish-group-epoch', { code, epoch, keys, sig, roster: snapshot }, {
+  };
+  const sig = await HavenGroupCrypto.signEpoch(this.e2e.signingPrivateKey, fields);
+  let pqSig = null;
+  let pqRosterDigest = null;
+  if (this.e2e.pqReady && this.e2e.pqDsaSecretKey) {
+    pqRosterDigest = await HavenGroupCrypto.pqRosterDigest(snapshot);
+    pqSig = HavenGroupCrypto.signEpochPQ(this.e2e.pqDsaSecretKey, fields, pqRosterDigest);
+  }
+  const pubPayload = { code, epoch, keys, sig, roster: snapshot, ...(pqSig ? { pqSig, pqRosterDigest } : {}) };
+  const r = await this._groupReq('publish-group-epoch', pubPayload, {
     'group-epoch-published': d => d.code === code && d.epoch === epoch,
     'group-epoch-conflict': d => d.code === code,
     'error-msg': null,
@@ -314,16 +344,16 @@ async _groupRewrap(d) {
   if (!key) return;
   const r = await this._groupReq('get-public-key', { userId: d.userId }, { 'public-key-result': x => x.userId === d.userId });
   const jwk = r?.data?.jwk;
+  const pqPub = r?.data?.pqPublicKey || null;
   if (!jwk) return;
-  // The request reaches us through the server, which could forge one and
-  // answer with a key of its own. The group key only goes to the key this
-  // device has pinned for that person; a changed one waits for the user.
-  if (this._e2ePinCheck(d.userId, jwk) === 'changed') {
+  if (this._e2ePinCheck(d.userId, jwk) === 'changed' || (pqPub && this._e2ePqPinCheck?.(d.userId, pqPub) === 'changed')) {
     st.pendingRewraps.set(d.userId, d);
     this._groupNoteChange(d.code, d.userId);
     return;
   }
-  const wrappedKey = await HavenGroupCrypto.wrapEpochKey(key, await this.e2e.pairKey(d.userId, jwk));
+  const wrappedKey = (pqPub && this.e2e.pqReady && typeof this.e2e.pairKeyRaw === 'function')
+    ? await HavenGroupCrypto.wrapEpochKeyPQ(key, await this.e2e.pairKeyRaw(d.userId, jwk), pqPub)
+    : await HavenGroupCrypto.wrapEpochKey(key, await this.e2e.pairKey(d.userId, jwk));
   this.socket.emit('rewrap-group-key', { code: d.code, recipientId: d.userId, epoch: d.epoch, wrappedKey, recipientPublicKey: JSON.stringify(jwk) });
 },
 async _groupEncrypt(code, text) {
@@ -331,28 +361,30 @@ async _groupEncrypt(code, text) {
   const key = st.keys.get(st.epoch);
   const ch = this.channels.find(c => c.code === code);
   if (!key || !ch || !this.e2e.signingPrivateKey) throw new Error('Group encryption not ready');
-  const env = JSON.stringify(await HavenGroupCrypto.encryptGroupMessage(text, { epochKey: key, epoch: st.epoch, channelId: ch.id, senderId: this.user.id, prev: st.lastHash, signingPrivateKey: this.e2e.signingPrivateKey }));
+  const env = JSON.stringify(await HavenGroupCrypto.encryptGroupMessage(text, {
+    epochKey: key, epoch: st.epoch, channelId: ch.id, senderId: this.user.id,
+    prev: st.lastHash, signingPrivateKey: this.e2e.signingPrivateKey,
+    pqSigningSecretKey: this.e2e.pqDsaSecretKey || null,
+  }));
   st.lastHash = await HavenGroupCrypto.envelopeHash(env);
   return env;
 },
-/**
- * Every signing key the server has on record for a user, current one first.
- * A key reset replaces the current key but the old ones stay on record, so
- * messages signed before the reset still verify.
- */
 async _groupSignerKeys(userId) {
   if (!this._signerKeys) this._signerKeys = new Map();
   if (this._signerKeys.has(userId)) return this._signerKeys.get(userId);
-  // One lookup per user at a time, shared by every message waiting on it.
   if (!this._signerKeyFetches) this._signerKeyFetches = new Map();
   if (this._signerKeyFetches.has(userId)) return this._signerKeyFetches.get(userId);
   const run = this._groupLoadSignerKeys(userId).finally(() => this._signerKeyFetches.delete(userId));
   this._signerKeyFetches.set(userId, run);
   return run;
 },
+async _groupPqSignerKeys(userId) {
+  if (!this._pqSignerKeys) this._pqSignerKeys = new Map();
+  if (this._pqSignerKeys.has(userId)) return this._pqSignerKeys.get(userId);
+  await this._groupSignerKeys(userId);
+  return this._pqSignerKeys.get(userId) || [];
+},
 async _groupLoadSignerKeys(userId) {
-  // Wait out a rate-limit pause instead of answering with no keys: no keys
-  // reads as "cannot verify", which is alarming for a message that is fine.
   const pauseEnd = this._groupBackoff?.until || 0;
   if (pauseEnd > Date.now()) await new Promise(r => setTimeout(r, Math.min(60000, pauseEnd - Date.now() + 250)));
   const r = await this._groupReq('get-signing-key', { userId }, { 'signing-key-result': d => d.userId === userId });
@@ -360,14 +392,11 @@ async _groupLoadSignerKeys(userId) {
   const all = [r.data.jwk, ...(r.data.keys || [])].filter(k => k && k.x && k.y);
   const keys = all.filter((k, i) => all.findIndex(o => o.x === k.x && o.y === k.y) === i);
   this._signerKeys.set(userId, keys);
+  if (!this._pqSignerKeys) this._pqSignerKeys = new Map();
+  const pqAll = [r.data.pqSigningKey, ...(r.data.pqKeys || [])].filter(k => typeof k === 'string' && k.length > 100);
+  this._pqSignerKeys.set(userId, [...new Set(pqAll)]);
   return keys;
 },
-/**
- * Run `check(jwk)` over a user's recorded signing keys. 'ok' when a key this
- * device has accepted for them passes; 'changed' when only a key it has not
- * accepted yet passes (they reset their keys, or someone is posing as them);
- * 'bad' when none does.
- */
 async _groupVerifyBy(userId, check) {
   const run = async () => {
     const { accepted, unaccepted } = this._groupPartitionSigners(userId, await this._groupSignerKeys(userId));
@@ -376,20 +405,34 @@ async _groupVerifyBy(userId, check) {
     return 'bad';
   };
   let verdict = await run();
-  // They may have changed keys since we last asked. Ask again, but not for
-  // every message in a page of history.
   const asked = this._signerAskedAt?.get(userId) || 0;
   if (verdict === 'bad' && Date.now() - asked > 30000) {
     if (!this._signerAskedAt) this._signerAskedAt = new Map();
     this._signerAskedAt.set(userId, Date.now());
     this._signerKeys?.delete(userId);
+    this._pqSignerKeys?.delete(userId);
     verdict = await run();
   }
   return verdict;
 },
-// Signing keys this device has accepted, per user, kept like the encryption
-// key pins (_e2ePins). The first keys seen for someone are accepted as they
-// are; a key added later waits until the user trusts it.
+async _groupVerifyPqBy(userId, check) {
+  const run = async () => {
+    const { accepted, unaccepted } = this._groupPartitionPqSigners(userId, await this._groupPqSignerKeys(userId));
+    for (const pk of accepted) if (await check(pk)) return 'ok';
+    for (const pk of unaccepted) if (await check(pk)) return 'changed';
+    return 'bad';
+  };
+  let verdict = await run();
+  const asked = this._pqSignerAskedAt?.get(userId) || 0;
+  if (verdict === 'bad' && Date.now() - asked > 30000) {
+    if (!this._pqSignerAskedAt) this._pqSignerAskedAt = new Map();
+    this._pqSignerAskedAt.set(userId, Date.now());
+    this._signerKeys?.delete(userId);
+    this._pqSignerKeys?.delete(userId);
+    verdict = await run();
+  }
+  return verdict;
+},
 _sigPinStore() {
   return `haven_e2e_signpins_${this.user?.id}`;
 },
@@ -404,7 +447,23 @@ _sigPins() {
 _sigPinAdd(userId, keys) {
   const pins = this._sigPins();
   pins[userId] = [...new Set([...(pins[userId] || []), ...keys.map(k => `${k.x}.${k.y}`)])];
-  try { localStorage.setItem(this._sigPinStore(), JSON.stringify(pins)); } catch { /* no storage: the pins last for this session only */ }
+  try { localStorage.setItem(this._sigPinStore(), JSON.stringify(pins)); } catch {}
+},
+_pqSigPinStore() {
+  return `haven_e2e_pqsignpins_${this.user?.id}`;
+},
+_pqSigPins() {
+  const store = this._pqSigPinStore();
+  if (this._pqSigPinCache?.store === store) return this._pqSigPinCache.pins;
+  let pins = {};
+  try { pins = JSON.parse(localStorage.getItem(store) || '{}') || {}; } catch {}
+  this._pqSigPinCache = { store, pins };
+  return pins;
+},
+_pqSigPinAdd(userId, keys) {
+  const pins = this._pqSigPins();
+  pins[userId] = [...new Set([...(pins[userId] || []), ...keys.map(k => k.slice(0, 64))])];
+  try { localStorage.setItem(this._pqSigPinStore(), JSON.stringify(pins)); } catch {}
 },
 _groupPartitionSigners(userId, keys) {
   const pinned = this._sigPins()[userId];
@@ -417,6 +476,17 @@ _groupPartitionSigners(userId, keys) {
   if (own) ok.add(`${own.x}.${own.y}`);
   return { accepted: keys.filter(k => ok.has(`${k.x}.${k.y}`)), unaccepted: keys.filter(k => !ok.has(`${k.x}.${k.y}`)) };
 },
+_groupPartitionPqSigners(userId, keys) {
+  const pinned = this._pqSigPins()[userId];
+  if (!pinned || !pinned.length) {
+    if (keys.length) this._pqSigPinAdd(userId, keys);
+    return { accepted: keys, unaccepted: [] };
+  }
+  const ok = new Set(pinned);
+  const own = userId === this.user?.id && this.e2e?.pqSigningKeyB64;
+  if (own) ok.add(own.slice(0, 64));
+  return { accepted: keys.filter(k => ok.has(k.slice(0, 64))), unaccepted: keys.filter(k => !ok.has(k.slice(0, 64))) };
+},
 async _groupDecrypt(code, content, senderId, msgId = 0) {
   const st = this._groupState(code);
   let env;
@@ -424,18 +494,12 @@ async _groupDecrypt(code, content, senderId, msgId = 0) {
   if (this._groupNeedsKeys(st, env.e)) await this._groupFetchKeys(code);
   const key = st.keys.get(env.e);
   if (!key) {
-    // Older than every key this member holds: sent before they joined (or
-    // before their keys were reset). Each membership gets a new key that the
-    // members of the time alone receive, so nobody can share this one.
-    // Otherwise the key is on its way: another member's app shares it.
     const held = [...st.keys.keys()];
     const before = held.length > 0 && Number.isInteger(env.e) && env.e < Math.min(...held);
     return { ok: false, reason: before ? 'before-join' : 'no-key' };
   }
   const channelId = this._groupChannelId(code);
   let opened = null;
-  // Fail closed: a message that verifies under none of its author's
-  // accepted keys stays hidden.
   const verdict = await this._groupVerifyBy(senderId, async (jwk) => {
     const res = await HavenGroupCrypto.decryptGroupMessage(env, { epochKey: key, channelId, senderId, signingPublicJwk: jwk });
     if (res.ok || res.reason === 'wrong-epoch-key') { opened = res; return true; }
@@ -444,6 +508,19 @@ async _groupDecrypt(code, content, senderId, msgId = 0) {
   let r = { ok: false, plaintext: null, reason: 'bad-signature' };
   if (verdict === 'ok') r = opened;
   else if (verdict === 'changed') { r = { ok: false, plaintext: null, reason: 'signer-changed' }; this._groupNoteChange(code, senderId); }
+  if (r.ok) {
+    const pqKeys = await this._groupPqSignerKeys(senderId);
+    const hasPqIdentity = !!(this._pqSigPins()[senderId]?.length || pqKeys.length);
+    if (env.pqSig) {
+      const fields = { channelId, epoch: env.e, senderId, prev: env.prev, iv: env.iv, ct: env.ct };
+      const pqVerdict = await this._groupVerifyPqBy(senderId, pk => HavenGroupCrypto.verifyPQ(pk, env.pqSig, fields));
+      if (pqVerdict === 'ok') r.pqVerified = true;
+      else if (pqVerdict === 'changed') { r = { ok: false, plaintext: null, reason: 'signer-changed' }; this._groupNoteChange(code, senderId); }
+      else r = { ok: false, plaintext: null, reason: 'bad-pq-signature' };
+    } else if (hasPqIdentity && st.roster?.members?.some(m => m.id === senderId && m.pqSigningKey)) {
+      r = { ok: false, plaintext: null, reason: 'pq-downgrade' };
+    }
+  }
   if (r.ok && msgId >= st.lastId) { st.lastId = msgId; st.lastHash = await HavenGroupCrypto.envelopeHash(content); }
   return r;
 },
@@ -452,22 +529,17 @@ async _decryptGroupMessages(messages, ch) {
     : r.reason === 'before-join' ? t('groups.before_join')
     : r.reason === 'signer-changed' ? t('groups.signer_changed', { name: this._groupMemberName(ch.code, id) })
     : t('groups.cannot_verify'));
-  // A message open in both the main view and a pop-out comes through here
-  // twice as the same object. Its second pass would find plain text and hide
-  // it, so each object is checked once. Kept on this device, not in the
-  // message, so the server cannot mark one as checked.
   if (!this._groupDecrypted) this._groupDecrypted = new WeakSet();
   for (const msg of messages) {
     if (this._groupDecrypted.has(msg)) continue;
     this._groupDecrypted.add(msg);
-    // Membership lines are drawn from ids by _groupNoticeText, never shown as
-    // text, so they need no signature.
     if (msg.type === 'notice') continue;
     if (this._isGroupEnvelope(msg.content)) {
       const r = await this._groupDecrypt(ch.code, msg.content, msg.user_id, msg.id || 0);
       msg.content = r.ok ? r.plaintext : fail(r, msg.user_id);
       msg._e2e = r.ok;
       msg._e2eVerified = r.ok;
+      msg._pqVerified = !!r.pqVerified;
     } else if (msg.user_id && typeof msg.content === 'string' && msg.content) {
       msg.content = t('groups.cannot_verify');
       msg._e2e = false;
@@ -507,7 +579,6 @@ _groupMemberName(code, userId) {
     || this.channels?.find(c => c.code === code)?.group_members?.find(x => x.id === userId);
   return this._getNickname(userId, m?.username || t('groups.someone'));
 },
-/** Someone's keys no longer match what this device accepted for them. */
 _groupNoteChange(code, userId) {
   const st = this._groupState(code);
   if (st.changed.has(userId)) return;
@@ -517,11 +588,6 @@ _groupNoteChange(code, userId) {
     this._groupReviewKeys(code).catch(err => console.warn('[Groups] key review failed:', err.message));
   }
 },
-/**
- * Ask whether to trust the new keys of everyone whose keys changed, the way a
- * 1:1 DM asks before sending to a changed key. Until then the group key is
- * not shared with their new key and messages signed with it stay hidden.
- */
 _groupReviewKeys(code) {
   const st = this._groupState(code);
   if (!st.changed.size) return Promise.resolve(true);
@@ -550,15 +616,19 @@ _groupReviewKeys(code) {
   })().finally(() => { st.reviewing = null; });
   return st.reviewing;
 },
-/** Accept a person's current encryption key and every signing key on record. */
 async _groupTrustKeys(userId) {
-  const jwk = await this.e2e.requestPartnerKey(this.socket, userId);
-  if (jwk) this._e2ePinSet(userId, jwk);
+  const res = typeof this.e2e.requestPartnerKeys === 'function'
+    ? await this.e2e.requestPartnerKeys(this.socket, userId)
+    : { jwk: await this.e2e.requestPartnerKey(this.socket, userId), pqPublicKey: null, pqSigningKey: null };
+  if (res.jwk) this._e2ePinSet(userId, res.jwk);
+  if (res.pqPublicKey) this._e2ePqPinSet?.(userId, res.pqPublicKey, res.pqSigningKey);
   this._signerKeys?.delete(userId);
+  this._pqSignerKeys?.delete(userId);
   const keys = await this._groupSignerKeys(userId);
   if (keys.length) this._sigPinAdd(userId, keys);
+  const pqKeys = await this._groupPqSignerKeys(userId);
+  if (pqKeys.length) this._pqSigPinAdd(userId, pqKeys);
 },
-/** The group version of the DM send gate: { partner }, or null when not sent. */
 async _groupSendGate(code) {
   const failed = (err) => {
     console.warn('[Groups] encryption not ready:', err.message);
@@ -588,7 +658,7 @@ _groupRerender(code) {
   if (this._activeDMPip === code) this._openDMPiP?.(code);
 },
 _e2eEncryptText(partner, text) {
-  return partner.group ? this._groupEncrypt(partner.code, text) : this.e2e.encrypt(text, partner.userId, partner.publicKeyJwk);
+  return partner.group ? this._groupEncrypt(partner.code, text) : this.e2e.encrypt(text, partner.userId, partner.publicKeyJwk, partner.pqPublicKey || null);
 },
 async _e2eDecryptText(partner, content, senderId) {
   if (!partner.group) return this.e2e.decrypt(content, partner.userId, partner.publicKeyJwk);
@@ -598,7 +668,8 @@ async _e2eDecryptText(partner, content, senderId) {
 _e2eEncryptBytes(partner, buf) {
   return partner.group ? this._groupEncryptBytes(partner.code, buf) : this.e2e.encryptBytes(buf, partner.userId, partner.publicKeyJwk);
 },
-_e2eDecryptBytes(partner, data) {
+_e2eDecryptBytes(partner, data, fk = null) {
+  if (fk && this.e2e?.decryptBytesWithKey) return this.e2e.decryptBytesWithKey(data, fk);
   return partner.group ? this._groupDecryptBytes(partner.code, data) : this.e2e.decryptBytes(data, partner.userId, partner.publicKeyJwk);
 },
 /** The text of a group's "invited" / "joined" / "left" / "removed" line.

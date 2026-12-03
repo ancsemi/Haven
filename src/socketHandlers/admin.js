@@ -1026,8 +1026,9 @@ module.exports = function register(socket, ctx) {
       const channelCode = typeof data.channelCode === 'string' ? data.channelCode.trim() : '';
       if (!channelCode || !/^[a-f0-9]{8}$/i.test(channelCode)) return;
 
-      const channel = db.prepare('SELECT id, code, name FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
+      const channel = db.prepare('SELECT id, code, name, encrypted FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
       if (!channel || !canBotChannel(channel.id)) return socket.emit('error-msg', 'Channel not found');
+      if (channel.encrypted) return socket.emit('error-msg', 'Webhooks are not available in encrypted channels');
 
       const name = typeof data.name === 'string' ? cleanWebhookName(data.name) : 'Bot';
       if (!name) return socket.emit('error-msg', 'Webhook name is required');
@@ -1059,8 +1060,9 @@ module.exports = function register(socket, ctx) {
         return socket.emit('error-msg', 'Bot avatar must be an uploaded image or an https link');
       }
 
-      const channel = db.prepare('SELECT id, name FROM channels WHERE id = ?').get(channelId);
+      const channel = db.prepare('SELECT id, name, encrypted FROM channels WHERE id = ?').get(channelId);
       if (!channel || !canBotChannel(channel.id)) return socket.emit('error-msg', 'Channel not found');
+      if (channel.encrypted) return socket.emit('error-msg', 'Webhooks are not available in encrypted channels');
 
       const token = crypto.randomBytes(32).toString('hex');
       db.prepare(

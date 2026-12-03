@@ -717,19 +717,10 @@ class VoiceManager {
       // [VoiceDiag] fast-path in src/socketHandlers/voice.js.
       if (data.skipRenegotiate) {
         console.log('[Voice] voice-existing-users with skipRenegotiate, keeping existing peers');
-        // Still re-arm screen recovery. A blip that kept the peer
-        // connection "connected" can still drop the screen video track
-        // (transceiver goes muted / track ends) without tearing voice
-        // down. Without this, streams that were visible at startup
-        // vanish until the sharer fully restreams.
         this._rearmScreenWatchdogs();
         return;
       }
-      // Safety net: even without the skipRenegotiate flag, never tear down
-      // a healthy session. Resize/maximize used to trigger voice-rejoin →
-      // voice-existing-users without skip, and _createPeer() destroyed every
-      // live peer (killing the stream tile while audio sometimes limped on
-      // a half-closed path). Only build peers we don't already have.
+      this._voiceE2eeSyncPeers(data.users || [], false);
       if (this.inVoice && this.peers.size > 0) {
         const missing = directUsers.filter(u => !this.peers.has(u.id));
         console.warn('[Voice] voice-existing-users during live session: keeping peers, adding missing only', {
@@ -768,12 +759,15 @@ class VoiceManager {
 
     // Someone new joined our voice channel; they'll send us an offer
     this.socket.on('voice-user-joined', (data) => {
-      // The new user handles creating offers to existing users,
-      // so we just wait for their offer via 'voice-offer'.
       if (data?.user) {
         this._rememberVoiceUser(data.user);
+        this._voiceE2eeOnPeerJoin(data.user);
         if (this.onVoiceJoin) this.onVoiceJoin(data.user.id, data.user.username);
       }
+    });
+
+    this.socket.on('voice-e2ee-key', (data) => {
+      this._handleVoiceE2eeKey(data).catch(err => console.warn('[VoiceE2EE] Key handle failed:', err?.message || err));
     });
 
     // Received an offer: create peer & answer
@@ -1029,6 +1023,7 @@ class VoiceManager {
       }
       this._stopAnalyser(data.user.id);
       this._removePeer(data.user.id);
+      this._voiceE2eeOnPeerLeave(data.user.id);
       this._voiceUserInfo?.delete(data.user.id);
       this.screenStreamIds.delete(data.user.id);
       this.webcamStreamIds.delete(data.user.id);
@@ -1238,7 +1233,7 @@ class VoiceManager {
         const screenTracks = this.screenStream.getTracks().filter(t => t.readyState === 'live');
         const missing = screenTracks.filter(track => !senders.some(s => s.track === track));
         if (missing.length) {
-          missing.forEach(track => conn.addTrack(track, this.screenStream));
+          missing.forEach(track => this._e2ee?.attachSender(conn.addTrack(track, this.screenStream), track.kind));
           const maxBitrate = this._screenBitrateFor(this.screenResolution);
           this._applyScreenBitrate(conn, maxBitrate, targetUserId);
         }
@@ -1270,7 +1265,7 @@ class VoiceManager {
       const webcamTrack = this.webcamStream.getVideoTracks()[0];
       const alreadySent = webcamTrack && senders.some(s => s.track === webcamTrack);
       if (!alreadySent && webcamTrack) {
-        conn.addTrack(webcamTrack, this.webcamStream);
+        this._e2ee?.attachSender(conn.addTrack(webcamTrack, this.webcamStream), webcamTrack.kind);
       }
 
       await this._renegotiate(data.targetUserId, conn);
@@ -1829,7 +1824,9 @@ class VoiceManager {
       // Persist voice channel for auto-rejoin after page refresh or server restart
       try { localStorage.setItem('haven_voice_channel', channelCode); } catch { /* storage blocked (private mode): nothing is remembered, nothing else breaks */ }
 
-      this.socket.emit('voice-join', { code: channelCode, ...this.getRelayClientInfo() });
+      await this._voiceE2eeStart();
+      const voiceE2ee = !!(this._e2ee?.supported && this._getVoiceE2eeApp()?.e2e?.ready);
+      this.socket.emit('voice-join', { code: channelCode, ...this.getRelayClientInfo(), ...(voiceE2ee ? { voiceE2ee: true } : {}) });
       // Inform peers / UI about our mute state so they show the muted icon
       // immediately instead of waiting for someone to query.
       if (this.isMuted) {
@@ -1902,6 +1899,7 @@ class VoiceManager {
     }
 
     // Stop noise gate and talk detection
+    this._voiceE2eeStop();
     this.stopBotAudio();
     this._disableRNNoise();
     this._stopNoiseGate();
@@ -2396,7 +2394,8 @@ class VoiceManager {
       const renegotiations = [];
       for (const [userId, peer] of this.peers) {
         this.screenStream.getTracks().forEach(track => {
-          peer.connection.addTrack(track, this.screenStream);
+          const s = peer.connection.addTrack(track, this.screenStream);
+          this._e2ee?.attachSender(s, track.kind);
         });
         // Cap the video bitrate so WebRTC doesn't starve framerate
         this._applyScreenBitrate(peer.connection, maxBitrate, userId);
@@ -2573,7 +2572,8 @@ class VoiceManager {
       const camTrack = this.webcamStream.getVideoTracks()[0];
       const renegotiations = [];
       for (const [userId, peer] of this.peers) {
-        peer.connection.addTrack(camTrack, this.webcamStream);
+        const s = peer.connection.addTrack(camTrack, this.webcamStream);
+        this._e2ee?.attachSender(s, camTrack.kind);
         renegotiations.push(this._renegotiate(userId, peer.connection));
       }
       await Promise.all(renegotiations);
@@ -3369,46 +3369,39 @@ class VoiceManager {
     if (this.peers.has(userId)) {
       this._removePeer(userId);
     }
-    const connection = new RTCPeerConnection(this.rtcConfig);
-
-    // Add our local audio tracks
+    const pcCfg = this._e2ee?.needsInsertableFlag ? { ...this.rtcConfig, encodedInsertableStreams: true } : this.rtcConfig;
+    const connection = new RTCPeerConnection(pcCfg);
     if (this.localStream) {
       this.localStream.getTracks().forEach(track => {
-        connection.addTrack(track, this.localStream);
+        const sender = connection.addTrack(track, this.localStream);
+        this._e2ee?.attachSender(sender, track.kind);
       });
     }
-
-    // Apply audio bitrate cap if configured
     if (this.audioBitrate > 0) {
       this._applyAudioBitrate(connection);
     }
-
-    // If we're screen sharing, add those tracks too
     if (this.screenStream && this.isScreenSharing) {
       this.screenStream.getTracks().filter(t => t.readyState === 'live').forEach(track => {
-        connection.addTrack(track, this.screenStream);
+        const sender = connection.addTrack(track, this.screenStream);
+        this._e2ee?.attachSender(sender, track.kind);
       });
-      // Cap bitrate for this new peer
       const res = this.screenResolution;
       const maxBitrate = this._screenBitrateFor(this.screenResolution);
       this._applyScreenBitrate(connection, maxBitrate, userId);
     }
-
-    // If our webcam is active, add the webcam video track
     if (this.webcamStream && this.isWebcamActive) {
       const camTrack = this.webcamStream.getVideoTracks()[0];
       if (camTrack) {
-        connection.addTrack(camTrack, this.webcamStream);
+        const sender = connection.addTrack(camTrack, this.webcamStream);
+        this._e2ee?.attachSender(sender, camTrack.kind);
       }
     }
-
-    // Handle incoming remote tracks: route audio and video separately
     const remoteAudioStream = new MediaStream();
     const knownScreenStreamIds = new Set();
     let voiceStreamId = null;
-    const deferredAudio = []; // audio tracks that arrived before their video
-
+    const deferredAudio = [];
     connection.ontrack = (event) => {
+      this._e2ee?.attachReceiver(event.receiver, userId, event.track?.kind || 'audio');
       const track = event.track;
       const sourceStream = event.streams?.[0];
       if (track.kind === 'video') {
@@ -4948,6 +4941,161 @@ class VoiceManager {
         audioEl.volume = savedVolume;
       }
     }
+  }
+  _getVoiceE2eeApp() {
+    return this._app || (typeof window !== 'undefined' ? (window.havenApp || window.app || null) : null);
+  }
+  _voiceE2eeChannelId(code) {
+    const app = this._getVoiceE2eeApp();
+    const ch = app?.channels?.find(c => c.code === code);
+    return ch?.id || 0;
+  }
+  async _voiceE2eeStart() {
+    this._voiceE2eeStop();
+    if (typeof HavenVoiceE2EE === 'undefined' || HavenVoiceE2EE.detectMode() === 'none') return;
+    const app = this._getVoiceE2eeApp();
+    const uid = this.localUserId || app?.user?.id || 0;
+    this._e2ee = new HavenVoiceE2EE.VoiceE2EESession(uid);
+    this._e2eePeerKeys = new Map();
+    if (this._e2ee.supported) await this._e2ee.rotateSendKey();
+    this._updateVoiceE2eeBadge();
+  }
+  _voiceE2eeStop() {
+    if (this._e2ee) { this._e2ee.destroy(); this._e2ee = null; }
+    this._e2eePeerKeys = null;
+    this._updateVoiceE2eeBadge();
+  }
+  _voiceE2eeSyncPeers(users, rotate = false) {
+    if (!this._e2ee?.supported) return;
+    const capableIds = [];
+    for (const u of users || []) {
+      if (!u || u.isBot || u.id === this.localUserId) continue;
+      this._e2ee.setPeerCapable(u.id, !!u.voiceE2ee);
+      if (u.voiceE2ee) capableIds.push(u.id);
+    }
+    this._updateVoiceE2eeBadge();
+    if (!capableIds.length) return;
+    const run = async () => {
+      if (rotate) await this._e2ee.rotateSendKey();
+      await this._voiceE2eeDistribute(capableIds);
+      this._updateVoiceE2eeBadge();
+    };
+    run().catch(err => console.warn('[VoiceE2EE] Distribute failed:', err?.message || err));
+  }
+  _voiceE2eeOnPeerJoin(user) {
+    if (!this._e2ee?.supported || !user || user.isBot || user.id === this.localUserId) return;
+    this._e2ee.setPeerCapable(user.id, !!user.voiceE2ee);
+    this._updateVoiceE2eeBadge();
+    const targets = [...this._e2ee._peerCapable.entries()].filter(([, ok]) => ok).map(([id]) => id);
+    if (!targets.length) return;
+    this._e2ee.rotateSendKey()
+      .then(() => this._voiceE2eeDistribute(targets))
+      .then(() => this._updateVoiceE2eeBadge())
+      .catch(err => console.warn('[VoiceE2EE] Join rotate failed:', err?.message || err));
+  }
+  _voiceE2eeOnPeerLeave(userId) {
+    if (!this._e2ee?.supported) return;
+    this._e2ee.removePeer(userId);
+    this._updateVoiceE2eeBadge();
+    const targets = [...this._e2ee._peerCapable.entries()].filter(([, ok]) => ok).map(([id]) => id);
+    if (!targets.length) return;
+    this._e2ee.rotateSendKey()
+      .then(() => this._voiceE2eeDistribute(targets))
+      .then(() => this._updateVoiceE2eeBadge())
+      .catch(err => console.warn('[VoiceE2EE] Leave rotate failed:', err?.message || err));
+  }
+  async _voiceE2eePeerKeys(userId) {
+    if (this._e2eePeerKeys?.has(userId)) return this._e2eePeerKeys.get(userId);
+    const app = this._getVoiceE2eeApp();
+    if (!app?.e2e?.ready) return null;
+    const pub = typeof app.e2e.requestPartnerKeys === 'function'
+      ? await app.e2e.requestPartnerKeys(this.socket, userId)
+      : { jwk: await app.e2e.requestPartnerKey(this.socket, userId), pqPublicKey: null, pqSigningKey: null };
+    const signRes = await new Promise(resolve => {
+      const t = setTimeout(() => { this.socket.off('signing-key-result', h); resolve(null); }, 4000);
+      const h = (d) => { if (d && d.userId === userId) { clearTimeout(t); this.socket.off('signing-key-result', h); resolve(d); } };
+      this.socket.on('signing-key-result', h);
+      this.socket.emit('get-signing-key', { userId });
+    });
+    const entry = {
+      jwk: pub?.jwk || null,
+      pqPublicKey: pub?.pqPublicKey || null,
+      signingJwk: signRes?.jwk || null,
+      pqSigningKey: signRes?.pqSigningKey || pub?.pqSigningKey || null,
+    };
+    if (entry.jwk) this._e2eePeerKeys?.set(userId, entry);
+    return entry;
+  }
+  async _voiceE2eeDistribute(targetIds) {
+    const app = this._getVoiceE2eeApp();
+    if (!this._e2ee?.rawSendKey || !app?.e2e?.ready || typeof HavenGroupCrypto === 'undefined') return;
+    if (!app.e2e.signingPrivateKey) await app.e2e.initSigning(this.socket).catch(() => {});
+    if (app.e2e.initPQ && !app.e2e.pqReady) await app.e2e.initPQ(this.socket).catch(() => {});
+    if (!app.e2e.signingPrivateKey) return;
+    const code = this.currentChannel;
+    const channelId = this._voiceE2eeChannelId(code);
+    const senderId = this.localUserId || app.user?.id || 0;
+    const keyId = this._e2ee.keyId;
+    const rawKey = this._e2ee.rawSendKey;
+    for (const targetUserId of targetIds) {
+      try {
+        const peer = await this._voiceE2eePeerKeys(targetUserId);
+        if (!peer?.jwk) continue;
+        let wrapped;
+        if (peer.pqPublicKey && app.e2e.pqReady && typeof app.e2e.pairKeyRaw === 'function') {
+          wrapped = await HavenGroupCrypto.wrapVoiceKeyPQ(rawKey, await app.e2e.pairKeyRaw(targetUserId, peer.jwk), peer.pqPublicKey);
+        } else {
+          const aes = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
+          wrapped = await HavenGroupCrypto.wrapEpochKey(aes, await app.e2e.pairKey(targetUserId, peer.jwk));
+        }
+        const { sig, pqSig } = await HavenGroupCrypto.signVoiceKey(
+          app.e2e.signingPrivateKey, app.e2e.pqDsaSecretKey || null,
+          { channelId, senderId, targetUserId, keyId, wrapped }
+        );
+        this.socket.emit('voice-e2ee-key', { channelCode: code, targetUserId, keyId, wrapped, sig, pqSig });
+      } catch (err) {
+        console.warn(`[VoiceE2EE] Failed sending key to ${targetUserId}:`, err?.message || err);
+      }
+    }
+  }
+  async _handleVoiceE2eeKey(data) {
+    if (!this._e2ee?.supported || !data || data.channelCode !== this.currentChannel) return;
+    const app = this._getVoiceE2eeApp();
+    if (!app?.e2e?.ready || typeof HavenGroupCrypto === 'undefined') return;
+    const peer = await this._voiceE2eePeerKeys(data.fromUserId);
+    if (!peer?.jwk || !peer?.signingJwk) return;
+    const channelId = this._voiceE2eeChannelId(data.channelCode);
+    const targetUserId = this.localUserId || app.user?.id || 0;
+    const fields = { channelId, senderId: data.fromUserId, targetUserId, keyId: data.keyId, wrapped: data.wrapped };
+    const requirePq = !!(peer.pqSigningKey && app.e2e.pqReady);
+    const ok = await HavenGroupCrypto.verifyVoiceKey(peer.signingJwk, peer.pqSigningKey, data.sig, data.pqSig, fields, requirePq);
+    if (!ok) {
+      console.warn(`[VoiceE2EE] Rejected unverified voice key from user ${data.fromUserId}`);
+      return;
+    }
+    const pqOpts = app.e2e.pqReady && typeof app.e2e.pairKeyRaw === 'function'
+      ? { ssEcdh: await app.e2e.pairKeyRaw(data.fromUserId, peer.jwk), myPqSecretKey: app.e2e.pqKemSecretKey, myPqPublicKey: app.e2e.pqKemPublicKey }
+      : null;
+    const rawKey = await HavenGroupCrypto.unwrapVoiceKeyPQ(data.wrapped, await app.e2e.pairKey(data.fromUserId, peer.jwk), pqOpts);
+    this._e2ee.setPeerCapable(data.fromUserId, true);
+    await this._e2ee.setPeerRecvKey(data.fromUserId, data.keyId, rawKey, true);
+    this._updateVoiceE2eeBadge();
+  }
+  _updateVoiceE2eeBadge() {
+    if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function') return;
+    const active = !!(this.inVoice && this._e2ee?.active);
+    let badge = document.getElementById('voice-e2ee-badge');
+    if (!badge) {
+      const host = document.getElementById('voice-status-bar') || document.getElementById('voice-panel-header') || (typeof document.querySelector === 'function' ? document.querySelector('.voice-status-info') : null);
+      if (!host) return;
+      badge = document.createElement('span');
+      badge.id = 'voice-e2ee-badge';
+      badge.style.cssText = 'font-size:0.7rem;padding:2px 6px;border-radius:999px;background:rgba(74,222,128,0.16);color:#4ade80;border:1px solid rgba(74,222,128,0.4);margin-left:6px;white-space:nowrap';
+      host.appendChild(badge);
+    }
+    badge.style.display = active ? 'inline-flex' : 'none';
+    badge.textContent = '🛡️ PQ E2EE';
+    badge.title = 'Voice & video frames encrypted end-to-end (SFrame AES-256-GCM, ML-KEM-1024 + ML-DSA-87 keyed)';
   }
 }
 

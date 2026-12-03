@@ -76,6 +76,7 @@ module.exports = function register(socket, ctx) {
     // Can use the voice relay. Anyone who cannot (an older app, a bot) is
     // still reached directly, even inside a relayed call.
     relayCapable: !!user.relayCapable,
+    voiceE2ee: !!user.voiceE2ee,
   });
 
   function sendCurrentBotAudio(code) {
@@ -281,6 +282,7 @@ module.exports = function register(socket, ctx) {
       isMuted: false,
       isDeafened: false,
       relayCapable: !!socket.relayCapable,
+      voiceE2ee: !!(data && data.voiceE2ee),
     });
 
     voiceLastActivity.set(socket.user.id, Date.now());
@@ -407,6 +409,27 @@ module.exports = function register(socket, ctx) {
         answer: data.answer,
         offerId: data.offerId,
         channelCode: data.code
+      });
+    }
+  });
+
+  socket.on('voice-e2ee-key', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const code = typeof data.channelCode === 'string' ? data.channelCode.trim() : '';
+    if (!isString(code, 8, 8) || !isInt(data.targetUserId) || !isInt(data.keyId) || data.keyId < 0 || data.keyId > 255) return;
+    if (!isString(data.wrapped, 1, 6144) || !isString(data.sig, 1, 512)) return;
+    if (data.pqSig != null && !isString(data.pqSig, 1, 6400)) return;
+    const room = voiceUsers.get(code);
+    if (!room || !room.has(socket.user.id)) return;
+    const target = room.get(data.targetUserId);
+    if (target) {
+      io.to(target.socketId).emit('voice-e2ee-key', {
+        channelCode: code,
+        fromUserId: socket.user.id,
+        keyId: data.keyId,
+        wrapped: data.wrapped,
+        sig: data.sig,
+        pqSig: data.pqSig || null,
       });
     }
   });

@@ -20,6 +20,7 @@ const { parseStatus, updateStatus } = require('./profileStatus');
 
 const PUSH_SCOPES = ['all', 'mentions'];
 const deletableKeys = ['timezone', 'time_format', 'channel_order', 'server_mute', 'muted_users', 'media_group_layout', 'dm_sort', 'dm_order', 'pinned_dms'];
+const pqKeys = require('../pqKeys');
 
 // A personal sidebar order (#5779): category keys and, per category, channel
 // codes. Only that shape is kept, within limits, so the value cannot carry
@@ -577,10 +578,14 @@ module.exports = function register(socket, ctx) {
           WHERE cm1.user_id = ?
         `).all(socket.user.id, socket.user.id);
 
+        const pqRow = db.prepare('SELECT pq_public_key, pq_signing_key FROM users WHERE id = ?').get(socket.user.id);
+        const pkOut = { userId: socket.user.id, jwk: publicJwk };
+        if (pqRow?.pq_public_key) pkOut.pqPublicKey = pqRow.pq_public_key;
+        if (pqRow?.pq_signing_key) pkOut.pqSigningKey = pqRow.pq_signing_key;
         for (const partner of dmPartners) {
           for (const [, s] of io.sockets.sockets) {
             if (s.user && s.user.id === partner.user_id) {
-              s.emit('public-key-result', { userId: socket.user.id, jwk: publicJwk });
+              s.emit('public-key-result', pkOut);
             }
           }
         }
@@ -592,6 +597,80 @@ module.exports = function register(socket, ctx) {
     }
   });
 
+  socket.on('publish-pq-keys', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const { pqPublicKey, pqSigningKey } = data;
+    const rid = typeof data.rid === 'string' ? data.rid.slice(0, 64) : undefined;
+    if (!pqKeys.isValidKemEk(pqPublicKey) || !pqKeys.isValidDsaPk(pqSigningKey)) {
+      return socket.emit('error-msg', 'Invalid post-quantum key format');
+    }
+    const pqEncryptedKey = data.pqEncryptedKey === undefined ? null : data.pqEncryptedKey;
+    const pqKeySalt = data.pqKeySalt === undefined ? null : data.pqKeySalt;
+    if ((pqEncryptedKey !== null || pqKeySalt !== null) && (typeof pqEncryptedKey !== 'string' || !pqEncryptedKey || pqEncryptedKey.length > 4096 || typeof pqKeySalt !== 'string' || !pqKeySalt || pqKeySalt.length > 128)) {
+      return socket.emit('error-msg', 'Invalid post-quantum key backup');
+    }
+    try {
+      const current = db.prepare('SELECT public_key, pq_public_key, pq_signing_key FROM users WHERE id = ?').get(socket.user.id);
+      const hasExisting = !!(current && (current.pq_public_key || current.pq_signing_key));
+      const changed = hasExisting && (current.pq_public_key !== pqPublicKey || current.pq_signing_key !== pqSigningKey);
+      const existing = hasExisting ? { pqPublicKey: current.pq_public_key || null, pqSigningKey: current.pq_signing_key || null } : null;
+      if (changed && !data.force) {
+        return socket.emit('pq-keys-conflict', { existing, rid });
+      }
+      const fp = pqKeys.keyFingerprint(pqSigningKey, pqKeys.DSA_PK_BYTES);
+      db.transaction(() => {
+        if (pqEncryptedKey && pqKeySalt) {
+          db.prepare('UPDATE users SET pq_public_key = ?, pq_signing_key = ?, pq_encrypted_key = ?, pq_key_salt = ? WHERE id = ?')
+            .run(pqPublicKey, pqSigningKey, pqEncryptedKey, pqKeySalt, socket.user.id);
+        } else {
+          db.prepare('UPDATE users SET pq_public_key = ?, pq_signing_key = ? WHERE id = ?')
+            .run(pqPublicKey, pqSigningKey, socket.user.id);
+        }
+        db.prepare('INSERT OR IGNORE INTO user_pq_signing_keys (user_id, fp, key_b64) VALUES (?, ?, ?)')
+          .run(socket.user.id, fp, pqSigningKey);
+      })();
+      socket.emit('pq-keys-published', { rid });
+      if (changed || !hasExisting) {
+        for (const [, s] of io.sockets.sockets) {
+          if (s.user && s.user.id === socket.user.id && s !== socket) s.emit('e2e-key-sync');
+        }
+        const jwk = current?.public_key ? JSON.parse(current.public_key) : null;
+        const dmPartners = db.prepare(`
+          SELECT DISTINCT cm2.user_id FROM channel_members cm1
+          JOIN channels c ON c.id = cm1.channel_id AND c.is_dm = 1
+          JOIN channel_members cm2 ON cm2.channel_id = c.id AND cm2.user_id != ?
+          WHERE cm1.user_id = ?
+        `).all(socket.user.id, socket.user.id);
+        for (const partner of dmPartners) {
+          for (const [, s] of io.sockets.sockets) {
+            if (s.user && s.user.id === partner.user_id) {
+              s.emit('public-key-result', { userId: socket.user.id, jwk, pqPublicKey, pqSigningKey });
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Publish PQ keys error:', err);
+      socket.emit('error-msg', 'Failed to store post-quantum keys');
+    }
+  });
+
+  socket.on('store-pq-backup', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const { pqEncryptedKey, pqKeySalt } = data;
+    if (typeof pqEncryptedKey !== 'string' || !pqEncryptedKey || pqEncryptedKey.length > 4096 || typeof pqKeySalt !== 'string' || !pqKeySalt || pqKeySalt.length > 128) {
+      return socket.emit('error-msg', 'Invalid post-quantum key backup');
+    }
+    try {
+      db.prepare('UPDATE users SET pq_encrypted_key = ?, pq_key_salt = ? WHERE id = ?')
+        .run(pqEncryptedKey, pqKeySalt, socket.user.id);
+      socket.emit('pq-backup-stored');
+    } catch (err) {
+      console.error('Store PQ backup error:', err);
+      socket.emit('error-msg', 'Failed to store post-quantum key backup');
+    }
+  });
+
   socket.on('get-public-key', async (data) => {
     if (!data || typeof data !== 'object') return;
     const userId = typeof data.userId === 'number' ? data.userId : parseInt(data.userId);
@@ -600,7 +679,10 @@ module.exports = function register(socket, ctx) {
     try {
       const row = await keyReads.publicKey(userId);
       const jwk = row && row.public_key ? JSON.parse(row.public_key) : null;
-      socket.emit('public-key-result', { userId, jwk });
+      const out = { userId, jwk };
+      if (row?.pq_public_key) out.pqPublicKey = row.pq_public_key;
+      if (row?.pq_signing_key) out.pqSigningKey = row.pq_signing_key;
+      socket.emit('public-key-result', out);
     } catch (err) {
       console.error('Get public key error:', err);
       socket.emit('error-msg', 'Failed to get public key');
@@ -656,7 +738,7 @@ module.exports = function register(socket, ctx) {
           if (parsed && parsed.x && parsed.y) publicKey = { kty: parsed.kty, crv: parsed.crv, x: parsed.x, y: parsed.y };
         } catch { /* stored pub key not JSON: send none, the client copes with that */ }
       }
-      socket.emit('encrypted-key-result', {
+      const res = {
         encryptedKey: row?.encrypted_private_key || null,
         salt: row?.e2e_key_salt || null,
         hasPublicKey: !!(row && row.public_key),
@@ -664,7 +746,12 @@ module.exports = function register(socket, ctx) {
         signingKey: row && row.signing_key ? JSON.parse(row.signing_key) : null,
         signingBackup: row?.signing_backup || null,
         state: hasBackup ? 'present' : 'empty'
-      });
+      };
+      if (row?.pq_public_key) res.pqPublicKey = row.pq_public_key;
+      if (row?.pq_signing_key) res.pqSigningKey = row.pq_signing_key;
+      if (row?.pq_encrypted_key) res.pqEncryptedKey = row.pq_encrypted_key;
+      if (row?.pq_key_salt) res.pqKeySalt = row.pq_key_salt;
+      socket.emit('encrypted-key-result', res);
     } catch (err) {
       console.error('Get encrypted key error:', err);
       socket.emit('encrypted-key-result', { encryptedKey: null, salt: null, hasPublicKey: false, publicKey: null, state: 'error' });

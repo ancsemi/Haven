@@ -72,32 +72,28 @@ _formatContent(str, opts) {
     }
   }
 
-  // E2E encrypted image: e2e-img:<mime>:<url>
-  const e2eImgMatch = str.match(/^e2e-img:(image\/(?:jpeg|png|gif|webp|svg\+xml)):(\/uploads\/[\w\-.]+)$/i);
+  const e2eImgMatch = str.match(/^e2e-img:(image\/(?:jpeg|png|gif|webp|svg\+xml)):(\/uploads\/[\w\-.]+)(?:#fk=([A-Za-z0-9_-]{32,64}))?$/i);
   if (e2eImgMatch) {
     const mime = this._escapeHtml(e2eImgMatch[1]);
     const url = this._escapeHtml(e2eImgMatch[2]);
+    const fkAttr = e2eImgMatch[3] ? ` data-e2e-fk="${this._escapeHtml(e2eImgMatch[3])}"` : '';
     if (this._isMediaHeld?.(e2eImgMatch[2])) return this._hiddenImagePlaceholder(e2eImgMatch[2], e2eImgMatch[1]);
-    return `<img data-e2e-src="${url}" data-e2e-mime="${mime}" class="chat-image e2e-img-pending" alt="${t('app.messages.e2e_image_alt')}" title="${t('app.messages.e2e_image_title')}">`;
+    return `<img data-e2e-src="${url}" data-e2e-mime="${mime}"${fkAttr} class="chat-image e2e-img-pending" alt="${t('app.messages.e2e_image_alt')}" title="${t('app.messages.e2e_image_title')}">`;
   }
-
-  // E2E encrypted file: e2e-file:{"mime":...,"size":N,"url":"/uploads/...","name":"..."}
-  // (#5310, #5308): non-image DM uploads, plus paste-into-PiP, are encrypted
-  // before upload and the metadata is wrapped in this marker.
   if (str.startsWith('e2e-file:') && !str.includes('\n')) {
     try {
       const meta = JSON.parse(str.slice(9));
       if (meta && typeof meta.url === 'string' && meta.url.startsWith('/uploads/')) {
         const name = this._escapeHtml(typeof meta.name === 'string' ? meta.name : t('app.messages.file'));
-        const url = this._escapeHtml(meta.url);
+        const cleanUrl = meta.url.split('#fk=')[0];
+        const url = this._escapeHtml(cleanUrl);
+        const fkAttr = typeof meta.fk === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(meta.fk) ? ` data-e2e-fk="${this._escapeHtml(meta.fk)}"` : '';
         const mime = this._escapeHtml(typeof meta.mime === 'string' ? meta.mime : 'application/octet-stream');
         const size = Number(meta.size) || 0;
         const sizeStr = this._escapeHtml(this._formatFileSize ? this._formatFileSize(size) : (size + ' B'));
-        // A voice message in a DM shows as one, with its length, and a click
-        // decrypts it into a player (#5665).
         const voiceDur = this._voiceMessageLength(name);
         const label = voiceDur !== null ? t('app.messages.voice_message') : name;
-        return `<div class="file-attachment e2e-file-pending${voiceDur !== null ? ' voice-message' : ''}" data-e2e-url="${url}" data-e2e-mime="${mime}" data-e2e-name="${name}" title="${t('app.messages.e2e_file_title')}">
+        return `<div class="file-attachment e2e-file-pending${voiceDur !== null ? ' voice-message' : ''}" data-e2e-url="${url}" data-e2e-mime="${mime}" data-e2e-name="${name}"${fkAttr} title="${t('app.messages.e2e_file_title')}">
           <button type="button" class="file-download-link e2e-file-download">
             <span class="file-icon">${voiceDur !== null ? '🎤' : '🔒'}</span>
             <span class="file-name">${label}</span>
@@ -106,7 +102,7 @@ _formatContent(str, opts) {
           </button>
         </div>`;
       }
-    } catch { /* unreadable attachment data: show the error line below */ }
+    } catch {}
     return `<span class="muted-text">${t('app.messages.e2e_file_parse_error')}</span>`;
   }
 

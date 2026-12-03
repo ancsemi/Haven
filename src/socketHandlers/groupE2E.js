@@ -15,6 +15,7 @@ const { isInt, NEW_DMS_PER_HOUR } = require('./helpers');
 const { clearChannelRuntimeState } = require('../channelRotation');
 const { CONVERSATION_REFUSAL } = require('../protectedMessages');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
+const pqKeys = require('../pqKeys');
 module.exports = function register(socket, ctx) {
   ctx.leaveGroupDm = async (code, userId, attachments) => { const ch = groupOf(code); if (ch && isMember(ch.id, userId)) { await leaveGroup(ch, userId, attachments); return true; } return false; };
   const { io, db, generateUniqueSharedCode } = ctx;
@@ -183,13 +184,12 @@ module.exports = function register(socket, ctx) {
     const userId = isInt(data && data.userId) ? data.userId : null;
     if (!userId) return;
     try {
-      const { row, keys: history } = await keyReads.signingKeys(userId);
+      const { row, keys: history, pqKeys: pqHist } = await keyReads.signingKeys(userId);
       const keys = history.map((r) => JSON.parse(r.jwk));
-      socket.emit('signing-key-result', {
-        userId,
-        jwk: row && row.signing_key ? JSON.parse(row.signing_key) : null,
-        keys,
-      });
+      const res = { userId, jwk: row && row.signing_key ? JSON.parse(row.signing_key) : null, keys };
+      if (row?.pq_signing_key) res.pqSigningKey = row.pq_signing_key;
+      if (pqHist && pqHist.length) res.pqKeys = pqHist;
+      socket.emit('signing-key-result', res);
     } catch (err) {
       console.error('Get signing key error:', err);
       socket.emit('error-msg', 'Failed to get signing key');
@@ -314,21 +314,56 @@ module.exports = function register(socket, ctx) {
     const row = db.prepare('SELECT is_group, name FROM channels WHERE id = ?').get(ch.id);
     return row && row.is_group ? { ...ch, name: row.name } : null;
   };
+  const e2eChannel = (code) =>
+    typeof code === 'string'
+      ? db.prepare('SELECT id, code, name, key_epoch, is_dm, is_group, encrypted, is_private, role_gate FROM channels WHERE code = ? AND (is_dm = 1 OR encrypted = 1)').get(code.trim())
+      : null;
+  const e2eOf = (code) => {
+    const ch = e2eChannel(code);
+    return ch && (ch.is_group || ch.encrypted) ? ch : null;
+  };
+  const e2eMemberIds = (ch) => ch.is_dm
+    ? memberIds(ch.id)
+    : db.prepare(`
+        SELECT cm.user_id FROM channel_members cm
+        JOIN users u ON u.id = cm.user_id
+        LEFT JOIN bans b ON b.user_id = cm.user_id
+        WHERE cm.channel_id = ? AND b.id IS NULL AND COALESCE(u.is_guest, 0) = 0 AND COALESCE(u.is_bot, 0) = 0
+          AND u.public_key IS NOT NULL AND u.signing_key IS NOT NULL
+        ORDER BY cm.user_id
+      `).all(ch.id).map((r) => r.user_id);
+  const canAccessE2e = (ch, userId) => {
+    if (isMember(ch.id, userId)) return true;
+    if (!ch.is_dm && ch.encrypted && socket.user.isAdmin && !ch.is_private) {
+      const u = db.prepare('SELECT public_key, signing_key FROM users WHERE id = ?').get(userId);
+      if (u && u.public_key && u.signing_key) {
+        db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, userId);
+        return true;
+      }
+    }
+    return false;
+  };
   const socketsOf = (ids) => [...io.of('/').sockets.values()].filter((s) => s.user && ids.includes(s.user.id));
   socket.on('get-group-invites', () => {
     const rows = db.prepare(`SELECT c.id, c.code, c.name, i.invited_by, COALESCE(u.display_name, u.username) AS inviter FROM dm_group_invites i JOIN channels c ON c.id = i.channel_id LEFT JOIN users u ON u.id = i.invited_by WHERE i.user_id = ? AND c.is_group = 1`).all(socket.user.id);
     socket.emit('group-dm-invites', { invites: rows.map((r) => ({ ...groupPayload(r), invitedBy: { id: r.invited_by, username: r.inviter } })) });
   });
   socket.on('get-group-roster', (data) => {
-    const ch = groupOf(data && data.code);
-    if (!ch || !isMember(ch.id, socket.user.id)) return;
+    const ch = e2eOf(data && data.code);
+    if (!ch || !canAccessE2e(ch, socket.user.id)) return;
     const keysOf = (ids) => {
       if (!ids.length) return [];
       const ph = ids.map(() => '?').join(',');
-      return db.prepare(`SELECT id, COALESCE(display_name, username) AS username, public_key, signing_key FROM users WHERE id IN (${ph})`).all(...ids)
-        .map((u) => ({ id: u.id, username: u.username, publicKey: u.public_key ? JSON.parse(u.public_key) : null, signingKey: u.signing_key ? JSON.parse(u.signing_key) : null }));
+      return db.prepare(`SELECT id, COALESCE(display_name, username) AS username, public_key, signing_key, pq_public_key, pq_signing_key FROM users WHERE id IN (${ph})`).all(...ids)
+        .map((u) => ({
+          id: u.id, username: u.username,
+          publicKey: u.public_key ? JSON.parse(u.public_key) : null,
+          signingKey: u.signing_key ? JSON.parse(u.signing_key) : null,
+          pqPublicKey: u.pq_public_key || null,
+          pqSigningKey: u.pq_signing_key || null,
+        }));
     };
-    socket.emit('group-roster', { code: ch.code, id: ch.id, name: ch.name, epoch: ch.key_epoch, members: keysOf(memberIds(ch.id)), pending: keysOf(pendingInvitees(ch.id)) });
+    socket.emit('group-roster', { code: ch.code, id: ch.id, name: ch.name, epoch: ch.key_epoch, encrypted: !!ch.encrypted, members: keysOf(e2eMemberIds(ch)), pending: ch.is_dm ? keysOf(pendingInvitees(ch.id)) : [] });
   });
   socket.on('invite-group-dm', (data) => {
     const ch = groupOf(data && data.code);
@@ -448,9 +483,9 @@ module.exports = function register(socket, ctx) {
 
   socket.on('publish-group-epoch', (data) => {
     if (!data || typeof data !== 'object') return;
-    const ch = groupChannel(typeof data.code === 'string' ? data.code.trim() : '');
+    const ch = e2eChannel(data.code);
     if (!ch) return socket.emit('error-msg', 'Channel not found');
-    if (!isMember(ch.id, socket.user.id)) return socket.emit('error-msg', 'Not a member of this channel');
+    if (!canAccessE2e(ch, socket.user.id)) return socket.emit('error-msg', 'Not a member of this channel');
 
     const epoch = isInt(data.epoch) ? data.epoch : null;
     const keys = Array.isArray(data.keys) ? data.keys : null;
@@ -465,13 +500,13 @@ module.exports = function register(socket, ctx) {
     // The rule that matters most. Without it a member could publish an epoch
     // that silently omits someone, locking them out of a conversation the UI
     // still shows them in.
-    const expected = memberIds(ch.id);
+    const expected = e2eMemberIds(ch);
     const got = [...new Set(keys.map((k) => k.recipientId))].sort((a, b) => a - b);
     const same = got.length === expected.length && got.every((v, i) => v === expected[i]);
     if (!same) {
       return socket.emit('error-msg', 'Epoch must contain exactly one key per current member');
     }
-    if (keys.some((k) => typeof k.wrappedKey !== 'string' || !k.wrappedKey || k.wrappedKey.length > 4096)) {
+    if (keys.some((k) => typeof k.wrappedKey !== 'string' || !k.wrappedKey || k.wrappedKey.length > 6144)) {
       return socket.emit('error-msg', 'Malformed wrapped key');
     }
 
@@ -485,8 +520,20 @@ module.exports = function register(socket, ctx) {
       || !sameIds([...new Set(roster.map((m) => m.id))].sort((a, b) => a - b), expected) || roster.length !== expected.length) {
       return socket.emit('error-msg', 'Epoch must be signed for exactly the current members');
     }
+    const pqSig = data.pqSig === undefined || data.pqSig === null ? null : data.pqSig;
+    const pqRosterDigest = data.pqRosterDigest === undefined || data.pqRosterDigest === null ? null : data.pqRosterDigest;
+    if (pqSig !== null || pqRosterDigest !== null) {
+      if (!pqKeys.isValidDsaSig(pqSig) || typeof pqRosterDigest !== 'string' || !pqRosterDigest || pqRosterDigest.length > 64) {
+        return socket.emit('error-msg', 'Malformed post-quantum epoch signature');
+      }
+    }
     const pick = (j) => ({ kty: 'EC', crv: 'P-256', x: j.x, y: j.y });
-    const storedRoster = JSON.stringify(roster.map((m) => ({ id: m.id, ecdhJwk: pick(m.ecdhJwk), signJwk: pick(m.signJwk) })));
+    const storedRoster = JSON.stringify(roster.map((m) => {
+      const entry = { id: m.id, ecdhJwk: pick(m.ecdhJwk), signJwk: pick(m.signJwk) };
+      if (pqKeys.isValidKemEk(m.pqPublicKey)) entry.pqPublicKey = m.pqPublicKey;
+      if (pqKeys.isValidDsaPk(m.pqSigningKey)) entry.pqSigningKey = m.pqSigningKey;
+      return entry;
+    }));
 
     try {
       db.transaction(() => {
@@ -495,8 +542,8 @@ module.exports = function register(socket, ctx) {
           VALUES (?, ?, ?, ?, ?)
         `);
         for (const k of keys) ins.run(ch.id, epoch, k.recipientId, k.wrappedKey, socket.user.id);
-        db.prepare('INSERT INTO dm_group_epochs (channel_id, epoch, published_by, sig, roster) VALUES (?, ?, ?, ?, ?)')
-          .run(ch.id, epoch, socket.user.id, data.sig, storedRoster);
+        db.prepare('INSERT INTO dm_group_epochs (channel_id, epoch, published_by, sig, roster, pq_sig, pq_roster_digest) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(ch.id, epoch, socket.user.id, data.sig, storedRoster, pqSig, pqRosterDigest);
         db.prepare('UPDATE channels SET key_epoch = ? WHERE id = ?').run(epoch, ch.id);
       })();
     } catch (e) {
@@ -512,13 +559,14 @@ module.exports = function register(socket, ctx) {
 
   /** A member's own wrapped keys, and only ever their own. */
   socket.on('get-group-keys', (data) => {
-    const ch = groupChannel(typeof (data && data.code) === 'string' ? data.code.trim() : '');
+    const ch = e2eChannel(data && data.code);
     if (!ch) return;
-    if (!isMember(ch.id, socket.user.id)) return socket.emit('error-msg', 'Not a member of this channel');
+    if (!canAccessE2e(ch, socket.user.id)) return socket.emit('error-msg', 'Not a member of this channel');
     const sinceEpoch = isInt(data.sinceEpoch) ? data.sinceEpoch : 0;
     const rows = db.prepare(`
       SELECT k.epoch, k.wrapped_key AS wrappedKey, k.wrapped_by AS wrappedBy,
-             e.published_by AS publishedBy, e.sig, e.roster
+             e.published_by AS publishedBy, e.sig, e.roster,
+             e.pq_sig AS pqSig, e.pq_roster_digest AS pqRosterDigest
       FROM dm_group_keys k
       LEFT JOIN dm_group_epochs e ON e.channel_id = k.channel_id AND e.epoch = k.epoch
       WHERE k.channel_id = ? AND k.recipient_id = ? AND k.epoch > ?
@@ -528,7 +576,7 @@ module.exports = function register(socket, ctx) {
     // An epoch from before signed statements existed is replaced too, since
     // members no longer accept an unsigned key.
     const signed = !!db.prepare('SELECT 1 FROM dm_group_epochs WHERE channel_id = ? AND epoch = ?').get(ch.id, ch.key_epoch);
-    const needsRotation = ch.key_epoch === 0 || !signed || !sameIds(covered, memberIds(ch.id));
+    const needsRotation = ch.key_epoch === 0 || !signed || !sameIds(covered, e2eMemberIds(ch));
     socket.emit('group-keys', { code: ch.code, currentEpoch: ch.key_epoch, keys: rows, needsRotation });
   });
 
@@ -538,9 +586,9 @@ module.exports = function register(socket, ctx) {
    * longer exists.
    */
   socket.on('request-group-rewrap', (data) => {
-    const ch = groupChannel(typeof (data && data.code) === 'string' ? data.code.trim() : '');
+    const ch = e2eChannel(data && data.code);
     if (!ch) return;
-    if (!isMember(ch.id, socket.user.id)) return;
+    if (!canAccessE2e(ch, socket.user.id)) return;
     db.prepare(`
       INSERT INTO dm_group_rewrap_requests (channel_id, epoch, requester_id)
       VALUES (?, ?, ?)
@@ -559,14 +607,14 @@ module.exports = function register(socket, ctx) {
    */
   socket.on('rewrap-group-key', (data) => {
     if (!data || typeof data !== 'object') return;
-    const ch = groupChannel(typeof data.code === 'string' ? data.code.trim() : '');
+    const ch = e2eChannel(data.code);
     if (!ch) return;
-    if (!isMember(ch.id, socket.user.id)) return socket.emit('error-msg', 'Not a member of this channel');
+    if (!canAccessE2e(ch, socket.user.id)) return socket.emit('error-msg', 'Not a member of this channel');
     const recipientId = isInt(data.recipientId) ? data.recipientId : null;
     const epoch = isInt(data.epoch) ? data.epoch : null;
     if (!recipientId || !epoch || typeof data.wrappedKey !== 'string') return;
     if (!isMember(ch.id, recipientId)) return socket.emit('error-msg', 'Recipient is not a member');
-    if (typeof data.wrappedKey !== 'string' || !data.wrappedKey || data.wrappedKey.length > 4096) {
+    if (typeof data.wrappedKey !== 'string' || !data.wrappedKey || data.wrappedKey.length > 6144) {
       return socket.emit('error-msg', 'Malformed wrapped key');
     }
 

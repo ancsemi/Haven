@@ -8,13 +8,16 @@ const mediaGroup = require('./mediaGroup');
 // as UTF-8 and base64 adds a third). A DM near the limit was refused after
 // the message box had already cleared (#5691), so ciphertext gets that room.
 function encryptedDmCap(maxChars) {
-  return maxChars * 4 + 256;
+  return maxChars * 4 + 7168;
 }
 function looksEncrypted(content) {
   if (typeof content !== 'string' || content.charCodeAt(0) !== 123) return false;
   try {
     const o = JSON.parse(content);
-    return !!(o && (o.v === 1 || o.v === 2 || (o.v === 3 && Number.isInteger(o.e) && typeof o.sig === 'string')) && typeof o.iv === 'string' && typeof o.ct === 'string');
+    const v12 = o.v === 1 || o.v === 2;
+    const v3 = o.v === 3 && Number.isInteger(o.e) && typeof o.sig === 'string' && (o.pqSig === undefined || typeof o.pqSig === 'string');
+    const v4 = o.v === 4 && typeof o.kem === 'string' && typeof o.sw === 'string';
+    return !!(o && (v12 || v3 || v4) && typeof o.iv === 'string' && typeof o.ct === 'string');
   } catch { return false; }
 }
 function isGroupEnvelope(content) {
@@ -30,7 +33,7 @@ function sizeCeiling(maxChars) {
 // the upload lines of pictures sent together, and to the number of files one
 // message carries (src/mediaGroup.js, #5799).
 function sizeRefusal(content, channel, { maxChars, maxAttachments, forumTopic = false }) {
-  if (channel && channel.is_dm && looksEncrypted(content)) {
+  if (channel && (channel.is_dm || channel.encrypted) && looksEncrypted(content)) {
     return content.length > encryptedDmCap(maxChars) ? `Message too long (max ${maxChars} characters)` : null;
   }
   return mediaGroup.refusal(content, { maxChars, maxAttachments, forumTopic });

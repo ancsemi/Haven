@@ -243,11 +243,21 @@ module.exports = function register(socket, ctx) {
     // A channel is a calendar or a forum, not both; the calendar wins.
     const isCalendar = data.isCalendar ? 1 : 0;
     const isForum = data.isForum && !isCalendar ? 1 : 0;
+    const isEncrypted = data.encrypted ? 1 : 0;
+    if (isEncrypted && (isForum || isCalendar)) {
+      return socket.emit('error-msg', 'End-to-end encryption is only available on standard text channels');
+    }
+    if (isEncrypted) {
+      const creatorKeys = db.prepare('SELECT public_key, signing_key, is_guest FROM users WHERE id = ?').get(socket.user.id);
+      if (!creatorKeys || creatorKeys.is_guest || !creatorKeys.public_key || !creatorKeys.signing_key) {
+        return socket.emit('error-msg', 'Cannot create an encrypted channel until your encryption keys are ready');
+      }
+    }
 
     try {
       const result = db.prepare(
-        'INSERT INTO channels (name, code, created_by, is_private, expires_at, is_forum, is_calendar) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(name.trim(), code, socket.user.id, isPrivate, expiresAt, isForum, isCalendar);
+        'INSERT INTO channels (name, code, created_by, is_private, expires_at, is_forum, is_calendar, encrypted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(name.trim(), code, socket.user.id, isPrivate, expiresAt, isForum, isCalendar, isEncrypted);
 
       // Channel templates send the rest of the setup along with the name, so
       // an "Announcements" channel comes out read-only and in announcement
@@ -313,7 +323,8 @@ module.exports = function register(socket, ctx) {
         // The creator's sidebar renders from this stub until the enriched
         // list lands, so a forum has to say so here or it shows up as #.
         is_forum: isForum,
-        is_calendar: isCalendar
+        is_calendar: isCalendar,
+        encrypted: isEncrypted
       };
 
       socket.join(`channel:${code}`);

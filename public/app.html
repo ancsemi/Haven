@@ -114,6 +114,10 @@
                 <input type="checkbox" id="new-channel-private">
                 <span>🔒 <span data-i18n="app.sidebar.private_channel">Private</span></span>
               </label>
+              <label class="checkbox-row" title="Post-quantum end-to-end encrypted channel (ML-KEM-1024 + ML-DSA-87)" style="margin:2px 0;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.8rem;opacity:0.85">
+                <input type="checkbox" id="new-channel-encrypted">
+                <span>🛡️ <span>Encrypted (PQ E2EE)</span></span>
+              </label>
               <label class="checkbox-row" data-i18n-title="app.sidebar.temporary_hint" title="Auto-deletes when empty" style="margin:2px 0;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:0.8rem;opacity:0.8">
                 <input type="checkbox" id="new-channel-temporary">
                 <span>⏱️ <span data-i18n="app.sidebar.temporary_channel">Temporary</span></span>
@@ -5699,11 +5703,13 @@
   <script src="/js/notifications.js?v=4.23.7"></script>
   <script src="/js/servers.js?v=4.32.9"></script>
   <script src="/js/video-stall.js?v=4.31.0"></script>
+  <script src="/js/pq-crypto.js?v=1.0.0"></script>
+  <script src="/js/voice-e2ee.js?v=1.0.0"></script>
   <script src="/js/voice-relay.js?v=4.31.0"></script>
-  <script src="/js/voice.js?v=4.32.10"></script>
+  <script src="/js/voice.js?v=4.33.0"></script>
   <script src="/js/modmode.js?v=4.21.0"></script>
-  <script src="/js/e2e-group.js?v=4.21.0"></script>
-  <script src="/js/e2e.js?v=4.21.0"></script>
+  <script src="/js/e2e-group.js?v=4.33.0"></script>
+  <script src="/js/e2e.js?v=4.33.0"></script>
   <!-- Shared with the server (src/automod.js requires the same file) so both
        sides reach identical verdicts on a link. Must load before app.js. -->
   <script src="/js/automod-rules.js?v=4.29.8"></script>
