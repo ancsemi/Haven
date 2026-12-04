@@ -742,4 +742,5 @@ Object.assign(HavenApp.prototype,
 document.addEventListener('DOMContentLoaded', async () => {
   await window.i18n?.init();
   window.app = new HavenApp();
+  document.dispatchEvent(new CustomEvent('haven:app-ready'));
 });
