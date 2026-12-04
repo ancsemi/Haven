@@ -301,6 +301,27 @@ _bindVoiceControls() {
     this._showToast(msg, 'error', null, 12000);
   };
 
+  // Connected to the call but no voice path to someone: say why there is no
+  // sound and what fixes it, instead of leaving two people talking into
+  // silence. One notice per five minutes, however many people it is true for.
+  this.voice.onNoMediaPath = (userId, { username, hasTurn }) => {
+    const now = Date.now();
+    if (this._noMediaPathAt && now - this._noMediaPathAt < 5 * 60 * 1000) return;
+    this._noMediaPathAt = now;
+    const name = username || t('voice.no_path_someone');
+    const isAdmin = !!this.user?.isAdmin;
+    const why = t(hasTurn ? 'voice.no_path_with_turn' : 'voice.no_path', { name });
+    const fix = t(isAdmin ? (hasTurn ? 'voice.no_path_admin_check_turn' : 'voice.no_path_admin_add_turn') : 'voice.no_path_ask_admin');
+    const action = isAdmin ? {
+      label: t('voice.no_path_open_settings'),
+      onClick: () => {
+        document.getElementById('open-settings-btn')?.click();
+        setTimeout(() => document.querySelector('.settings-nav-item[data-target="section-connectivity"]')?.click(), 150);
+      },
+    } : null;
+    this._showToast(`${why} ${fix}`, 'error', action, 30000);
+  };
+
   // Wire up talking indicator
   this.voice.onTalkingChange = (userId, isTalking) => {
     const resolvedId = userId === 'self' ? this.user.id : userId;
