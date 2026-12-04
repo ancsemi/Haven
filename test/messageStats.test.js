@@ -49,6 +49,12 @@ test('a member\'s messages are counted by kind, leaving out notes to self, webho
     { channel: 2, thread: 1, forumTopic: 1, forumReply: 2, dm: 1, groupDm: 2, total: 9 });
   assert.equal(s.firstAt, '2026-01-02T10:00:00Z');
   assert.match(s.lastAt, /Z$/);
+  // For someone else: server channels only, in the counts and the times.
+  post(3, 3, { at: '2020-01-01 00:00:00' });
+  const other = memberStats(db, 3, { serverOnly: true });
+  assert.equal(other.total, 6);
+  assert.ok(!('dm' in other) && !('groupDm' in other));
+  assert.equal(other.firstAt, '2026-01-02T10:00:00Z');
   assert.deepEqual(memberStats(db, 99), { channel: 0, thread: 0, forumTopic: 0, forumReply: 0, dm: 0, groupDm: 0, total: 0, firstAt: null, lastAt: null });
 });
 

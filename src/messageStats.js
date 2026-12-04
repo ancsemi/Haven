@@ -22,7 +22,8 @@ const MAX_DAYS = 365;
 const MIN_OFFSET = -720;
 const MAX_OFFSET = 840;
 
-function memberStats(db, userId) {
+// serverOnly leaves DMs and group DMs out of the counts and the dates.
+function memberStats(db, userId, { serverOnly = false } = {}) {
   const row = db.prepare(`
     SELECT
       SUM(CASE WHEN c.is_dm = 0 AND COALESCE(c.is_forum, 0) = 0 AND m.thread_id IS NULL THEN 1 ELSE 0 END) AS channel,
@@ -33,13 +34,14 @@ function memberStats(db, userId) {
       SUM(CASE WHEN c.is_dm = 1 AND c.is_group = 1 THEN 1 ELSE 0 END) AS groupDm,
       MIN(m.created_at) AS firstAt, MAX(m.created_at) AS lastAt
     FROM messages m JOIN channels c ON c.id = m.channel_id
-    WHERE m.user_id = ? AND ${COUNTED} AND NOT (${SELF_DM})
+    WHERE m.user_id = ? AND ${COUNTED} AND NOT (${SELF_DM})${serverOnly ? ' AND c.is_dm = 0' : ''}
   `).get(userId);
   const n = (v) => v || 0;
   const counts = {
     channel: n(row.channel), thread: n(row.thread), forumTopic: n(row.forumTopic),
-    forumReply: n(row.forumReply), dm: n(row.dm), groupDm: n(row.groupDm),
+    forumReply: n(row.forumReply),
   };
+  if (!serverOnly) Object.assign(counts, { dm: n(row.dm), groupDm: n(row.groupDm) });
   return {
     ...counts,
     total: Object.values(counts).reduce((a, b) => a + b, 0),

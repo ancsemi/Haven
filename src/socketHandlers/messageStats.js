@@ -5,6 +5,8 @@
 //   get-member-message-stats { userId }
 //     -> { ok, userId, channel, thread, forumTopic, forumReply, dm, groupDm,
 //          total, firstAt, lastAt } or { error }
+//     dm and groupDm only for your own counts; for someone else the
+//     total and the two times cover server channels alone.
 //   get-message-activity { days?, utcOffsetMinutes?, channelCode? }
 //     -> { ok, days, utcOffsetMinutes, total, byDay: [{ date, count }],
 //          byHour: [24 counts] } or { error }
@@ -50,7 +52,9 @@ module.exports = function register(socket, ctx) {
     if (userId !== socket.user.id && !isStaff()) return done({ error: 'You don\'t have permission to see this' });
     if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return done({ error: 'Member not found' });
     try {
-      done({ ok: true, userId, ...stats.memberStats(db, userId) });
+      // How much someone talks in private is theirs alone: anyone else gets
+      // the server counts only, with no DM numbers or DM times.
+      done({ ok: true, userId, ...stats.memberStats(db, userId, { serverOnly: userId !== socket.user.id }) });
     } catch (err) {
       console.warn('[message-stats] member count failed:', err.message);
       done({ error: 'Could not count the messages' });
