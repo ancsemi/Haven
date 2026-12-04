@@ -183,7 +183,7 @@ _bindMessageClicks() {
 
   // Message right-click: custom context menu (edit / reply / quote / pin / delete).
   // Reuses the hover-toolbar actions; only opens over a real message row.
-  document.getElementById('messages').addEventListener('contextmenu', (e) => {
+  for (const listId of ['messages', 'thread-messages', 'dm-pip-messages']) document.getElementById(listId)?.addEventListener('contextmenu', (e) => {
     // Images have their own Save/Copy/Open menu (handled above), so leave them.
     if (e.target.closest('.chat-image')) return;
     // Videos and audio keep the browser's own menu (play, loop, controls).
@@ -193,13 +193,13 @@ _bindMessageClicks() {
     if (e.target.closest('.edit-textarea')) return;
     // Don't hijack right-click while picking messages to move.
     if (this._moveSelectionActive) return;
-    const msgEl = e.target.closest('.message, .message-compact');
+    const msgEl = e.target.closest('.message, .message-compact, .thread-message');
     if (!msgEl || !msgEl.dataset.msgId) return; // empty gutter / unsent rows → native menu
     // Right-click directly on the author name or avatar → unified user menu,
     // same as right-clicking the member list. Everything else on the row keeps
     // the message context menu.
-    const authorTrigger = e.target.closest('.message-author, .message-avatar, .message-avatar-img');
-    if (authorTrigger && !e.target.closest('.msg-toolbar')) {
+    const authorTrigger = e.target.closest('.message-author, .message-avatar, .message-avatar-img, .thread-msg-author, .thread-msg-avatar:not(.thread-msg-compact-spacer)');
+    if (authorTrigger && !e.target.closest('.msg-toolbar, .thread-msg-toolbar')) {
       const userId = parseInt(msgEl.dataset.userId);
       if (!isNaN(userId) && (userId !== this.user.id || this.user.isAdmin)) {
         e.preventDefault();
@@ -210,6 +210,7 @@ _bindMessageClicks() {
     // Preserve native copy: if text is selected inside this message, defer.
     const sel = window.getSelection?.();
     if (sel && !sel.isCollapsed && msgEl.contains(sel.anchorNode)) return;
+    if (listId !== 'messages' && !msgEl.querySelector('.msg-toolbar, .thread-msg-toolbar')) return;
     e.preventDefault();
     this._showMessageContextMenu(e, msgEl);
   });
