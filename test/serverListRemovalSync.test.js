@@ -186,3 +186,24 @@ test('this server itself is never removed by a synced removal', async () => {
   await page.sync();
   assert.ok(page.has(HOME));
 });
+
+test('localhost stays on the machine it was added on: not synced, and a removal elsewhere cannot touch it', async () => {
+  const L = 'https://localhost:3000';
+  // A list stored before this rule still carries the home machine's localhost.
+  const acct = account([{ url: X, name: 'X', addedAt: 1 }, { url: L, name: 'Home', addedAt: 1 }]);
+  const work = device(acct, { origin: 'https://work.example.com' });
+  await work.sync();
+  assert.ok(work.has(X));
+  assert.ok(!work.has(L), 'another machine does not take the entry');
+  assert.deepEqual(storedServers(acct), [X], 'and the stored list is cleaned');
+
+  // At home it is the real server: it stays listed, is not sent, and a
+  // removal of that address made on another machine does not remove it.
+  acct.blob = JSON.stringify([{ url: X, name: 'X', addedAt: 1 }, { removed: L, at: Date.now() }]);
+  const home = device(acct, { storage: storageWith([X, L]), origin: 'https://home.example.com' });
+  await home.sync();
+  assert.ok(home.has(L));
+  assert.deepEqual(storedServers(acct), [X]);
+  assert.deepEqual(storedRemovals(acct), []);
+  assert.deepEqual([...work.warnings, ...home.warnings], []);
+});

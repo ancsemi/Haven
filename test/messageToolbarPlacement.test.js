@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * With a mouse, a message's toolbar sits at its bottom: beside the reaction
- * chips when it has some, in the corner when not, and always within the list.
+ * With a mouse, a message's toolbar sits in its bottom right corner whether
+ * or not it has reactions, lifts only when chips reach under that corner, and
+ * always stays within the list.
  *
  *   node --test test/messageToolbarPlacement.test.js
  */
@@ -43,29 +44,19 @@ function message({ chips = [], box = rect(100, 100, 800, 80), barBottom = 178, l
   };
 }
 
-test('with reaction chips it sits just after the last one, level with them', () => {
-  const m = message({ chips: [rect(150, 150, 40, 24), rect(194, 150, 40, 24)] });
-  load()._placeMessageToolbar(m);
-  assert.equal(m.bar.style.left, `${234 - 100 + 8}px`);
-  assert.equal(m.bar.style.right, 'auto');
-  assert.equal(m.bar.style.bottom, `${180 - 174 - (34 - 24) / 2}px`);
+test('with or without reaction chips it stays in the corner from the stylesheet', () => {
+  for (const chips of [[], [rect(150, 150, 40, 24), rect(194, 150, 40, 24)]]) {
+    const m = message({ chips });
+    load()._placeMessageToolbar(m);
+    assert.deepEqual({ ...m.bar.style }, { left: '', right: '', bottom: '' });
+  }
 });
 
-test('chips that wrap: it follows the last row', () => {
-  const m = message({ chips: [rect(150, 120, 600, 24), rect(150, 150, 40, 24)] });
+test('chips that reach under the corner: it lifts to just above them, still on the right', () => {
+  const m = message({ chips: [rect(150, 150, 700, 24)] });
   load()._placeMessageToolbar(m);
-  assert.equal(m.bar.style.left, `${190 - 100 + 8}px`);
-});
-
-test('no chips, or no room beside them: the corner from the stylesheet stands', () => {
-  const none = message({});
-  load()._placeMessageToolbar(none);
-  assert.equal(none.bar.style.left, '');
-  assert.equal(none.bar.style.bottom, '');
-
-  const wide = message({ chips: [rect(150, 150, 700, 24)] });
-  load()._placeMessageToolbar(wide);
-  assert.equal(wide.bar.style.left, '', 'it would run off the message');
+  assert.equal(m.bar.style.left, '');
+  assert.equal(m.bar.style.bottom, `${180 - 150 + 4}px`);
 });
 
 test('on a message running past the bottom of the list it stays in view', () => {

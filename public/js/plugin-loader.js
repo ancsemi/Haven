@@ -961,12 +961,11 @@ window.HavenPluginLoader = (function () {
     }
   }
 
-  // Start when the app is ready
-  if (document.readyState === 'complete') {
-    setTimeout(init, 500);
-  } else {
-    window.addEventListener('load', () => setTimeout(init, 500));
-  }
+  let booted = false;
+  const boot = () => booted || (booted = true, init());
+  document.addEventListener('haven:app-ready', boot, { once: true });
+  window.addEventListener('load', boot, { once: true });
+  (window.app || document.readyState === 'complete') && boot();
 
   return {
     loadedPlugins,

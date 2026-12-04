@@ -89,7 +89,9 @@ _showBotDetail(botId) {
   const channelOptions = this._getBotChannelOptions(wh.channel_id);
   const avatarSrc = this._botAvatarSrcAttr(wh.avatar_url);
 
+  // The settings scroll; Save and Delete sit below them and stay in view.
   panel.innerHTML = `
+    <div class="role-detail-scroll">
     <div class="role-detail-form">
       <label class="settings-label">${t('modals.bot_mgmt.avatar_label')}</label>
       <div class="bot-avatar-row" style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
@@ -141,11 +143,11 @@ _showBotDetail(botId) {
         <input type="checkbox" id="bot-detail-can-use-voice" ${wh.can_use_voice ? 'checked' : ''} ${this.user && this.user.isAdmin ? '' : 'disabled'}>
         <span>${t('media_runtime.bot.allow_voice')}</span>
       </label>
-
-      <div style="display:flex;gap:8px;margin-top:8px">
-        <button class="btn-sm btn-accent" id="bot-detail-save" style="flex:1">💾 ${t('modals.bot_mgmt.save_btn')}</button>
-        <button class="btn-sm btn-danger" id="bot-detail-delete">&#x1F5D1; ${t('modals.bot_mgmt.delete_btn')}</button>
-      </div>
+    </div>
+    </div>
+    <div class="role-detail-actions">
+      <button class="btn-sm btn-accent" id="bot-detail-save" style="flex:1">💾 ${t('modals.bot_mgmt.save_btn')}</button>
+      <button class="btn-sm btn-danger" id="bot-detail-delete">&#x1F5D1; ${t('modals.bot_mgmt.delete_btn')}</button>
     </div>
   `;
 
@@ -180,24 +182,14 @@ _showBotDetail(botId) {
   panel.querySelector('#bot-detail-copy-url').addEventListener('click', () => {
     if (!webhookUrl) return;
     const markCopied = () => {
+      this._showToast(t('common.copied'), 'success');
       panel.querySelector('#bot-detail-copy-url').textContent = '✅';
       setTimeout(() => {
         const btn = panel.querySelector('#bot-detail-copy-url');
         if (btn) btn.textContent = '📋';
       }, 1500);
     };
-    navigator.clipboard.writeText(webhookUrl).then(markCopied).catch(() => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = webhookUrl;
-        ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-        document.body.appendChild(ta);
-        ta.focus(); ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        markCopied();
-      } catch { /* could not copy */ }
-    });
+    this._copyText(webhookUrl, markCopied);
   });
   panel.querySelector('#bot-detail-delete').addEventListener('click', async () => {
     if (await this._confirm(t('media_runtime.bot.delete_confirm', { name: wh.name }), { danger: true })) {

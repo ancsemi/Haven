@@ -59,13 +59,13 @@ _setupBotComponents() {
     });
   });
 
-  this.socket.on('bot-modal', (form) => this._openBotModal(form));
+  this.socket.on('bot-modal', (form) => this._openBotFormModal(form));
 },
 
 // A form a bot opened for this person. One at a time, so a new one replaces
 // the last. The browser checks the lengths as they type; the server checks
 // everything again, and its refusal shows in the form so nothing is lost.
-_openBotModal(form) {
+_openBotFormModal(form) {
   if (!form || typeof form.formId !== 'string' || !Array.isArray(form.components)) return;
   document.querySelector('.bot-modal-overlay')?.remove();
   const esc = (s) => this._escapeHtml(s || '');

@@ -79,6 +79,7 @@ class VoiceManager {
     this.onLinkChange = null;
     this.linkDown = new Map();
     this._linkTimers = new Map();
+    this.onNoMediaPath = null;         // callback(userId, { username, hasTurn }): no voice path to that person
     this._connectivityWarned = false;  // only warn once per session to avoid toast spam
     this.deafenedUsers = new Set();   // userIds we've muted our audio towards
     this._localTalkInterval = null;
@@ -3603,6 +3604,8 @@ class VoiceManager {
         this._disarmLinkWatch(userId);
         this._setLink(userId, 'local', false);
         this._setLink(userId, 'remote', false);
+        const connectedPeer = this.peers.get(userId);
+        if (connectedPeer && connectedPeer.connection === connection) connectedPeer._everConnected = true;
         // Clear any pending disconnect timer: connection recovered
         if (this._disconnectTimers?.[userId]) {
           clearTimeout(this._disconnectTimers[userId]);
@@ -3646,6 +3649,7 @@ class VoiceManager {
       _offerIsIceRestart: false,
       _offerChannelCode: null,
     });
+    this._watchForNoMediaPath(userId, connection);
 
     // If we're the initiator, create and send an offer
     if (createOffer) {
@@ -3861,6 +3865,29 @@ class VoiceManager {
       theirs: routes(connection?.remoteDescription),
       turn: (this.rtcConfig.iceServers || []).some(server => /(^|,)turns?:/i.test(String(server.urls)))
     };
+  }
+
+  // No sound and no reason given is the most common setup problem: the page
+  // and chat arrive (through a tunnel or a reverse proxy) but voice, which
+  // goes directly between the people in the call, finds no path between
+  // their networks. When a peer has still never connected after 15 seconds
+  // of trying, tell the app, with whether a TURN relay was on offer. A
+  // connection that never started trying is a signalling problem and has
+  // its own recovery, so it is left alone here.
+  _watchForNoMediaPath(userId, connection) {
+    setTimeout(() => {
+      const peer = this.peers.get(userId);
+      if (!this.inVoice || !peer || peer.connection !== connection || peer._everConnected) return;
+      if (this._isRelayedPeer(userId) || this._voiceUserInfo?.get(userId)?.isBot) return;
+      const cs = connection.connectionState;
+      const ics = connection.iceConnectionState;
+      if (cs === 'connected' || cs === 'closed') return;
+      if (cs !== 'failed' && !['checking', 'failed', 'disconnected'].includes(ics)) return;
+      const hasTurn = (this.rtcConfig.iceServers || [])
+        .some(s => [].concat((s && s.urls) || []).some(u => /^turns?:/i.test(String(u))));
+      console.warn('[Voice] no media path to', userId, `(conn=${cs}, ice=${ics}, turn=${hasTurn})`);
+      if (typeof this.onNoMediaPath === 'function') this.onNoMediaPath(userId, { username: peer.username, hasTurn });
+    }, 15000);
   }
 
   async _restartIce(userId, connection, attempt = 0) {
