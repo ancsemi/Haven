@@ -9,7 +9,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ## [4.32.0] - Unreleased
 
 ### Added
-- Voice says why there is no sound. When you are in a call but no voice connection can be made to someone (the usual cause: a server shared through a tunnel with no TURN server), a notice names the person and explains it. The admin gets a button straight to the TURN setting; everyone else is told to ask the admin.
+- Voice says when it cannot reach someone. When a voice or screen share connection to a person in the call cannot be made (the usual cause: a server shared through a tunnel with no TURN server), both of you get a notice naming the other, a warning mark sits next to their name, and Details explains what failed and what to do. An admin gets a button straight to the TURN setting (#5973, thanks Amnibro).
+- The right-click menu works on messages in threads, forum topics and the pop-out DM window (#5975, thanks Amnibro).
+- A message the server refuses stays in the box, with the reason shown above it, instead of vanishing (thanks Amnibro).
 - The Docker image is on Docker Hub as well, as `ancsemi/haven`, with the same tags as the GitHub one (`latest`, `beta` and each version). NAS apps that only search and update from Docker Hub, such as Synology Container Manager, can now find Haven and update it in place (asked for by Desmond).
 - The welcome message can show the new member's picture, count the members, and open the member's profile. Tick Attach profile picture under Welcome Message and the picture they picked on the Register form appears above it; the message links that same upload instead of copying it, so it stays even if they change pictures later. `{total}` puts in how many members the server has with them, leaving out bots and guests. The greeted name opens their profile card, until the account is deleted.
 - An optional profile picture on the Register form. It takes a JPG, PNG, GIF or WebP up to the server's profile picture limit, which is shown under the field, and goes up as soon as the account is created. The Postgres preview does not offer it yet, since it cannot take uploads.
