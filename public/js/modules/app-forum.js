@@ -809,6 +809,13 @@ _openForumComposer(existing = null, draft = null) {
       if (bodyEl) {
         const body = bodyEl.value.trim();
         if (body && body !== String(existing.content || '').trim()) {
+          this._lastEditDraft = { at: Date.now(), reopen: () => {
+            if (code !== this.currentChannel || document.getElementById('forum-post-modal')) return null;
+            this._openForumComposer({ ...existing, title });
+            const box = document.getElementById('forum-post-body');
+            if (box) box.value = body;
+            return box;
+          } };
           this.socket.emit('edit-message', { messageId: existing.id, content: body, channelCode: code });
         }
       }
@@ -935,7 +942,7 @@ _forumRestoreDraft() {
   const d = this._forumPostDraft;
   this._forumPostDraft = null;
   if (!d || Date.now() - d.at > 15000) return;
-  d.code !== this.currentChannel ? this._forumDraftKeep(d.code, d) : (!document.getElementById('forum-post-modal') && this._openForumComposer(null, d));
+  d.code !== this.currentChannel ? this._forumDraftKeep(d.code, d) : (!document.getElementById('forum-post-modal') && (this._openForumComposer(null, d), this._refusedBox = document.getElementById('forum-post-body')));
 },
 
 _forumEditTopicMeta(messageId) {

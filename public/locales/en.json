@@ -636,6 +636,15 @@
     "pinned_by": "Pinned by {{user}}"
   },
   "voice": {
+    "link_down": "Can't connect to {{name}}. Voice and screen share between you may not work.",
+    "link_details": "Details",
+    "link_local": "Your app could not open a direct link to them.",
+    "link_remote": "{{name}} reports that they can't connect to you.",
+    "link_state": "Connection: {{connection}}, ICE: {{ice}}, signaling: {{signaling}}",
+    "link_routes": "Network routes found. Yours: {{mine}}. Theirs: {{theirs}}.",
+    "link_hint_no_turn": "This server has no relay (TURN) server set up. Ask a server admin to add one under Settings → Voice & Connectivity.",
+    "link_hint_turn": "A relay (TURN) server is set up, but the link still failed. Ask a server admin to test it under Settings → Voice & Connectivity. A strict firewall or VPN on either end can also block it.",
+    "link_open_setting": "Open the setting",
     "requesting_stream": "Requesting stream…",
     "join": "🎤 Join Voice",
     "join_ctx": "Join Voice",
@@ -4089,6 +4098,7 @@
       "copy_url_title": "Copy URL",
       "token_label": "Token",
       "save_btn": "Save Changes",
+      "saved": "✅ Saved",
       "delete_btn": "Delete",
       "create_title": "Create Webhook",
       "create_name_prompt": "Enter webhook name:",
@@ -4825,6 +4835,10 @@
     "sync_updated": "Server list updated: {{added}} added, {{removed}} removed, {{renamed}} renamed",
     "sync_failed": "Sync failed",
     "same_server_as": "Same server as {{name}}",
+    "same_title": "Same server, listed twice",
+    "same_message": "{{name}} is in your server list at two addresses, {{a}} and {{b}}. They are the same server. Which one do you want to keep?",
+    "same_keep": "Keep {{address}}",
+    "same_keep_both": "Keep both",
     "desktop_not_changed": "Haven Desktop did not make that change"
   },
   "common": {

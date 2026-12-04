@@ -55,6 +55,7 @@ async switchChannel(code) {
 
   // Clear any pending image queue from previous channel
   this._clearImageQueue();
+  document.querySelector('.composer-refusal')?.remove();
 
   // Voice persists across channel switches, no auto-disconnect
 

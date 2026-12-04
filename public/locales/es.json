@@ -605,6 +605,14 @@
     "pinned_by": "Fijado por {{user}}"
   },
   "voice": {
+    "link_down": "No se puede conectar con {{name}}. Puede que la voz y la pantalla compartida entre vosotros no funcionen.",
+    "link_details": "Detalles",
+    "link_local": "Tu aplicación no pudo abrir un enlace directo con esa persona.",
+    "link_remote": "{{name}} informa de que no puede conectarse contigo.",
+    "link_state": "Conexión: {{connection}}, ICE: {{ice}}, señalización: {{signaling}}",
+    "link_routes": "Rutas de red encontradas. Tuyas: {{mine}}. Suyas: {{theirs}}.",
+    "link_hint_no_turn": "Este servidor no tiene ningún servidor de retransmisión (TURN). Pide a un administrador que añada uno en Ajustes → Voz y conectividad.",
+    "link_hint_turn": "Hay un servidor de retransmisión (TURN) configurado, pero el enlace falló igualmente. Pide a un administrador que lo pruebe en Ajustes → Voz y conectividad. Un cortafuegos estricto o una VPN en cualquiera de los dos lados también puede bloquearlo.",
     "requesting_stream": "Solicitando transmisión…",
     "join": "🎤 Unirse al chat de voz",
     "join_ctx": "Unirse al chat de voz",

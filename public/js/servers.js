@@ -535,6 +535,49 @@ class ServerManager {
     });
   }
 
+  /** Listed servers that answer with the same fingerprint at different
+   *  hostnames: most likely one server at two addresses (it moved, or has a
+   *  second domain). getAll() never hides these on its own, because a
+   *  fingerprint is self-reported, so the person is asked instead. Returns
+   *  the pairs not answered yet: [{ first, second, key }]. */
+  sameServerPairs(currentOrigin) {
+    const asked = this._loadSamePairsAsked();
+    const firstByFingerprint = new Map();
+    const pairs = [];
+    for (const s of this.otherServers(currentOrigin)) {
+      const fp = s.status.online === true ? s.status.fingerprint : null;
+      if (!fp || s.duplicateOf) continue;
+      const first = firstByFingerprint.get(fp);
+      if (!first) { firstByFingerprint.set(fp, s); continue; }
+      const key = [first.url, s.url].sort().join(' ');
+      if (!asked.has(key)) pairs.push({ first, second: s, key });
+    }
+    return pairs;
+  }
+
+  _loadSamePairsAsked() {
+    try {
+      return new Set(JSON.parse(localStorage.getItem('haven_same_server_asked') || '[]'));
+    } catch { return new Set(); } // unreadable: ask again
+  }
+
+  /** Remember that the person answered for this pair, so it is not asked again. */
+  markSamePairAsked(key) {
+    const asked = this._loadSamePairsAsked();
+    asked.add(key);
+    localStorage.setItem('haven_same_server_asked', JSON.stringify([...asked].slice(-50)));
+  }
+
+  /** An address that only means something on the machine it was added on:
+   *  localhost and the loopback range. It never travels in the synced list,
+   *  as a server or as a removal: on another device it points at nothing (or
+   *  at a different server), and removing that dead entry there used to take
+   *  the real server off the machine it lives on. */
+  _isThisMachineOnly(url) {
+    const h = (this._hostnameOf(url) || '').replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\./.test(h);
+  }
+
   /** Loopback, .local and private network addresses. */
   _isLocalHost(host) {
     if (!host) return false;
@@ -764,7 +807,7 @@ class ServerManager {
       const here = this._normalizeUrl(typeof location !== 'undefined' ? location.origin : '');
       const held = new Map();
       for (const [url, at] of remoteGone) {
-        if (url === here) continue;
+        if (url === here || this._isThisMachineOnly(url)) continue;
         const local = this.servers.find(s => this._normalizeUrl(s.url) === url);
         // Added again by hand since it was removed: the server stays.
         if (local && (Number(local.keptAt) || 0) > at) continue;
@@ -794,6 +837,8 @@ class ServerManager {
       for (const rs of remoteServers) {
         const normalizedUrl = this._normalizeUrl(rs.url);
         if (!normalizedUrl || localUrls.has(normalizedUrl) || this.desktopRemoved.has(normalizedUrl)) continue;
+        // Another device's localhost is not a server on this one.
+        if (this._isThisMachineOnly(normalizedUrl)) continue;
         const kept = Number(rs.keptAt) || 0;
         if (remoteGone.has(normalizedUrl) && kept <= remoteGone.get(normalizedUrl)) continue;
         if (removed.has(rs.url) && rs.url !== normalizedUrl) continue;
@@ -821,8 +866,10 @@ class ServerManager {
       //    servers the stored list lacks, or other removals
       let differs = !blob || removedHere > 0;
       for (const ls of this.servers) {
-        if (!remoteUrls.has(this._normalizeUrl(ls.url))) differs = true;
+        if (!this._isThisMachineOnly(ls.url) && !remoteUrls.has(this._normalizeUrl(ls.url))) differs = true;
       }
+      // A stored list from before this rule still carries localhost: clean it.
+      if (remoteServers.some(rs => this._isThisMachineOnly(rs.url))) differs = true;
       const outGone = this._removalsToShare();
       if (outGone.length !== remoteGone.size || outGone.some(g => remoteGone.get(g.removed) !== g.at)) differs = true;
       if (differs) {
@@ -868,13 +915,13 @@ class ServerManager {
       const url = this._normalizeUrl(s.url);
       if (out.has(url) && (Number(s.keptAt) || 0) > out.get(url)) out.delete(url);
     }
-    return [...out].map(([removed, at]) => ({ removed, at }))
+    return [...out].filter(([url]) => !this._isThisMachineOnly(url)).map(([removed, at]) => ({ removed, at }))
       .sort((a, b) => b.at - a.at).slice(0, 200);
   }
 
   async _pushToServer(token, wrappingHex) {
     try {
-      const payload = JSON.stringify(this.servers.map(s => {
+      const payload = JSON.stringify(this.servers.filter(s => !this._isThisMachineOnly(s.url)).map(s => {
         const out = { url: s.url, name: s.name, icon: s.icon, iconData: s.iconData || null, addedAt: s.addedAt };
         if (s.customName) out.customName = true;
         if (s.customIcon) out.customIcon = true;

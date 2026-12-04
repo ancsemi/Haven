@@ -903,6 +903,7 @@ _listenPresenceAndVoice() {
     this._revertPendingChannelToggle();
     this._restoreRefusedDraft(msg);
     /^You are in a timeout/.test(msg) && (this._forumRestoreDraft?.(), this._showTimeoutNotice(msg));
+    this._noticeRefusal?.(msg);
     this._showToast(msg, 'error');
   });
 
@@ -911,6 +912,7 @@ _listenPresenceAndVoice() {
   // The notice itself follows as an error-msg.
   this.socket.on('automod-refused', (data) => {
     const surface = data && data.surface;
+    if (surface === 'edit') return void this._reopenRefusedEdit?.();
     if (surface !== 'message' && surface !== 'dm') return;
     this._restoreRefusedDraft(null, true);
     this._forumRestoreDraft?.();
@@ -926,6 +928,7 @@ _listenPresenceAndVoice() {
       : t('automod.new_account_wait_minutes', { n });
     this._restoreRefusedDraft(null, true);
     this._forumRestoreDraft?.();
+    this._noticeRefusal?.(msg);
     this._showToast(msg, 'error');
   });
 

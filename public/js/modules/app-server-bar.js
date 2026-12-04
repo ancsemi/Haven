@@ -841,6 +841,50 @@ _renderServerBar() {
   // known badge state so dots don't vanish until the next IPC event. (#5300)
   if (this._lastServerBadges) this._updateServerBadgeDots(this._lastServerBadges);
   this._applyServerMuteMarks?.();
+  this._askAboutSameServer();
+},
+
+// One server listed at two addresses (it moved, or has a second domain) shows
+// twice. Servers say who they are themselves, so a matching answer never
+// hides one on its own (servers.js getAll): the person picks the address to
+// keep. Asked once per pair; closing the question leaves it for next time.
+async _askAboutSameServer() {
+  if (this._sameServerAsking || this._sameServerLater) return;
+  const manager = this.serverManager;
+  const pair = manager.sameServerPairs(window.location.origin)[0];
+  if (!pair) return;
+  this._sameServerAsking = true;
+  try {
+    const host = (s) => manager._hostnameOf(s.url) || s.url;
+    const choice = await this._askChoice(
+      t('servers.same_title'),
+      t('servers.same_message', { name: pair.first.name, a: host(pair.first), b: host(pair.second) }),
+      [
+        { id: 'first', label: t('servers.same_keep', { address: host(pair.first) }) },
+        { id: 'second', label: t('servers.same_keep', { address: host(pair.second) }) },
+        { id: 'both', label: t('servers.same_keep_both') },
+      ]
+    );
+    if (choice === null) { this._sameServerLater = true; return; }
+    manager.markSamePairAsked(pair.key);
+    if (choice === 'both') return;
+    const drop = choice === 'first' ? pair.second : pair.first;
+    const done = () => {
+      this._renderServerBar();
+      this._showToast(t('toasts.server_removed'), 'success');
+      this._pushServerListToServer();
+    };
+    if (manager.desktopAsksFor(drop.url)) {
+      if (await manager.removeThroughDesktop(drop.url)) done();
+    } else {
+      manager.remove(drop.url);
+      done();
+    }
+  } catch (err) {
+    console.warn('[Servers] could not sort out a server listed twice', err);
+  } finally {
+    this._sameServerAsking = false;
+  }
 },
 
 };

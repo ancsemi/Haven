@@ -349,6 +349,14 @@ _listenFeatureEvents() {
   });
   this.socket.on('bot-updated', (msg) => {
     this._showToast(msg, 'success');
+    // The toast is at the top of the screen; say it on the button too, where
+    // the person is looking. The panel was just redrawn, so this is the new button.
+    const saveBtn = document.getElementById('bot-detail-save');
+    if (saveBtn) {
+      const label = saveBtn.textContent;
+      saveBtn.textContent = t('modals.bot_mgmt.saved');
+      setTimeout(() => { if (saveBtn.isConnected) saveBtn.textContent = label; }, 2000);
+    }
   });
 },
 
