@@ -636,6 +636,13 @@
     "pinned_by": "Pinned by {{user}}"
   },
   "voice": {
+    "no_path": "You and {{name}} are in the call but cannot hear each other: your networks are blocking the direct connection voice needs.",
+    "no_path_with_turn": "You and {{name}} are in the call but cannot hear each other: no voice connection could be made, even through this server's TURN relay.",
+    "no_path_someone": "someone",
+    "no_path_admin_add_turn": "Adding a TURN server fixes this for everyone.",
+    "no_path_admin_check_turn": "Check that the TURN server is running and its address, username and password are right.",
+    "no_path_ask_admin": "Ask this server's admin to add a TURN server in Settings, Admin, Voice & Connectivity.",
+    "no_path_open_settings": "Open the setting",
     "requesting_stream": "Requesting stream…",
     "join": "🎤 Join Voice",
     "join_ctx": "Join Voice",
@@ -4070,6 +4077,7 @@
       "copy_url_title": "Copy URL",
       "token_label": "Token",
       "save_btn": "Save Changes",
+      "saved": "✅ Saved",
       "delete_btn": "Delete",
       "create_title": "Create Webhook",
       "create_name_prompt": "Enter webhook name:",
@@ -4790,6 +4798,10 @@
     "sync_updated": "Server list updated: {{added}} added, {{removed}} removed, {{renamed}} renamed",
     "sync_failed": "Sync failed",
     "same_server_as": "Same server as {{name}}",
+    "same_title": "Same server, listed twice",
+    "same_message": "{{name}} is in your server list at two addresses, {{a}} and {{b}}. They are the same server. Which one do you want to keep?",
+    "same_keep": "Keep {{address}}",
+    "same_keep_both": "Keep both",
     "desktop_not_changed": "Haven Desktop did not make that change"
   },
   "common": {

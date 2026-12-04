@@ -869,18 +869,7 @@ _bindChannelMenu() {
       document.getElementById('webhook-copy-url-btn').textContent = '✅ ' + t('common.copied');
       setTimeout(() => { document.getElementById('webhook-copy-url-btn').textContent = '📋 ' + t('common.copy'); }, 2000);
     };
-    navigator.clipboard.writeText(urlEl.value).then(markCopied).catch(() => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = urlEl.value;
-        ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-        document.body.appendChild(ta);
-        ta.focus(); ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        markCopied();
-      } catch { /* could not copy */ }
-    });
+    this._copyText(urlEl.value, markCopied);
   });
   document.getElementById('webhook-close-btn')?.addEventListener('click', () => {
     document.getElementById('webhook-modal').style.display = 'none';
