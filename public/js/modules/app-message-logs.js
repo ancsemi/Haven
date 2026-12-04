@@ -58,7 +58,9 @@ _setupMessageLogs() {
   const esc = (v) => this._escapeHtml(String(v ?? ''));
   const time = (iso) => {
     if (!iso) return '';
-    try { return this._fmtDateTime(new Date(iso.endsWith('Z') ? iso : iso + 'Z')); } catch { return iso; }
+    const date = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
+    // A stamp that does not parse is shown as it was stored.
+    return Number.isNaN(date.getTime()) ? iso : this._fmtDateTime(date);
   };
   // Stored text as it was, with file links and bare upload paths shortened
   // to the file's name; the files themselves are shown below.

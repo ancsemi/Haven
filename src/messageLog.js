@@ -126,9 +126,13 @@ function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
       if (!subscribers.size) return;
       const at = new Date().toISOString();
       const text = this.textAllowed();
+      // Callers pass the whole signed-in user; a bot gets only who it was.
+      let who = null;
+      if (by && by.webhook) who = { webhook: by.webhook };
+      else if (by) who = { id: by.id, username: by.username, displayName: by.displayName || by.username };
       for (const { channel, rows } of snapshot.groups) {
         send('mod-message-deleted', channel, () => ({
-          channel: channelOut(channel), by: by || null, how: how || null, at, textIncluded: text,
+          channel: channelOut(channel), by: who, how: how || null, at, textIncluded: text,
           messages: rows.map(r => (text ? { ...messageOut(r), content: r.content } : messageOut(r))),
         }));
       }
