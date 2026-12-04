@@ -1390,6 +1390,7 @@
       "select_file": "Select an image file",
       "enter_name": "Enter an emoji name: 2 to 32 letters or digits in any script, _ or -, no spaces",
       "too_large": "Emoji file too large (max {{max}} KB)",
+      "crop_blocked": "Your browser's fingerprinting protection blocks cropping here, so the picture will be uploaded whole. A square picture works best.",
       "uploading": "Uploading emoji…",
       "uploaded": "Emoji :{{name}}: uploaded!",
       "uploading_one": "Uploading {{count}} emoji…",
