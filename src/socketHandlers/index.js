@@ -2429,6 +2429,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       nativeSignalGlobal: { max: 12000, windowMs: 10000 },
       screenLifecycle: { max: 12, windowMs: 10000 },
       screenRecovery: { max: 12, windowMs: 10000 },
+      linkState: { max: 57, windowMs: 10000 },
       // Search is far heavier than the typing/presence traffic the event
       // bucket was sized for (FTS MATCH + count(*) + joins across every
       // channel you're in), so it gets its own tighter per-account cap on
@@ -2532,6 +2533,10 @@ function setupSocketHandlers(io, db, opts = {}) {
       }
       if (eventName === 'request-screen-renegotiate' || eventName === 'request-video-keyframe') {
         if (floodCheck('screenRecovery')) return;
+        return next();
+      }
+      if (eventName === 'voice-link-state') {
+        if (floodCheck('linkState')) return;
         return next();
       }
       if (FLOOD_EXEMPT.has(eventName)) return next();

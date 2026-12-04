@@ -478,17 +478,42 @@ _bindMemberSearch() {
   });
 },
 
-_copyTextFallback(text, onCopied) {
+// Copy text for a button. Haven Desktop's own clipboard first (the page's
+// clipboard write is refused there), then the browser's clipboard API (absent
+// on a plain http address), then the older select-and-copy. Says so when none
+// of them worked, so a copy button never fails without a word.
+async _copyText(text, onCopied) {
   try {
-    const ta = document.createElement('textarea');
+    const res = await window.havenDesktop?.clipboardWriteText?.(text);
+    if (res?.ok) return onCopied?.();
+  } catch (err) {
+    console.warn('[copy] the desktop clipboard refused, trying the browser:', err.message);
+  }
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('no clipboard api');
+    await navigator.clipboard.writeText(text);
+    return onCopied?.();
+  } catch {
+    // Expected on http and in the desktop app: the older way is next.
+    if (!this._copyTextFallback(text, onCopied)) this._showToast?.(t('common.copy_failed'), 'error');
+  }
+},
+
+_copyTextFallback(text, onCopied) {
+  let copied = false;
+  const ta = document.createElement('textarea');
+  try {
     ta.value = text;
     ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
     document.body.appendChild(ta);
     ta.focus(); ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    onCopied?.();
-  } catch { /* could not copy */ }
+    copied = document.execCommand('copy');
+  } catch (err) {
+    console.warn('[copy] the browser refused to copy:', err.message);
+  }
+  ta.remove();
+  if (copied) onCopied?.();
+  return copied;
 },
 
 // ═══════════════════════════════════════════════════════

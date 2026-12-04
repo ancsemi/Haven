@@ -295,10 +295,32 @@ _bindVoiceControls() {
     this._updateChannelVoiceIndicators?.();
   };
 
+  this.voice.onLinkChange = (userId, down) => this._onVoiceLink(userId, down);
   // Surface a STUN/connectivity failure so external-network users aren't left
   // staring at "ICE: Connecting..." with no clue why (#5399).
   this.voice.onConnectivityWarning = (msg) => {
     this._showToast(msg, 'error', null, 12000);
+  };
+
+  // Connected to the call but no voice path to someone: say why there is no
+  // sound and what fixes it, instead of leaving two people talking into
+  // silence. One notice per five minutes, however many people it is true for.
+  this.voice.onNoMediaPath = (userId, { username, hasTurn }) => {
+    const now = Date.now();
+    if (this._noMediaPathAt && now - this._noMediaPathAt < 5 * 60 * 1000) return;
+    this._noMediaPathAt = now;
+    const name = username || t('voice.no_path_someone');
+    const isAdmin = !!this.user?.isAdmin;
+    const why = t(hasTurn ? 'voice.no_path_with_turn' : 'voice.no_path', { name });
+    const fix = t(isAdmin ? (hasTurn ? 'voice.no_path_admin_check_turn' : 'voice.no_path_admin_add_turn') : 'voice.no_path_ask_admin');
+    const action = isAdmin ? {
+      label: t('voice.no_path_open_settings'),
+      onClick: () => {
+        document.getElementById('open-settings-btn')?.click();
+        setTimeout(() => document.querySelector('.settings-nav-item[data-target="section-connectivity"]')?.click(), 150);
+      },
+    } : null;
+    this._showToast(`${why} ${fix}`, 'error', action, 30000);
   };
 
   // Wire up talking indicator
@@ -318,6 +340,34 @@ _bindVoiceControls() {
   this._startVoiceUiReconciler?.();
 
   this._redirectFileVideoFullscreen();
+},
+
+_linkName(userId) {
+  const name = this.voice.peerName(userId);
+  return this._getNickname(userId, name) || name || t('voice.someone');
+},
+_onVoiceLink(userId, down) {
+  if (down) this._showToast(t('voice.link_down', { name: this._linkName(userId) }), 'error', { label: t('voice.link_details'), onClick: () => this._showVoiceLinkDetails(userId) }, 17000);
+  this._markLinkTiles(userId);
+  if (this._lastVoiceUsers) this._renderVoiceUsers(this._lastVoiceUsers);
+  this._updateChannelVoiceIndicators?.();
+},
+_showVoiceLinkDetails(userId) {
+  const name = this._linkName(userId);
+  const details = this.voice.linkDetails(userId);
+  return this._alert([t('voice.link_down', { name }), t(details.local ? 'voice.link_local' : 'voice.link_remote', { name }), t('voice.link_state', details), t('voice.link_routes', details), t(details.turn ? 'voice.link_hint_turn' : 'voice.link_hint_no_turn')].join('\n\n'));
+},
+_markLinkTiles(userId) {
+  for (const tile of [`screen-tile-${userId}`, `webcam-tile-${userId}`].map(id => document.getElementById(id)).filter(Boolean)) {
+    tile.querySelector('.stream-link-down')?.remove();
+    if (!this.voice.linkDown?.has(userId)) continue;
+    const note = document.createElement('button');
+    note.type = 'button';
+    note.className = 'stream-link-down';
+    note.textContent = `⚠️ ${t('voice.link_down', { name: this._linkName(userId) })}`;
+    note.addEventListener('click', (e) => { e.stopPropagation(); this._showVoiceLinkDetails(userId); });
+    tile.appendChild(note);
+  }
 },
 
 _redirectFileVideoFullscreen() {

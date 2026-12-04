@@ -754,6 +754,7 @@ Copy the tunnel URL and send it to your friends. That's it: no port forwarding, 
 | Tunnel shows "502 Bad Gateway" | Make sure Haven is running before enabling the tunnel |
 | URL changes every restart | Normal for quick tunnels. Use a named tunnel + custom domain for permanence |
 | "Connection refused" in tunnel logs | Haven isn't running on port 3000, or it's running HTTP instead of HTTPS |
+| Voice shows people talking but nobody hears anything | The tunnel carries chat, not voice. Voice goes directly between the people in the call, and when their routers block that, there is no sound even though everything else works. Add a TURN server under **Settings → Admin → Voice & Connectivity (STUN/TURN)** so voice has a path that always works |
 
 ---
 

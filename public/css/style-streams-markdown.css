@@ -282,6 +282,9 @@ video:-webkit-full-screen {
   margin: 0 !important;
 }
 
+.voice-link-badge { background: none; border: 0; padding: 0; cursor: pointer; font-size: 0.75rem; line-height: 1; }
+.stream-link-down { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 5; width: max-content; max-width: 90%; background: rgba(0, 0, 0, 0.85); color: #fff; border: 1px solid #faa61a; border-radius: 0.375rem; padding: 0.5rem 0.75rem; font-size: 0.75rem; cursor: pointer; }
+
 .screen-share-tile-label {
   position: absolute;
   bottom: 4px;
