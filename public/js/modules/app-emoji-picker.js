@@ -1088,17 +1088,18 @@ _showFullReactionPicker(msgEl, msgId, quickPicker) {
     const lowerFilter = filter ? filter.toLowerCase() : '';
     const favorites = lowerFilter ? [] : this._getEmojiFavorites().filter(e => !/^:[^:]+:$/.test(e) || this._findNamedEmoji(e.slice(1, -1)));
     if (favorites.length) addSection(t('emoji.categories.favorites'), favorites);
-    for (const [category, emojis] of Object.entries(this.emojiCategories)) {
-      const matching = lowerFilter
-        ? emojis.filter(e => this._emojiSearchScore(e, filter) >= 0 || category.toLowerCase().includes(lowerFilter))
-        : emojis;
-      if (matching.length) addSection(t(`emoji.categories.${category.toLowerCase()}`) || category, matching);
-    }
+    // This server's own emojis come before the standard ones (#5985).
     if (this.customEmojis && this.customEmojis.length > 0) {
       const customMatching = lowerFilter
         ? this.customEmojis.filter(e => e.name.toLowerCase().includes(lowerFilter) || 'custom'.includes(lowerFilter))
         : this.customEmojis;
       if (customMatching.length > 0) addSection(t('emoji.categories.custom'), customMatching.map(ce => `:${ce.name}:`));
+    }
+    for (const [category, emojis] of Object.entries(this.emojiCategories)) {
+      const matching = lowerFilter
+        ? emojis.filter(e => this._emojiSearchScore(e, filter) >= 0 || category.toLowerCase().includes(lowerFilter))
+        : emojis;
+      if (matching.length) addSection(t(`emoji.categories.${category.toLowerCase()}`) || category, matching);
     }
     if (!grid.firstChild) {
       const none = document.createElement('p');
