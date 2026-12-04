@@ -6,9 +6,9 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.32.7001';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.32.7002';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.32.5';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.32.7600';
 import UIBindMethods   from './modules/app-ui.js?v=4.32.7';
-import ComposerMethods from './modules/app-composer.js?v=4.29.72';
+import ComposerMethods from './modules/app-composer.js?v=4.32.7600';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
 import DraftMethods from './modules/app-drafts.js?v=4.29.94';
 import WhatsNewMethods from './modules/app-whats-new.js?v=4.27.25';
@@ -16,10 +16,10 @@ import ComposerListMethods from './modules/app-composer-lists.js?v=4.22.22';
 import ChannelMenuMethods from './modules/app-channel-menu.js?v=4.32.7';
 import VoiceControlMethods from './modules/app-voice-controls.js?v=4.32.12';
 import MediaGalleryMethods from './modules/app-media-gallery.js?v=4.31.59';
-import MessageActionMethods from './modules/app-message-actions.js?v=4.32.7101';
+import MessageActionMethods from './modules/app-message-actions.js?v=4.32.7600';
 import PipPanelMethods from './modules/app-pip-panels.js?v=4.32.3';
 import PeopleMethods from './modules/app-people.js?v=4.31.717';
-import SettingsMethods from './modules/app-settings.js?v=4.29.95';
+import SettingsMethods from './modules/app-settings.js?v=4.32.7600';
 import AdminControlMethods from './modules/app-admin-controls.js?v=4.27.52';
 import AdminReauthMethods from './modules/app-admin-reauth.js?v=4.23.8';
 import ExtensionUpdateMethods from './modules/app-extension-updates.js?v=4.17.18';
@@ -39,7 +39,7 @@ import SoundMethods from './modules/app-sounds.js?v=4.25.23';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.31.7312';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
-import ContextMethods  from './modules/app-context.js?v=4.31.7318';
+import ContextMethods  from './modules/app-context.js?v=4.32.7600';
 import ChannelMethods  from './modules/app-channels.js?v=4.32.7005';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.31.795';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
@@ -50,7 +50,7 @@ import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.31.7440';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.31.790';
-import MessageToolMethods from './modules/app-message-tools.js?v=4.32.7102';
+import MessageToolMethods from './modules/app-message-tools.js?v=4.32.7600';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.29.40';
 import UnthreadMethods from './modules/app-unthread.js?v=4.29.40';
 import UserMethods     from './modules/app-users.js?v=4.31.718';
@@ -64,11 +64,11 @@ import MusicMethods from './modules/app-music.js?v=4.27.17';
 import MusicFileMethods from './modules/app-music-file.js?v=4.27.49';
 import MusicKeyMethods from './modules/app-music-keys.js?v=4.24.19';
 import UtilityMethods  from './modules/app-utilities.js?v=4.31.7314';
-import MessageContentMethods from './modules/app-message-content.js?v=4.32.7007';
+import MessageContentMethods from './modules/app-message-content.js?v=4.32.7600';
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.31.7316';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
 import ThreadMethods from './modules/app-threads.js?v=4.31.3';
-import AdminMethods    from './modules/app-admin.js?v=4.31.7440';
+import AdminMethods    from './modules/app-admin.js?v=4.32.7600';
 import BrandingMethods from './modules/app-branding.js?v=4.29.19';
 import MembersAdminMethods from './modules/app-members-admin.js?v=4.31.7401';
 import AutocompleteMethods from './modules/app-autocomplete.js?v=4.29.14';
@@ -76,11 +76,12 @@ import StatusMethods from './modules/app-status.js?v=4.29.2';
 import DiscordImportMethods from './modules/app-discord-import.js?v=4.27.52';
 import RoleMethods from './modules/app-roles.js?v=4.29.95';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.29.95';
-import ModerationMethods from './modules/app-moderation.js?v=4.32.1';
+import ModerationMethods from './modules/app-moderation.js?v=4.32.7600';
+import MessageLogMethods from './modules/app-message-logs.js?v=4.32.7600';
 import PlatformMethods from './modules/app-platform.js?v=4.27.49';
-import SearchMethods   from './modules/app-search.js?v=4.31.797';
+import SearchMethods   from './modules/app-search.js?v=4.32.7600';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
-import ForumMethods    from './modules/app-forum.js?v=4.32.7008';
+import ForumMethods    from './modules/app-forum.js?v=4.32.7600';
 import ForumBlogMethods from './modules/app-forum-blog.js?v=4.26.4';
 import ForumVoteMethods from './modules/app-forum-votes.js?v=4.24.3';
 import ForumPictureVoteMethods from './modules/app-forum-picture-votes.js?v=4.24.3';
@@ -96,10 +97,10 @@ import MemberDefaultsMethods from './modules/app-member-defaults.js?v=4.31.7420'
 import DesktopActivityMethods from './modules/app-desktop-activity.js?v=4.29.68';
 import LoginBrandingMethods from './modules/app-login-branding.js?v=4.27.4';
 import MessageHighlightMethods from './modules/app-message-highlights.js?v=4.22.2';
-import BotComponentMethods from './modules/app-bot-components.js?v=4.32.4';
-import BotAccountMethods from './modules/app-bot-accounts.js?v=4.32.7';
+import BotComponentMethods from './modules/app-bot-components.js?v=4.32.7600';
+import BotAccountMethods from './modules/app-bot-accounts.js?v=4.32.7600';
 import MessageGroupingMethods from './modules/message-grouping.js?v=4.25.1';
-import ModCaseMethods from './modules/app-mod-cases.js?v=4.22.14';
+import ModCaseMethods from './modules/app-mod-cases.js?v=4.32.7600';
 import BlockedNameMethods from './modules/app-blocked-names.js?v=4.29.15';
 import CallSettingsMethods from './modules/app-call-settings.js?v=4.29.77';
 import MasterVolumeMethods from './modules/app-master-volume.js?v=4.29.71';
@@ -119,7 +120,7 @@ import BadgeMethods from './modules/app-badges.js?v=4.24.15';
 import SilentMethods from './modules/app-silent.js?v=4.24.32';
 import ReplyPingMethods from './modules/app-reply-ping.js?v=4.29.61';
 import MentionsMethods from './modules/app-mentions.js?v=4.31.780';
-import SettingsPageMethods from './modules/app-settings-pages.js?v=4.29.776';
+import SettingsPageMethods from './modules/app-settings-pages.js?v=4.32.7600';
 import EmojiChooseMethods from './modules/app-emoji-choose.js?v=4.31.7317';
 import { startGlyphIcons } from './modules/glyph-icons.js?v=4.27.36';
 import { createCallSettings } from './modules/call-settings.js?v=4.29.77';
@@ -465,6 +466,7 @@ class HavenApp {
     this._setupDiscordImport();
     this._setupServerTemplates();
     this._setupAuditLog();
+    this._setupMessageLogs();
     this._setupBlockedNames();
     this._initRoleManagement();
     this._initPermMatrix();
@@ -687,6 +689,7 @@ Object.assign(HavenApp.prototype,
   RoleMethods,
   RoleAssignMethods,
   ModerationMethods,
+  MessageLogMethods,
   PlatformMethods,
   SearchMethods,
   FerryMethods,

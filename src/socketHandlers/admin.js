@@ -17,6 +17,7 @@ const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
 const { reachableChannel } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
 const readAuditLog = require('../db/auditLog');
+const { searchMembers } = require('../db/memberSearch');
 
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
@@ -170,7 +171,7 @@ module.exports = function register(socket, ctx) {
       'automod_link_min_account_hours', 'automod_new_account_post_minutes', 'automod_scan_edits', 'automod_scan_profile',
       'automod_scan_dms', 'automod_block_ip_urls', 'automod_block_punycode',
       'automod_block_obfuscated', 'automod_preview_allowlist_only', 'automod_escalation',
-      'automod_ban_ip', 'automod_log_channel', 'automod_words',
+      'automod_ban_ip', 'automod_words',
       'role_gate_notice', // TEMPORARY (#5649): one-time admin notice, remove after the 4.8.x cycle
       'voice_force_relay',
       // Large Server Setup: the voice relay (src/voiceRelay)
@@ -178,6 +179,8 @@ module.exports = function register(socket, ctx) {
       'media_proxy_enabled', // (v3.43.0) server-side fetch + cache for remote images
       'fcm_enabled', // admin gate for Google FCM mobile push; off = FCM sends skipped (web-push unaffected)
       'fcm_hide_content',
+      'message_log_days', // days deleted and edited messages are kept for moderators (src/messageLogStore.js)
+      'audit_events_channel', // channel code every audit log entry is posted to (src/auditEvents.js)
       'member_list_needs_permission', // View Channel Members also hides the sidebar, @ list and new DMs (#5931)
       'unicode_emoji_auto_update' // monthly refresh of the built-in emoji set from unicode.org, opt-in
     ];
@@ -204,6 +207,10 @@ module.exports = function register(socket, ctx) {
     if (key === 'media_proxy_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'fcm_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'fcm_hide_content' && !['true', 'false'].includes(value)) return;
+    if (key === 'message_log_days') {
+      const n = parseInt(value, 10);
+      if (!Number.isInteger(n) || n < 0 || n > 90 || String(n) !== value) return socket.emit('error-msg', 'Logging keeps messages for 0 to 90 days.');
+    }
     if (key === 'member_list_needs_permission' && !['true', 'false'].includes(value)) return;
     if (key === 'unicode_emoji_auto_update' && !['true', 'false'].includes(value)) return;
     if (key === 'automod_link_mode' && !['off', 'allowlist', 'blocklist'].includes(value)) return;
@@ -216,7 +223,7 @@ module.exports = function register(socket, ctx) {
     }
     if (key === 'automod_link_min_account_hours') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 8760) return; }
     if (key === 'automod_new_account_post_minutes') { const n = parseInt(value, 10); if (!Number.isInteger(n) || n < 0 || n > 10080 || String(n) !== String(value).trim()) return; }
-    if (key === 'automod_log_channel' && value && !/^[a-f0-9]{8}$/i.test(value)) return;
+    if (key === 'audit_events_channel' && value && !/^[a-f0-9]{8}$/i.test(value)) return;
     if (key === 'role_gate_notice' && !['0', '1'].includes(value)) return;
     // Word groups (#5614): stored normalised, so a hand-edited or oversized
     // payload never reaches the matcher.
@@ -238,6 +245,7 @@ module.exports = function register(socket, ctx) {
     // and say why rather than silently breaking voice for the whole server.
     // The relay opens network ports on the host, so it is the admin's alone.
     if (key.startsWith('voice_relay_') && !socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can change the voice relay.');
+    if ((key === 'message_log_days' || key === 'audit_events_channel') && !socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can change logging.');
     if (key === 'voice_relay_mode' && !state.voiceRelay?.MODES.includes(value)) return;
     if (key === 'voice_relay_port') {
       const n = parseInt(value, 10);
@@ -1505,10 +1513,27 @@ module.exports = function register(socket, ctx) {
     const canView = isAdmin || userHasPermission(socket.user.id, 'view_audit_log');
     if (!canView) return cb({ error: 'Permission denied' });
     try {
-      cb(await readAuditLog(db.async || db, opts, isAdmin));
+      cb(await readAuditLog(db.async || db, opts, socket.user));
     } catch (err) {
       console.error('get-audit-log error:', err);
       cb({ error: 'Failed to load audit log' });
+    }
+  });
+
+  // Members for the log filters, as someone types: part of a username or
+  // display name, or with idOnly the start of an id. Deleted accounts the
+  // logs still name come after, by their stored username and id.
+  socket.on('search-members', (data, cb) => {
+    if (typeof cb !== 'function') return;
+    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'view_audit_log')) return cb({ error: 'Permission denied' });
+    const query = typeof data?.query === 'string' ? data.query.trim().toLowerCase().slice(0, 40) : '';
+    const idOnly = !!data?.idOnly;
+    if (!query || (idOnly && !/^\d+$/.test(query))) return cb({ results: [] });
+    try {
+      cb({ results: searchMembers(db, query, idOnly) });
+    } catch (err) {
+      console.error('search-members error:', err);
+      cb({ error: 'Search failed' });
     }
   });
 

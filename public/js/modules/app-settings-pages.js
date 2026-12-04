@@ -15,7 +15,8 @@ const SETTINGS_PAGES = {
   admin: [
     ['server', '🏠', 'settings.pages.server', 'Server', ['section-branding', 'section-channel-types', 'section-custom-tos', 'section-presence', 'section-update', 'section-extension-updates']],
     ['people', '👥', 'settings.pages.people', 'People & roles', ['section-members', 'section-roles', 'section-badges', 'section-guests', 'section-whitelist', 'section-invite']],
-    ['safety', '🛡️', 'settings.pages.safety', 'Safety', ['section-moderation', 'section-automod', 'section-security', 'section-modmode', 'section-audit-log']],
+    ['safety', '🛡️', 'settings.pages.safety', 'Safety', ['section-moderation', 'section-automod', 'section-security', 'section-modmode']],
+    ['audit', '📜', 'settings.pages.audit', 'Audit Log', ['section-audit-log', 'section-logging', 'section-message-logs', 'section-audit-events']],
     ['content', '😎', 'settings.pages.content', 'Content', ['section-emojis', 'section-stickers', 'section-gifs', 'section-sounds-admin', 'section-tags-admin', 'section-uploads', 'section-cleanup']],
     ['network', '📡', 'settings.pages.network', 'Network & scale', ['section-connectivity', 'section-large-server', 'section-tunnel']],
     ['tools', '🤖', 'settings.pages.tools', 'Bots & data', ['section-bots', 'section-bot-accounts', 'section-ferry', 'section-import', 'section-backup', 'section-template']]

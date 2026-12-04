@@ -876,6 +876,11 @@ _askSelfDestruct() {
   if (!modal || !input) return Promise.resolve(null);
   input.value = '';
   error.style.display = 'none';
+  // While deletions are logged, the message stays with moderators after it goes.
+  const logging = document.getElementById('sd-logging');
+  if (logging) {
+    this._retentionNotice('timer').then((note) => { logging.textContent = note; logging.style.display = note ? '' : 'none'; });
+  }
   this._setSelfDestructUnit('minutes');
   this._updateSelfDestructPreview();
   modal.style.display = 'flex';

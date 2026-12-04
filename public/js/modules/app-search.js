@@ -832,7 +832,7 @@ _searchShowContextMenu(e, item) {
     if (action === 'copy-link') {
       this._copyChannelLink(code, msgId);
     } else if (action === 'delete') {
-      if (await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
+      if (await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', this._inDmChannel(code)), { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
         // Row removal is driven by the server's message-deleted broadcast, so
         // it only disappears on a confirmed delete. (search-overhaul phase 3)
         this.socket.emit('delete-message', { messageId: msgId, channelCode: code });

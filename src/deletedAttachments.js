@@ -7,6 +7,8 @@
 // nothing that was deleted sits on the disk forever. It runs on its own clock,
 // whether or not the admin has auto-cleanup switched on.
 
+const { PRESERVED_FILES_SQL } = require('./messageLogStore');
+
 const DEFAULT_DELETED_RETENTION_DAYS = 7;
 const MAX_DELETED_RETENTION_DAYS = 3650;
 
@@ -24,7 +26,8 @@ function resolveDeletedRetentionDays(raw) {
 /**
  * Removes for good every deleted attachment that has been waiting longer
  * than `retentionDays`, counted from its deletion, as the media index
- * records it. `storage` is src/storage. Returns the number of files removed.
+ * records it, except the files of a message a moderator preserved in the
+ * message log. `storage` is src/storage. Returns the number of files removed.
  * A file that cannot be removed is skipped, so one locked file cannot stop
  * the sweep, and is tried again next run.
  */
@@ -32,7 +35,8 @@ async function purgeDeletedAttachments(db, storage, retentionDays, now = Date.no
   const days = resolveDeletedRetentionDays(retentionDays);
   const cutoff = new Date(now - days * 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
   const rows = db.prepare(`SELECT rel_path FROM media_objects
-                           WHERE state = 'deleted' AND COALESCE(deleted_at, created_at) < ?`).all(cutoff);
+                           WHERE state = 'deleted' AND COALESCE(deleted_at, created_at) < ?
+                           AND rel_path NOT IN (${PRESERVED_FILES_SQL})`).all(cutoff);
   let removed = 0;
   let failed = 0;
   let firstError = '';

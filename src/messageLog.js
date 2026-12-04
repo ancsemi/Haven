@@ -1,0 +1,170 @@
+'use strict';
+
+// Deleted and edited messages in server channels: kept for moderators while
+// the Logging settings say so (src/messageLogStore.js), and sent to bot
+// accounts that follow them. A bot with View Audit Log and "Stream audit
+// log events" on subscribes and hears of every delete and edit in a channel
+// it can read: which message, whose, who did it and when. The text comes too
+// only while Haven is logging messages: what was deleted, and the text
+// before and after an edit. DMs and groups never.
+//
+// A handler takes a snapshot of what it is about to delete or edit
+// (capture, captureEdit), makes the change, and only then hands the
+// snapshot over (deleted, edited), so a change that failed is never kept or
+// sent. Thread replies that go with a deleted message are in its snapshot.
+// With no bot listening and logging off nothing is read.
+//
+// Events: mod-message-deleted, mod-message-edited, and
+// message-changes-unsubscribed { reason } for a bot that may no longer follow.
+
+const { utcStamp } = require('./socketHandlers/helpers');
+const store = require('./messageLogStore');
+const { streamRefusal } = require('./botAccounts');
+
+const ROW_SELECT = `SELECT m.id, m.channel_id, m.user_id, m.content, m.created_at, m.edited_at, m.thread_id, m.destruct_at,
+    m.original_name, m.is_webhook, m.webhook_username, u.username, COALESCE(u.display_name, u.username) AS display_name
+  FROM messages m LEFT JOIN users u ON u.id = m.user_id`;
+const CHUNK = 500;
+
+function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
+  const subscribers = new Set();
+
+  // Why this socket may not follow message changes, or null when it may:
+  // the same rule as the audit log stream (src/auditStream.js).
+  const refusal = (socket) => {
+    if (!socket.user || !socket.user.botAccount) return 'Only bot accounts can follow message changes';
+    try {
+      return streamRefusal(db, userHasPermission, socket.user.id);
+    } catch (err) {
+      console.warn('[message-log] permission check failed:', err.message);
+      return 'Could not check this bot\'s permissions';
+    }
+  };
+  const drop = (socket, reason) => {
+    subscribers.delete(socket);
+    socket.emit('message-changes-unsubscribed', { reason });
+  };
+
+  // The same test as reading the channel: a member who passes its gate.
+  const canRead = (socket, channel) => {
+    if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) return false;
+    return socket.user.isAdmin || roleGateAllows(socket.user.id, channel);
+  };
+
+  // A server channel, or null for a DM or group, which are never logged.
+  const channelFor = (channelId) => {
+    const ch = db.prepare('SELECT id, code, name, is_dm, is_group, role_gate FROM channels WHERE id = ?').get(channelId);
+    return ch && !ch.is_dm && !ch.is_group ? ch : null;
+  };
+
+  const author = (r) => (r.user_id != null && r.username != null
+    ? { id: r.user_id, username: r.username, displayName: r.display_name }
+    : r.is_webhook ? { webhook: r.webhook_username || null } : null);
+
+  const messageOut = (r) => ({
+    id: r.id, threadId: r.thread_id || null, createdAt: utcStamp(r.created_at), author: author(r),
+  });
+
+  // To each bot that may hear it; build() gives the payload.
+  function send(event, channel, build) {
+    let payload = null;
+    for (const socket of subscribers) {
+      if (!socket.connected) { subscribers.delete(socket); continue; }
+      const why = refusal(socket);
+      if (why) { drop(socket, why); onLost?.(socket.user.id); continue; }
+      if (!canRead(socket, channel)) continue;
+      socket.emit(event, payload || (payload = build()));
+    }
+  }
+
+  const channelOut = (ch) => ({ id: ch.id, code: ch.code, name: ch.name });
+
+  return {
+    refusal,
+
+    // A bot whose switch went off, or that lost the permission: dropped now.
+    dropUser(userId, reason) {
+      for (const socket of [...subscribers]) if (socket.user?.id === userId) drop(socket, reason);
+    },
+
+    // Whether the text of deletes and edits goes to bots: only while Haven
+    // keeps it.
+    textAllowed: () => store.logDays(db) > 0,
+
+    // Before deleting: the messages by id, in any server channel (or only
+    // channelId's), and the thread replies under them.
+    capture(channelId, ids) {
+      const logging = store.logDays(db) > 0;
+      if ((!subscribers.size && !logging) || !Array.isArray(ids)) return null;
+      const list = ids.filter(Number.isInteger);
+      if (!list.length) return null;
+      const groups = new Map();
+      for (let i = 0; i < list.length; i += CHUNK) {
+        const part = list.slice(i, i + CHUNK);
+        const ph = part.map(() => '?').join(',');
+        const rows = db.prepare(`${ROW_SELECT} WHERE (m.id IN (${ph}) OR m.thread_id IN (${ph}))${channelId ? ' AND m.channel_id = ?' : ''} ORDER BY m.id`)
+          .all(...part, ...part, ...(channelId ? [channelId] : []));
+        for (const r of rows) {
+          if (!groups.has(r.channel_id)) groups.set(r.channel_id, { channel: channelFor(r.channel_id), rows: new Map() });
+          groups.get(r.channel_id).rows.set(r.id, r);
+        }
+      }
+      const out = [...groups.values()].filter(g => g.channel).map(g => ({ channel: g.channel, rows: [...g.rows.values()] }));
+      return out.length ? { groups: out } : null;
+    },
+
+    // After the delete went through. by: { id, username, displayName } for
+    // a person, { webhook } for a webhook, null for Haven itself. how says
+    // in what way (src/messageLogStore.js recordDeletes).
+    deleted(snapshot, by, how) {
+      if (!snapshot) return;
+      for (const { channel, rows } of snapshot.groups) {
+        try { store.recordDeletes(db, channel, rows, by, how); } catch (err) {
+          console.error('[message-log] could not keep deleted messages:', err.message);
+        }
+      }
+      if (!subscribers.size) return;
+      const at = new Date().toISOString();
+      const text = this.textAllowed();
+      for (const { channel, rows } of snapshot.groups) {
+        send('mod-message-deleted', channel, () => ({
+          channel: channelOut(channel), by: by || null, how: how || null, at, textIncluded: text,
+          messages: rows.map(r => (text ? { ...messageOut(r), content: r.content } : messageOut(r))),
+        }));
+      }
+    },
+
+    // Before editing: the message as it stands.
+    captureEdit(channelId, messageId) {
+      const logging = store.logDays(db) > 0;
+      if ((!subscribers.size && !logging) || !Number.isInteger(messageId)) return null;
+      const channel = channelFor(channelId);
+      if (!channel) return null;
+      const row = db.prepare(`${ROW_SELECT} WHERE m.channel_id = ? AND m.id = ?`).get(channelId, messageId);
+      return row ? { channel, row } : null;
+    },
+
+    // After the edit went through. Only the author edits, so they are `by`.
+    edited(snapshot, after) {
+      if (!snapshot) return;
+      const { channel, row } = snapshot;
+      if (row.content === after) return;
+      try { store.recordEdit(db, channel, row); } catch (err) {
+        console.error('[message-log] could not keep an edit:', err.message);
+      }
+      if (!subscribers.size) return;
+      const at = new Date().toISOString();
+      const text = this.textAllowed();
+      send('mod-message-edited', channel, () => ({
+        channel: channelOut(channel), by: author(row), at, textIncluded: text,
+        message: text ? { ...messageOut(row), before: row.content, after } : messageOut(row),
+      }));
+    },
+
+    subscribe(socket) { subscribers.add(socket); },
+    unsubscribe(socket) { return subscribers.delete(socket); },
+    has(socket) { return subscribers.has(socket); },
+  };
+}
+
+module.exports = { createMessageLog };
