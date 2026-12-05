@@ -1859,6 +1859,7 @@ async _decryptMessages(messages, channelCode = null) {
       if (plain !== null) {
         msg.content = plain;
         msg._e2e = true;
+        this._unsealBotMessage?.(msg);
       } else {
         msg.content = t('platform.e2e.unable_to_decrypt');
         msg._e2e = true;
@@ -1875,6 +1876,7 @@ async _decryptMessages(messages, channelCode = null) {
       } else {
         const rplain = await this.e2e.decrypt(msg.replyContext.content, partnerId, partnerJwk);
         msg.replyContext.content = rplain !== null ? rplain : t('platform.e2e.unable_to_decrypt');
+        if (rplain !== null) this._unsealBotMessage?.(msg.replyContext);
       }
     }
   }
@@ -1902,7 +1904,8 @@ _decryptE2EFiles(root) {
     const mime = row.dataset.e2eMime || 'application/octet-stream';
     const name = row.dataset.e2eName || 'file';
     const btn = row.querySelector('.e2e-file-download');
-    if (!url || !url.startsWith('/uploads/') || !partner) {
+    const from = this._e2eNodePartner(row, partner);
+    if (!url || !url.startsWith('/uploads/') || !from) {
       row.classList.add('e2e-file-failed');
       if (btn) btn.disabled = true;
       return;
@@ -1917,7 +1920,7 @@ _decryptE2EFiles(root) {
         const resp = await fetch(url);
         if (!resp.ok) throw new Error(resp.status);
         const buf = await resp.arrayBuffer();
-        const plain = await this._e2eDecryptBytes(partner, new Uint8Array(buf));
+        const plain = await this._e2eDecryptBytes(from, new Uint8Array(buf));
         const blob = new Blob([plain], { type: mime });
         const objectUrl = URL.createObjectURL(blob);
 
@@ -2040,7 +2043,7 @@ _decryptE2EImages(root) {
       return;
     }
 
-    this._e2eImageBlob(img, partner)
+    this._e2eImageBlob(img, this._e2eNodePartner(img, partner))
       .then(blob => {
         // Hand the blob back once the browser has decoded it. Without this the
         // object URL keeps the decrypted bytes alive for the life of the tab,
@@ -2066,9 +2069,20 @@ _decryptE2EImages(root) {
  *  when the node lives in the PiP, otherwise the open DM's. */
 _e2ePartnerForNode(node) {
   const inPip = !!(node && node.closest && node.closest('#dm-pip-messages'));
-  return inPip && this._activeDMPip
+  return this._e2eNodePartner(node, inPip && this._activeDMPip
     ? this._getE2EPartnerFor(this._activeDMPip)
-    : this._getE2EPartner();
+    : this._getE2EPartner());
+},
+
+// A bot's ephemeral message in a group chat is for one member, so its
+// pictures and files are encrypted with the key that member shares with
+// the bot, not the group's. The partner for a node in such a message.
+_e2eNodePartner(node, partner) {
+  const eph = partner?.group && node?.closest?.('[data-ephemeral-id]');
+  if (!eph) return partner;
+  const from = Number(eph.dataset.userId);
+  const jwk = this._dmPublicKeys[from];
+  return jwk && this._e2ePinCheck(from, jwk) !== 'changed' ? { userId: from, publicKeyJwk: jwk } : null;
 },
 
 /** Fetch and decrypt one E2E image to a Blob. The feed uses it to paint, and

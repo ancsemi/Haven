@@ -26,7 +26,9 @@ test('a form\'s title, labels and placeholders refuse invisible and text-directi
 
 test('the form sent to a member names the bot, and the dialog shows it with a warning', () => {
   const server = read('src/socketHandlers/botInteractions.js');
-  assert.match(server, /target\.emit\('bot-modal', \{ formId, from: click\.from \|\| '', title: modal\.title, components: modal\.components \}\);/);
+  assert.match(server, /: \{ formId, from: click\.from \|\| '', title: modal\.title, components: modal\.components \}\);/);
+  // One sealed for the person in a DM names its bot the same way.
+  assert.match(server, /\? \{ formId, from: click\.from \|\| '', botId: click\.botId, sealed: modal\.sealed \}/);
   assert.match(server, /from: botName\(msg\) \};/);
   const client = read('public/js/modules/app-bot-components.js');
   assert.match(client, /class="bot-modal-from">\$\{esc\(t\('bot_parts\.modal_from'/);
@@ -39,7 +41,7 @@ test('the form sent to a member names the bot, and the dialog shows it with a wa
 
 test('the filters hold no raw invisible characters', () => {
   const HIDDEN = /[­؜​-‏‪-‮⁠-⁩︀-️﻿]/;
-  for (const rel of ['src/botComponents.js', 'test/botComponents.test.js']) {
+  for (const rel of ['src/botComponents.js', 'public/js/bot-parts.js', 'test/botComponents.test.js']) {
     assert.equal(HIDDEN.test(read(rel).replace(/^﻿/, '')), false, rel);
   }
   const line = read('public/js/modules/app-message-content.js').split('\n').find(l => l.includes('str.replace(/[\\u0000-\\u0008'));
