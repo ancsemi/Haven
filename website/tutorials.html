@@ -167,6 +167,7 @@
             <li><a href="#install-docker">Install with Docker</a></li>
             <li><a href="#first-login">First login: name, first channel and icon</a></li>
             <li><a href="#reach-from-outside">Let friends reach your server</a></li>
+            <li><a href="#desktop-app">Install Haven Desktop and connect</a></li>
           </ul>
         </div>
         <div>
@@ -176,6 +177,16 @@
             <li><a href="#channels">Channels, categories and private channels</a></li>
             <li><a href="#give-mod-role">Make someone a moderator</a></li>
             <li><a href="#roles-permissions">Create a role and set its permissions</a></li>
+            <li><a href="#backup-restore">Back up and restore</a></li>
+            <li><a href="#update-server">Update the server</a></li>
+          </ul>
+        </div>
+        <div>
+          <h3>Features</h3>
+          <ul>
+            <li><a href="#voice-screenshare">Voice chat, screen sharing and pop-out streams</a></li>
+            <li><a href="#encrypted-dms">Encrypted DMs and your passphrase</a></li>
+            <li><a href="#discord-import">Import from Discord</a></li>
           </ul>
         </div>
       </div>
@@ -299,6 +310,27 @@ The address changes each time you start the tunnel.</p>
         <p class="meta small">1 min 3 sec &middot; Haven 4.29.0-beta.1 &middot; <a href="https://www.youtube.com/watch?v=i1UTbnKwEZU">YouTube</a> &middot; <a href="https://rumble.com/v7hwvo4--haven-forwarding-a-server-beyond-lan.html">Rumble</a></p>
       </div>
     </article>
+    <article class="tut" id="desktop-app">
+      <div>
+        <button class="player" type="button" data-yt="fx4o595iYrU" aria-label="Play: Install Haven Desktop and connect">
+          <img src="img/tutorials/desktop-app.jpg" width="1280" height="720" alt="" loading="lazy">
+          <span class="play" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div>
+        <h3>Install Haven Desktop and connect</h3>
+        <p class="muted">Install the Haven Desktop app on Windows and connect to a Haven server.</p>
+        <ol class="tut-steps">
+          <li>Go to haven-app.com, open Download, and click Windows Installer (on Linux, pick the AppImage or .deb).</li>
+          <li>Run the installer. The installer isn't code-signed yet, so Windows may say &quot;Windows protected your PC&quot;: click More info, then Run anyway.</li>
+          <li>When Haven Desktop opens, click Join a Server.</li>
+          <li>Type the address your server's admin gave you and click Connect.</li>
+          <li>Log in, or click Register if you're new.</li>
+        </ol>
+        <p class="note">The desktop app adds system notifications, a tray icon, and sharing a single app's audio when you share your screen. It can also run a server for you: choose Host a Server on the first screen.</p>
+        <p class="meta small">1 min 14 sec &middot; Haven 4.29.0-beta.1 &middot; <a href="https://www.youtube.com/watch?v=fx4o595iYrU">YouTube</a> &middot; <a href="https://rumble.com/v7i29mu--haven-installing-the-desktop-app-and-joining-a-server.html">Rumble</a></p>
+      </div>
+    </article>
     </div>
   </section>
   <section id="running-your-server">
@@ -384,6 +416,119 @@ The address changes each time you start the tunnel.</p>
         </ol>
         <p class="note">New roles start with the same powers as Member. For colors, levels and icons, click the role's name at the top of its column.</p>
         <p class="meta small">1 min 9 sec &middot; Haven 4.29.0-beta.1 &middot; <a href="https://www.youtube.com/watch?v=Ob9MqcOERuA">YouTube</a> &middot; <a href="https://rumble.com/v7i18sa--haven-creating-roles-and-permissions.html">Rumble</a></p>
+      </div>
+    </article>
+    <article class="tut" id="backup-restore">
+      <div>
+        <button class="player" type="button" data-yt="F8h6N4K3YPM" aria-label="Play: Back up and restore">
+          <img src="img/tutorials/backup-restore.jpg" width="1280" height="720" alt="" loading="lazy">
+          <span class="play" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div>
+        <h3>Back up and restore</h3>
+        <p class="muted">Save a copy of your whole server, have Haven do it on a schedule, and bring a backup back.</p>
+        <ol class="tut-steps">
+          <li>Open Settings, go to the Admin tab, and pick Bots &amp; data. Backup is on that page.</li>
+          <li>Tick what to include. Tick Messages for a full backup you can restore.</li>
+          <li>Click Download Backup, then type your password (and your two-factor code if you use one). Your browser saves a .zip file.</li>
+          <li>Turn on automatic backups, choose how often, and click Save Schedule.</li>
+          <li>To restore, choose a backup .zip, click Restore and type your password again. Haven restarts with that backup.</li>
+        </ol>
+        <p class="note">Keep a copy of your backups on another drive or computer. Restoring replaces everything on the server with what's in the backup.</p>
+        <p class="meta small">1 min 34 sec &middot; Haven 4.29.0-beta.1 &middot; <a href="https://www.youtube.com/watch?v=F8h6N4K3YPM">YouTube</a> &middot; <a href="https://rumble.com/v7i7p5y--haven-backing-up-and-restoring-a-server.html">Rumble</a></p>
+      </div>
+    </article>
+    <article class="tut" id="update-server">
+      <div>
+        <button class="player" type="button" data-yt="V1LsFDFEA8U" aria-label="Play: Update the server">
+          <img src="img/tutorials/update-server.jpg" width="1280" height="720" alt="" loading="lazy">
+          <span class="play" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div>
+        <h3>Update the server</h3>
+        <p class="muted">Check for a new version of Haven and install it.</p>
+        <ol class="tut-steps">
+          <li>Open Settings, go to the Admin tab. Server Updates is on the Server page.</li>
+          <li>Click Check for Updates. It shows the version you have and the newest one.</li>
+          <li>If there's an update, click Update Now. Haven makes a backup first, updates, and restarts.</li>
+        </ol>
+        <p class="note">Running Haven in Docker? The same screen shows the command to run instead:
+docker compose pull
+docker compose up -d</p>
+        <p class="note">Admins also see an &quot;Update Available&quot; badge at the top when a new version is out. Your messages and settings live in a separate data folder, so updating never touches them.</p>
+        <p class="meta small">57 seconds &middot; Haven 4.29.0-beta.1 &middot; <a href="https://www.youtube.com/watch?v=V1LsFDFEA8U">YouTube</a> &middot; <a href="https://rumble.com/v7i7p80--haven-updating-your-server.html">Rumble</a></p>
+      </div>
+    </article>
+    </div>
+  </section>
+  <section id="features">
+    <div class="wrap">
+      <h2 class="group-head">Features</h2>
+    <article class="tut" id="voice-screenshare">
+      <div>
+        <button class="player" type="button" data-yt="ZNJ0z_TyWCk" aria-label="Play: Voice chat, screen sharing and pop-out streams">
+          <img src="img/tutorials/voice-screenshare.jpg" width="1280" height="720" alt="" loading="lazy">
+          <span class="play" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div>
+        <h3>Voice chat, screen sharing and pop-out streams</h3>
+        <p class="muted">Join voice, share your screen, and pop a friend's stream out so you can keep watching while you chat anywhere in Haven.</p>
+        <ol class="tut-steps">
+          <li>Open a channel and click Join Voice at the top.</li>
+          <li>Your browser asks for your microphone the first time. Click Allow.</li>
+          <li>Use the microphone and speaker buttons next to Voice on the right to mute or deafen yourself.</li>
+          <li>Click the screen button in the voice panel to share your screen, a window or a browser tab. Click it again to stop.</li>
+          <li>When a friend shares, their stream shows up above the chat. Click the pop-out button in its corner.</li>
+          <li>The stream now floats over Haven. Drag it anywhere, fade it with the eye slider, and keep chatting in any channel. In Chrome and Edge it becomes its own small window that stays on top of your other programs too.</li>
+          <li>Click the pop-in button to put it back, and the X in the voice panel to leave voice.</li>
+        </ol>
+        <p class="note">Voice works in the browser, the desktop app, and the Android app. If friends outside your network can't hear you, see the video on letting friends reach your server.</p>
+        <p class="meta small">1 min 55 sec &middot; Haven 4.29.0-beta.3 &middot; <a href="https://www.youtube.com/watch?v=ZNJ0z_TyWCk">YouTube</a> &middot; <a href="https://rumble.com/v7i2cw2--haven-voice-chat-and-screensharing-basics.html">Rumble</a></p>
+      </div>
+    </article>
+    <article class="tut" id="encrypted-dms">
+      <div>
+        <button class="player" type="button" data-yt="v8QRiFbFAco" aria-label="Play: Encrypted DMs and your passphrase">
+          <img src="img/tutorials/encrypted-dms.jpg" width="1280" height="720" alt="" loading="lazy">
+          <span class="play" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div>
+        <h3>Encrypted DMs and your passphrase</h3>
+        <p class="muted">Direct messages in Haven are end-to-end encrypted. Only you and the other person can read them, not even the server's admin.</p>
+        <ol class="tut-steps">
+          <li>Click the message button next to someone's name to open a DM.</li>
+          <li>The lock at the top means the conversation is encrypted. Just type and send as usual.</li>
+          <li>To check you're really talking to them, click the lock and choose Verify Encryption. Compare the safety number with them in person or on a call.</li>
+          <li>Your encryption key is backed up on the server, locked with your login password. To lock it with a separate passphrase instead, open Settings, pick Account &amp; security, enter a passphrase twice, and click Use This Passphrase.</li>
+        </ol>
+        <p class="note">Don't lose that passphrase: without it, old encrypted DMs can't be read on a new device.</p>
+        <p class="meta small">1 min 28 sec &middot; Haven 4.29.0-beta.3 &middot; <a href="https://www.youtube.com/watch?v=v8QRiFbFAco">YouTube</a> &middot; <a href="https://rumble.com/v7i2eh4--haven-e2e-dms-and-encryption-passphrases.html">Rumble</a></p>
+      </div>
+    </article>
+    <article class="tut" id="discord-import">
+      <div>
+        <button class="player" type="button" data-yt="B7iTpdnfLno" aria-label="Play: Import from Discord">
+          <img src="img/tutorials/discord-import.jpg" width="1280" height="720" alt="" loading="lazy">
+          <span class="play" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div>
+        <h3>Import from Discord</h3>
+        <p class="muted">Bring your old Discord messages over to Haven.</p>
+        <ol class="tut-steps">
+          <li>Open Settings, go to the Admin tab, and pick Bots &amp; data. Import is on that page.</li>
+          <li>Click Import from Discord.</li>
+          <li>Choose your export file: a DiscordChatExporter .json or .zip, or Discord's own data package.</li>
+          <li>Check the channels you want and rename them if you like.</li>
+          <li>Click Import Selected.</li>
+        </ol>
+        <p class="note">No export file? With a Ferry bot set up (Settings, Admin, Bots &amp; data), the Connect to Discord tab fetches the history for you.</p>
+        <p class="note">Imported messages keep their original names and dates, and are marked as imported from Discord. Only the message history comes over: roles, permissions and bots don't.</p>
+        <p class="meta small">1 min 7 sec &middot; Haven 4.29.0-beta.1 &middot; <a href="https://www.youtube.com/watch?v=B7iTpdnfLno">YouTube</a> &middot; <a href="https://rumble.com/v7i7pbe--haven-importing-your-discord-server.html">Rumble</a></p>
       </div>
     </article>
     </div>
