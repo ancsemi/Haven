@@ -1636,6 +1636,38 @@ function initDatabase() {
     console.warn('manage_channel_settings backfill failed:', e.message);
   }
 
+  // ── Migration: split move_messages out of delete_message ──
+  // Moving messages used to ride on Delete Any Message. It is now its own
+  // permission, so copy it everywhere delete_message is granted or denied
+  // today and nobody gains or loses moving on upgrade. The marker keeps an
+  // admin's later untick from coming back on restart.
+  try {
+    if (!db.prepare("SELECT 1 FROM server_settings WHERE key = 'perm_split_move_messages'").get()) {
+      db.transaction(() => {
+        db.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_id, permission, allowed)
+          SELECT role_id, 'move_messages', 1 FROM role_permissions
+          WHERE permission = 'delete_message' AND allowed = 1
+        `).run();
+        db.prepare(`
+          INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed)
+          SELECT user_id, role_id, channel_id, 'move_messages', allowed
+          FROM user_role_perms urp
+          WHERE urp.permission = 'delete_message'
+            AND NOT EXISTS (
+              SELECT 1 FROM user_role_perms x
+              WHERE x.user_id = urp.user_id
+                AND x.permission = 'move_messages'
+                AND COALESCE(x.channel_id, -1) = COALESCE(urp.channel_id, -1)
+            )
+        `).run();
+        db.prepare("INSERT OR IGNORE INTO server_settings (key, value) VALUES ('perm_split_move_messages', '1')").run();
+      })();
+    }
+  } catch (e) {
+    console.warn('move_messages backfill failed:', e.message);
+  }
+
   // ── Migration: level thresholds become ticks (src/permissionThresholds.js) ──
   // After the backfill above, which still reads them.
   try {

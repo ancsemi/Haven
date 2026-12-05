@@ -223,7 +223,7 @@ function profileLinksFromRow(json) {
 
 // All recognized role permissions. Any permission sent by a client that is not here is silently rejected.
 const VALID_ROLE_PERMS = [
-  'edit_own_messages', 'delete_own_messages', 'delete_message', 'delete_lower_messages',
+  'edit_own_messages', 'delete_own_messages', 'delete_message', 'delete_lower_messages', 'move_messages',
   'pin_message', 'archive_messages', 'kick_user', 'mute_user', 'ban_user', 'ban_ip',
   'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels',
   'manage_channel_settings',

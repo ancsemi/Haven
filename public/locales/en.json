@@ -958,6 +958,7 @@
     "delete_own_messages": "Delete Own Messages",
     "delete_message": "Delete Any Message",
     "delete_lower_messages": "Delete Lower-level Messages",
+    "move_messages": "Move Messages",
     "pin_message": "Pin Messages",
     "highlight_messages": "Post Official Messages",
     "archive_messages": "Protect Messages",

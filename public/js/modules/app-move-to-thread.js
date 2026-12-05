@@ -103,6 +103,7 @@ _moveThreadPickingHere() {
 
 _moveThreadUsable(row) {
   if (!this._moveSelectionActive || !this._moveSelectedIds.size || !row) return false;
+  if (!this._hasPerm('move_messages')) return false;
   // Replies picked in a thread only go back to its channel (app-unthread.js).
   if (this._moveSourceThread) return false;
   const id = parseInt(row.dataset.msgId, 10);
@@ -129,7 +130,8 @@ _syncMoveThreadUi() {
   document.body.classList.toggle('move-thread-picking', picking);
   const moveBtn = document.getElementById('move-msg-move-btn');
   const deleteBtn = document.getElementById('move-msg-delete-btn');
-  if (moveBtn) moveBtn.style.display = picking ? 'none' : '';
+  // Selecting is also for bulk Delete, so Move shows only to movers.
+  if (moveBtn) moveBtn.style.display = picking || !this._hasPerm('move_messages') ? 'none' : '';
   if (deleteBtn) deleteBtn.style.display = picking ? 'none' : '';
   const countEl = document.getElementById('move-msg-count');
   const n = this._moveSelectedIds.size;
