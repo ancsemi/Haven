@@ -5157,7 +5157,11 @@
     "modal_submit": "Submit",
     "modal_from": "Form from the bot {{name}}",
     "modal_a_bot": "a bot",
-    "modal_warning": "What you type here goes to {{name}}, not to Haven. Never enter a password or your encryption passphrase."
+    "modal_warning": "What you type here goes to {{name}}, not to Haven. Never enter a password or your encryption passphrase.",
+    "sealed_invalid": "This bot's embeds and buttons could not be shown: {{error}}",
+    "no_key": "This could not be encrypted for the bot: its encryption key is missing, or it changed and has not been accepted",
+    "form_unreadable": "This bot's form could not be opened: {{error}}",
+    "file_not_encrypted": "The bot sent a file here that was not encrypted, so it is not shown."
   },
   "role_menu": {
     "pick_one_only": "Pick one",

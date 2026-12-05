@@ -2083,7 +2083,7 @@ socket.on('new-message', ({ channelCode, message }) => { /* answer commands */ }
 
 From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id. `ban-user`, `get-user-profile` and `get-user-roles` also take a callback that gets the answer (or `{ error }`), so a bot does not have to wait for the matching event or read the toast.
 
-**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. They work the same in DMs and group chats with the bot, where only the people in the conversation can click them. There the bot encrypts its own text, as the app does, and it can be added to a group once it has published its encryption and signing keys. Embeds and components go beside the encrypted text unencrypted, so the server can read them. A click or a pick comes straight back over the bot's connection, with no callback URL:
+**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. In DMs and group chats they go inside the encrypted message instead; see Encryption for bots below. A click or a pick comes straight back over the bot's connection, with no callback URL:
 
 ```js
 socket.on('bot-interaction', ({ channelCode, interaction }) => {
@@ -2100,7 +2100,7 @@ socket.emit('edit-bot-parts', { messageId, components: [] }, (res) => { /* { suc
 
 As with a webhook's edit, a list given replaces the message's own, an empty list removes them, and a list left out stays as it is.
 
-**Ephemeral messages.** `send-message` with `ephemeral: true` and a `recipientId` shows the message to that member only, with its embeds, buttons and dropdowns, and never stores it. The bot gets its own copy as `new-message` (`new-thread-message` in a thread), with the negative id it uses for `edit-message` and `edit-bot-parts`. Clicks come back as for any message, and only from that member. It works as described for webhooks above, in DMs, group chats, threads and forum topics too, where `send-thread-message` takes the same two fields. It cannot start a forum topic.
+**Ephemeral messages.** `send-message` with `ephemeral: true` and a `recipientId` shows the message to that member only, with its embeds, buttons and dropdowns, and never stores it. The bot gets its own copy as `new-message` (`new-thread-message` in a thread), with the negative id it uses for `edit-message` and `edit-bot-parts`. Clicks come back as for any message, and only from that member. It works as described for webhooks above, in threads and forum topics too, where `send-thread-message` takes the same two fields, and in DMs and group chats, encrypted for that member (see Encryption for bots below). It cannot start a forum topic.
 
 ```js
 socket.emit('send-message', { code, replyTo, ephemeral: true, recipientId: 42, embeds, components });
@@ -2121,6 +2121,23 @@ socket.on('bot-interaction', ({ interaction }) => {
   }
 });
 ```
+
+**Encryption for bots.** DMs and group chats are end to end encrypted, a bot's included. The server refuses anything a bot sends there that is not encrypted, and anything a person sends a bot in a DM, with an error saying what to change. The bot encrypts as Haven's app does (`public/js/e2e.js` and `public/js/e2e-group.js`) and keeps its private keys itself. It publishes its public keys once, with `publish-public-key` and `publish-signing-key`. Until it does, nobody can message it and it cannot be added to a group.
+
+- **Text.** In a DM, encrypt with the key you share with the other person: ECDH P-256 with their public key (`get-public-key`), then HKDF-SHA256 (salt `haven-e2e-dm-v1`, info `aes-gcm-key`) and AES-256-GCM, sent as `{"v":2,"iv","ct"}`. In a group chat, encrypt with the group's key and sign, as the app does: `{"v":3,"e","prev","iv","ct","sig"}`.
+- **Embeds and components** go inside the encrypted text. Passing `embeds` or `components` beside it is refused. Text alone needs no wrapping; with parts, encrypt this as the text:
+
+```json
+{ "haven": "bot-message", "content": "Pick one", "embeds": [], "components": [] }
+```
+
+- The app checks the parts with the same rules as a channel's (`public/js/bot-parts.js`). Since the server cannot tell the bot, parts that fail show their reason in place of the embed. To change them, send `edit-message` with the whole message encrypted again; `edit-bot-parts` is refused there.
+- **Ephemeral messages** are for one person, so they are encrypted as a DM to that person (`{"v":2}`), in a group chat too, never with the group's key.
+- **Clicks** arrive with `interaction.sealed` in place of `custom_id`, `values` and `value`: those three, as JSON, encrypted with the key you share with the person who clicked. The server cannot check what it cannot read, so the bot checks that the button is on that message and the values are allowed.
+- **Forms** are encrypted for the person who clicked: `open-bot-modal { interactionId, sealed }`, with the modal's `custom_id`, `title` and `components` encrypted as a DM to them. The answers arrive as `interaction.sealed`, holding `{ "custom_id", "fields" }`. The app checks them against the form first; check them again in the bot.
+- **Pictures, videos and files** are encrypted before they are uploaded, as the app does. Encrypt the bytes with the same key as the text: in a DM as `[12 byte IV][ciphertext]`, in a group chat as `[0x47][epoch, 4 bytes][12 byte IV][ciphertext]`. Upload them to `/api/upload-file` with `scope=dm`. Haven tells encrypted bytes, which are random, from a picture, video, document or text, and refuses an upload that is not encrypted. Then send `e2e-img:<mime>:<url>` for a picture or `e2e-file:{"mime","size","url","name"}` for anything else as the encrypted text, with `encrypted: true` and `files: [url]`. Every file in `files` must be one the bot uploaded this way, or the message is refused. The app shows no other upload in a bot's DM: a line linking one says it was not encrypted instead.
+- **Embed pictures** (`image`, `thumbnail` and the icons) may be uploads made the same way, and the app decrypts them. A picture from another site loads as any link in a DM does.
+- The server still sees who is in the conversation, and when and how much they send, as with any DM. AutoMod cannot read a bot's DMs, as it cannot read anyone's.
 
 **Following the audit log.** A bot that can read the audit log (give it a role with **View Audit Log**) can get each new entry the moment it is written, for a mod log or a member's history, once **Stream audit log events** is turned on for it under **Settings → Bots & data → Manage Bots**. Anyone who can edit the bot and has View Audit Log turns it on; it is off for every bot to start, and it will not turn on until the bot has the permission. People read the log in Settings; only bot accounts can follow it.
 
