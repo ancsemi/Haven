@@ -624,11 +624,13 @@ _groupName(ch) {
 },
 async _groupCandidates() {
   const seen = new Map();
-  const add = (id, name) => { if (id && id !== this.user?.id) seen.set(id, name); };
+  // Bots are left out: a group chat is end to end encrypted, and what a
+  // bot shows there (embeds, buttons) is not.
+  const add = (id, name, bot) => { if (id && id !== this.user?.id && !bot) seen.set(id, name); };
   const home = this.channels?.find(c => c.code === this.currentChannel && !c.is_dm) || this.channels?.find(c => !c.is_dm);
   const res = await new Promise(r => { const tm = setTimeout(() => r(null), 4000); this.socket.emit('get-all-members', home ? { channelCode: home.code } : {}, (d) => { clearTimeout(tm); r(d); }); });
-  for (const u of (res?.members || [])) add(u.id, u.displayName || u.username);
-  for (const list of (this._onlineByChannel?.values() || [])) for (const u of list) add(u?.id, u?.displayName || u?.username);
+  for (const u of (res?.members || [])) add(u.id, u.displayName || u.username, u.isBot || u.is_bot);
+  for (const list of (this._onlineByChannel?.values() || [])) for (const u of list) add(u?.id, u?.displayName || u?.username, u?.isBot);
   for (const ch of (this.channels || [])) if (ch.is_dm && !ch.is_group && ch.dm_target) add(ch.dm_target.id, ch.dm_target.username);
   return [...seen.entries()].map(([id, username]) => ({ id, username: this._getNickname(id, username) })).sort((a, b) => a.username.localeCompare(b.username));
 },
