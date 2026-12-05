@@ -10,7 +10,7 @@ const MEMBER_PERMS = [
 
 const MOD_PERMS = [
   ...MEMBER_PERMS,
-  'delete_message', 'delete_lower_messages', 'pin_message', 'archive_messages',
+  'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages',
   'kick_user', 'mute_user', 'ban_user', 'ban_ip',
   'rename_channel', 'rename_sub_channel', 'set_channel_topic',
   'manage_sub_channels', 'manage_channel_settings',
@@ -24,7 +24,7 @@ const MOD_PERMS = [
 
 const CHANNEL_MOD_PERMS = [
   'kick_user', 'mute_user', 'delete_message', 'pin_message',
-  'manage_sub_channels', 'rename_sub_channel', 'delete_lower_messages',
+  'manage_sub_channels', 'rename_sub_channel', 'delete_lower_messages', 'move_messages',
   'upload_files', 'use_voice', 'view_history', 'view_channel_members', 'manage_music_queue',
   'delete_own_messages', 'edit_own_messages', 'send_self_destruct',
 ];

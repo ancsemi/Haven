@@ -2419,31 +2419,30 @@ module.exports = function register(socket, ctx) {
     if (!/^[a-f0-9]{8}$/i.test(fromCode) || !/^[a-f0-9]{8}$/i.test(toCode)) return cb({ error: 'Invalid channel codes' });
 
     const fromCh = db.prepare('SELECT id, name, is_dm, is_forum FROM channels WHERE code = ?').get(fromCode);
-    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum FROM channels WHERE code = ?').get(toCode);
+    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled FROM channels WHERE code = ?').get(toCode);
     if (!fromCh || !toCh) return cb({ error: 'Channel not found' });
     if (fromCh.is_dm || toCh.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
 
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'delete_message', fromCh.id)) {
-      return cb({ error: 'You need message management permissions to move messages' });
+    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'move_messages', fromCh.id)) {
+      return cb({ error: 'You need the Move Messages permission to move messages' });
     }
     // Moving is reading one channel and posting into another, so the mover
     // needs to be able to do both: access to each end, and the right to post
-    // at the destination. A Channel Mod of their own channel could otherwise
-    // push messages into #announcements or any channel whose code they knew,
-    // and a Mod could pull a private channel's messages out into one they read.
+    // at the destination. Each message's text and files are checked against
+    // the destination in moveMessages.js.
     if (!socket.user.isAdmin) {
       if (!hasChannelAccess(fromCh.id) || !hasChannelAccess(toCh.id)) return cb({ error: 'Channel not found' });
-      const dest = db.prepare('SELECT read_only, text_enabled FROM channels WHERE id = ?').get(toCh.id);
-      if (dest && dest.text_enabled === 0) return cb({ error: 'Text messages are disabled in that channel' });
-      if (dest && dest.read_only === 1 && !userHasPermission(socket.user.id, 'read_only_override', toCh.id)) {
+      if (toCh.read_only === 1 && !userHasPermission(socket.user.id, 'read_only_override', toCh.id)) {
         return cb({ error: 'That channel is read-only' });
       }
+      const muted = activeMuteNotice(socket.user.id);
+      if (muted) return cb({ error: muted });
     }
 
     // A thread comes along with its message; the rules are in moveMessages.js.
     let result;
     try {
-      result = moveToChannel(db, { from: fromCh, to: toCh, messageIds });
+      result = moveToChannel(db, { from: fromCh, to: toCh, messageIds, isAdmin: socket.user.isAdmin });
     } catch (err) {
       console.error('Move messages error:', err);
       return cb({ error: 'Failed to move messages' });

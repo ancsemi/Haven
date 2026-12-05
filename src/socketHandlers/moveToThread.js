@@ -8,10 +8,11 @@
 //     code is the channel the selection is in; the base names its own.
 //     -> { success, moved, brought, toChannel } or { error }
 //
-// The same permission as Move to..., in both channels: the admin, or Delete
-// Messages there, and the mover has to reach both (membership and the role
-// gate). Into another channel, its text switch and read-only mode apply as
-// they do for a plain move. Then:
+// The same rules as Move to...: the admin, or Move Messages where the
+// selection is, and the mover has to reach both channels (membership and the
+// role gate). Into another channel it is posting there, so its read-only mode
+// and a mute apply, and each message's text and files are checked against it
+// (src/moveToThread.js). Then:
 //   messages-moved     to the source: the selected messages leave the feed
 //                      (the event Move to... sends, so older clients drop
 //                      them too)
@@ -33,6 +34,7 @@
 
 const { utcStamp } = require('./helpers');
 const { reachableChannel, reachableChannelByCode } = require('./channelAccess');
+const { getActiveMute, muteNotice } = require('../db/messagePosting');
 const { moveIntoThread } = require('../moveToThread');
 const { moveOutOfThread } = require('../moveOutOfThread');
 const forumUnread = require('../forumUnread');
@@ -44,7 +46,7 @@ module.exports = function register(socket, ctx) {
   function canMove(channelId) {
     if (socket.user.isAdmin) return true;
     try {
-      return !!userHasPermission(socket.user.id, 'delete_message', channelId);
+      return !!userHasPermission(socket.user.id, 'move_messages', channelId);
     } catch (err) {
       console.warn('[move-thread] permission check failed, refusing:', err.message);
       return false;
@@ -81,20 +83,21 @@ module.exports = function register(socket, ctx) {
     const to = base ? reachableChannel(ctx, socket.user, base.channel_id) : null;
     if (!to) return cb({ error: 'That message no longer exists' });
     if (from.is_dm || to.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
-    if (!canMove(from.id) || !canMove(to.id)) {
-      return cb({ error: 'You need message management permissions to move messages' });
+    if (!canMove(from.id)) {
+      return cb({ error: 'You need the Move Messages permission to move messages' });
     }
     // Into another channel it is posting there, as Move to... checks.
     if (from.id !== to.id && !socket.user.isAdmin) {
-      if (to.text_enabled === 0) return cb({ error: 'Text messages are disabled in that channel' });
       if (to.read_only === 1 && !userHasPermission(socket.user.id, 'read_only_override', to.id)) {
         return cb({ error: 'That channel is read-only' });
       }
+      const muted = muteNotice(getActiveMute(db, socket.user.id));
+      if (muted) return cb({ error: muted });
     }
 
     let result;
     try {
-      result = moveIntoThread(db, { from, to, rootId, messageIds: data.messageIds });
+      result = moveIntoThread(db, { from, to, rootId, messageIds: data.messageIds, isAdmin: socket.user.isAdmin });
     } catch (err) {
       console.error('Move to thread error:', err);
       return cb({ error: 'Failed to move messages' });
@@ -138,7 +141,7 @@ module.exports = function register(socket, ctx) {
     const channel = root ? reachableChannel(ctx, socket.user, root.channel_id) : null;
     if (!channel) return cb({ error: 'That thread no longer exists' });
     if (channel.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
-    if (!canMove(channel.id)) return cb({ error: 'You need message management permissions to move messages' });
+    if (!canMove(channel.id)) return cb({ error: 'You need the Move Messages permission to move messages' });
 
     let result;
     try {

@@ -72,11 +72,11 @@ test('moving messages into a thread', async (t) => {
   B.emit('enter-channel', { code: talk.code });
   await wait(200);
 
-  await t.test('a member without Delete Messages is refused, and so is someone outside the channel', async () => {
+  await t.test('a member without Move Messages is refused, and so is someone outside the channel', async () => {
     const base = post(talk.id, bob.id, 'base');
     const m = post(talk.id, bob.id, 'one');
     const r = await move(B, talk.code, base, [m]);
-    assert.match(r.error || '', /permissions/);
+    assert.match(r.error || '', /Move Messages permission/);
     db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(talk.id, carol.id);
     const c = await move(C, talk.code, base, [m]);
     assert.match(c.error || '', /Channel not found/);
@@ -181,12 +181,12 @@ test('moving messages into a thread', async (t) => {
     assert.ok(unread);
   });
 
-  await t.test('across channels: permission in both, news in both, merged in time order', async () => {
+  await t.test('across channels: Move Messages where the selection is, news in both, merged in time order', async () => {
     const cmod = await h.register('cmod');
     const CM = await h.connect(cmod.token);
     for (const ch of [talk, other]) db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, cmod.id);
     const channelMod = db.prepare("SELECT id FROM roles WHERE name = 'Channel Mod'").get().id;
-    db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)').run(cmod.id, channelMod, talk.id, admin.id);
+    db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)').run(cmod.id, channelMod, other.id, admin.id);
 
     const base = post(other.id, admin.id, 'base over there');
     const early = post(talk.id, bob.id, 'early, from talk');
@@ -197,8 +197,8 @@ test('moving messages into a thread', async (t) => {
     db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)').run(early, talk.id, admin.id);
     assert.ok(existing);
 
-    assert.match((await move(CM, talk.code, base, [early])).error || '', /permissions/, 'a Channel Mod of talk only');
-    assert.match((await move(B, talk.code, base, [early])).error || '', /permissions/);
+    assert.match((await move(CM, talk.code, base, [early])).error || '', /Move Messages permission/, 'a Channel Mod of the base\'s channel only');
+    assert.match((await move(B, talk.code, base, [early])).error || '', /Move Messages permission/);
 
     const B2 = await h.connect(bob.token);
     B2.emit('enter-channel', { code: other.code });
@@ -299,5 +299,17 @@ test('moving messages into a thread', async (t) => {
     assert.equal(JSON.parse(rows[0].details).messages, 4);
     assert.equal(rows[2].target_id, other.id, 'the cross-channel move names the channel it went to');
     assert.equal(JSON.parse(rows[2].details).fromChannel, 'talk');
+  });
+
+  await t.test('into another channel, every message has to suit it, or nothing moves', async () => {
+    const pics = await makeChannel('pics');
+    db.prepare('UPDATE channels SET text_enabled = 0 WHERE id = ?').run(pics.id);
+    const base = post(pics.id, admin.id, '/uploads/base.png');
+    const image = post(talk.id, bob.id, '/uploads/cat.png');
+    const text = post(talk.id, bob.id, 'just words');
+    assert.match((await move(M, talk.code, base, [image, text])).error || '', /have text/);
+    for (const id of [image, text]) assert.equal(threadIdOf(id), null, 'nothing moved');
+    assert.equal((await move(M, talk.code, base, [image])).success, true);
+    assert.equal(threadIdOf(image), base);
   });
 });

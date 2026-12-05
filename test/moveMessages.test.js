@@ -68,9 +68,9 @@ test('moving messages to another channel', async (t) => {
   B.emit('enter-channel', { code: talk.code });
   await wait(200);
 
-  await t.test('a member without Delete Messages is refused', async () => {
+  await t.test('a member without Move Messages is refused', async () => {
     const m = post(talk.id, bob.id, 'mine');
-    assert.match((await move(B, talk.code, other.code, [m])).error || '', /permissions/);
+    assert.match((await move(B, talk.code, other.code, [m])).error || '', /Move Messages permission/);
     assert.equal(row(m).channel_id, talk.id);
   });
 
@@ -282,5 +282,64 @@ test('moving messages to another channel', async (t) => {
     assert.equal(details.broughtReplies, 3);
     assert.equal(details.messageIds.length, 2);
     assert.equal(JSON.parse(rows[2].details).messages, 1, 'a reply that stayed is not counted');
+  });
+
+  // Someone whose only power is Move Messages, and someone with only Delete
+  // Any Message, in talk and other.
+  const join = (u, ...chs) => { for (const ch of chs) db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, u.id); };
+  const holder = async (name, perm) => {
+    const u = await h.register(name);
+    const roleId = db.prepare("INSERT INTO roles (name, level, scope) VALUES (?, 5, 'server')").run(`${name} role`).lastInsertRowid;
+    db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)').run(roleId, perm);
+    db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, ?)').run(u.id, roleId, admin.id);
+    join(u, talk, other);
+    return { ...u, sock: await h.connect(u.token) };
+  };
+  const mover = await holder('mover', 'move_messages');
+  const deleter = await holder('deleter', 'delete_message');
+
+  await t.test('Move Messages moves anyone\'s messages, and Delete Any Message alone does not', async () => {
+    const m = post(talk.id, admin.id, 'the admin wrote this');
+    assert.match((await move(deleter.sock, talk.code, other.code, [m])).error || '', /Move Messages permission/);
+    assert.equal(row(m).channel_id, talk.id);
+    assert.deepStrictEqual(await move(mover.sock, talk.code, other.code, [m]), { success: true, moved: 1, brought: 0, kept: 0 });
+    assert.equal(row(m).channel_id, other.id);
+  });
+
+  await t.test('the mover has to be able to post where the messages go', async () => {
+    const notices = await makeChannel('notices');
+    const hidden = await makeChannel('hidden');
+    join(mover, notices);
+    db.prepare('UPDATE channels SET read_only = 1 WHERE id = ?').run(notices.id);
+    const m = post(talk.id, bob.id, 'for elsewhere');
+    assert.equal((await move(mover.sock, talk.code, notices.code, [m])).error, 'That channel is read-only');
+    assert.equal((await move(mover.sock, talk.code, hidden.code, [m])).error, 'Channel not found', 'not a member there');
+    db.prepare("INSERT INTO mutes (user_id, muted_by, expires_at) VALUES (?, ?, datetime('now', '+1 hour'))").run(mover.id, admin.id);
+    const muted = await move(mover.sock, talk.code, other.code, [m]);
+    db.prepare('DELETE FROM mutes WHERE user_id = ?').run(mover.id);
+    assert.match(muted.error || '', /timeout/);
+    assert.equal(row(m).channel_id, talk.id, 'nothing moved');
+    assert.equal((await move(M, talk.code, notices.code, [m])).success, true, 'Read-Only Override gets a Mod in');
+  });
+
+  await t.test('every message has to suit the destination, or nothing moves', async () => {
+    const pics = await makeChannel('pics');
+    const words = await makeChannel('words');
+    join(mover, pics, words);
+    db.prepare('UPDATE channels SET text_enabled = 0 WHERE id = ?').run(pics.id);
+    db.prepare('UPDATE channels SET media_enabled = 0 WHERE id = ?').run(words.id);
+    const text = post(talk.id, bob.id, 'just words');
+    const image = post(talk.id, bob.id, '/uploads/cat.png');
+    assert.match((await move(mover.sock, talk.code, pics.code, [image, text])).error || '', /have text/);
+    for (const id of [image, text]) assert.equal(row(id).channel_id, talk.id, 'nothing moved');
+    assert.equal((await move(mover.sock, talk.code, pics.code, [image])).success, true, 'files alone go where only uploads are on');
+    assert.match((await move(A, talk.code, pics.code, [text])).error || '', /have text/, 'the admin included');
+
+    const root = post(talk.id, bob.id, 'a question');
+    const reply = post(talk.id, admin.id, 'here\n/uploads/answer.png', root);
+    assert.match((await move(mover.sock, talk.code, words.code, [root])).error || '', /have files/, 'a reply that would come along counts');
+    for (const id of [root, reply]) assert.equal(row(id).channel_id, talk.id, 'nothing moved');
+    assert.equal((await move(A, talk.code, words.code, [root])).success, true, 'the admin may bring files in, as they may post them');
+    assert.equal(row(reply).channel_id, words.id);
   });
 });
