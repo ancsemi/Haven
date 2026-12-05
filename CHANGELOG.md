@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ## [4.32.0] - Unreleased
 
 ### Added
+- Dragging a sub-channel under another tag heading in the sidebar moves it to that tag. Dragging used to only reorder sub-channels, and changing the tag took the menu.
 - Staff hear about timeouts as they happen. Admins and anyone with Timeout Users who is online gets a short notice saying who was timed out, for how long, by whom and why, including timeouts the auto-mod gives.
 - Custom emojis uploaded from a browser with fingerprinting protection (LibreWolf, Mullvad, Firefox with resistFingerprinting) no longer come out as colored noise. The browser scrambles the cropped picture, so Haven now notices and uploads the picture whole instead (#5983).
 - The reaction picker and the quick reaction editor list the server's custom emojis at the top instead of at the very bottom (#5985, thanks Amnibro for the editor).
