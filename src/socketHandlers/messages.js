@@ -264,6 +264,40 @@ module.exports = function register(socket, ctx) {
     return { ...parts, any: !!(parts.embeds?.length || parts.components?.length) };
   }
 
+  // A bot account's ephemeral message, which only the member it is for and
+  // the bot see. It is not stored, pushed, bridged or handed to webhooks;
+  // src/botComponents.js keeps it for its buttons. fields holds what the
+  // channel or the thread adds, thread_id for a reply in a thread.
+  function sendEphemeral({ code, channelId, recipientId, content, parts, fields }) {
+    const message = {
+      content,
+      created_at: new Date().toISOString(),
+      username: socket.user.displayName,
+      user_id: socket.user.id,
+      bot: true,
+      avatar: socket.user.avatar || null,
+      avatar_shape: socket.user.avatar_shape || 'circle',
+      border: socket.user.border || null,
+      borderTransform: socket.user.borderTransform || null,
+      animateProfile: socket.user.animate_profile || 'trigger',
+      reactions: [],
+      edited_at: null,
+      ...fields,
+      ephemeral: true,
+      recipient_id: recipientId,
+    };
+    if (parts.embeds?.length) message.embeds = parts.embeds;
+    if (parts.components?.length) message.components = parts.components;
+    const threadId = fields.thread_id || null;
+    const kept = botComponents.keepEphemeral({
+      userId: socket.user.id, recipientId, channelId, code, threadId,
+      content, embeds: parts.embeds || [], components: parts.components || [],
+    });
+    message.id = kept.id;
+    if (threadId) botComponents.toEphemeral(io, kept, 'new-thread-message', { channelCode: code, parentId: threadId, message });
+    else botComponents.toEphemeral(io, kept, 'new-message', { channelCode: code, message });
+  }
+
   socket.on('get-messages', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
@@ -1252,6 +1286,12 @@ module.exports = function register(socket, ctx) {
     const parts = botParts(data);
     if (parts.error) return socket.emit('error-msg', parts.error);
     if ((!content || content.trim().length === 0) && !parts.any) return;
+    // A bot account's ephemeral message: shown to one member only and never
+    // stored (src/botComponents.js keeps it for its buttons).
+    const ephemeralTo = socket.user.botAccount && data.ephemeral === true ? Number(data.recipientId) : null;
+    if (ephemeralTo !== null && !(Number.isInteger(ephemeralTo) && ephemeralTo > 0)) {
+      return socket.emit('error-msg', 'recipientId is required when ephemeral is true');
+    }
     // Silent messages (src/silentMessages.js): "@silent" up front, or the
     // composer's toggle. No sound, pop-up or push for anyone.
     const _silentPick = takeSilent(content, data.silent);
@@ -1307,6 +1347,14 @@ module.exports = function register(socket, ctx) {
     ).get(channel.id, socket.user.id);
     if (!member) return socket.emit('error-msg', 'Not a member of this channel');
     if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, channel)) return socket.emit('error-msg', 'This channel needs a role you do not hold');
+    if (ephemeralTo) {
+      // Here it would be a new topic, which is never stored and so could
+      // never be opened. In a topic it goes with send-thread-message.
+      if (channel.is_forum) return socket.emit('error-msg', 'An ephemeral message cannot start a forum topic. Send it in the topic');
+      if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, ephemeralTo)) {
+        return socket.emit('error-msg', 'recipientId must be a member of this channel');
+      }
+    }
 
     // New accounts wait before posting (#5742): messages, forum topics,
     // attachments and DMs alike. A DM with yourself is notes, not a post.
@@ -1418,7 +1466,7 @@ module.exports = function register(socket, ctx) {
     const trimmed = content.trim();
     const isImage = data.isImage === true;
     const isUpload = /^\/uploads\b/i.test(trimmed);
-    const slash = (!isImage && !isUpload) ? parseSlash(trimmed) : null;
+    const slash = (!isImage && !isUpload && !ephemeralTo) ? parseSlash(trimmed) : null;
     if (slash) {
       const { cmd, arg } = slash;
       const slashResult = processSlashCommand(cmd, arg, socket.user.displayName, channel.id, code);
@@ -1478,6 +1526,18 @@ module.exports = function register(socket, ctx) {
       const replyMsg = db.prepare('SELECT channel_id, destruct_at FROM messages WHERE id = ?').get(replyTo);
       if (!replyMsg || replyMsg.channel_id !== channel.id || replyMsg.destruct_at) replyTo = null;
     }
+
+    if (ephemeralTo) {
+      return sendEphemeral({ code, channelId: channel.id, recipientId: ephemeralTo, content: safeContent, parts, fields: {
+        reply_to: replyTo,
+        replyContext: replyTo ? toReplyContext(db.prepare(`${REPLY_CONTEXT_SELECT}
+          WHERE m.id = ? AND m.channel_id = ?
+        `).get(replyTo, channel.id)) : null,
+        break_chain: breakChain || undefined,
+        silent: silent ? true : undefined,
+      } });
+    }
+
     // The sender can turn off pushing the author they reply to (app-reply-ping.js).
     const replyPing = socket.replyPing !== false;
 
@@ -2177,9 +2237,13 @@ module.exports = function register(socket, ctx) {
     if (!(socket.user.isAdmin && !channel.is_dm) && !hasChannelAccess(channel.id)) return;
     if (channel.is_group && !isGroupEnvelope(data.content)) return socket.emit('error-msg', 'Group messages must be end-to-end encrypted. Update Haven to send here.');
 
-    const msg = db.prepare(
-      'SELECT id, user_id, is_archived, thread_id FROM messages WHERE id = ? AND channel_id = ?'
-    ).get(data.messageId, channel.id);
+    // A bot's ephemeral message is kept in memory, not stored (src/botComponents.js).
+    const kept = data.messageId < 0 ? botComponents.getEphemeral(data.messageId) : null;
+    const msg = kept
+      ? kept.channelId === channel.id && { id: data.messageId, user_id: kept.userId, thread_id: null }
+      : db.prepare(
+        'SELECT id, user_id, is_archived, thread_id FROM messages WHERE id = ? AND channel_id = ?'
+      ).get(data.messageId, channel.id);
     if (!msg) return;
     // The same size rules as sending: the typed text, with room for the
     // upload lines of pictures sent together (#5799).
@@ -2211,6 +2275,7 @@ module.exports = function register(socket, ctx) {
         return socket.emit('error-msg', 'Cannot change a text message into an image');
       }
     }
+    if (kept) return botComponents.changeEphemeral(io, kept, { content: newContent });
 
     const logged = messageLog?.captureEdit(channel.id, data.messageId);
     try {
@@ -3044,6 +3109,11 @@ module.exports = function register(socket, ctx) {
     let content = typeof data.content === 'string' ? data.content.trim() : '';
     const parts = botParts(data);
     if (parts.error) return socket.emit('error-msg', parts.error);
+    // A bot account's ephemeral reply, as in the channel (send-message).
+    const ephemeralTo = socket.user.botAccount && data.ephemeral === true ? Number(data.recipientId) : null;
+    if (ephemeralTo !== null && !(Number.isInteger(ephemeralTo) && ephemeralTo > 0)) {
+      return socket.emit('error-msg', 'recipientId is required when ephemeral is true');
+    }
     if (!parentId || (!content && !parts.any)) return;
     // A silent reply makes no sound for anyone (src/silentMessages.js).
     const tSilent = takeSilent(content, data.silent);
@@ -3071,6 +3141,9 @@ module.exports = function register(socket, ctx) {
     if (parent.is_forum && parent.closed && !socket.user.isAdmin &&
         !userHasPermission(socket.user.id, 'delete_message', channel.id)) {
       return socket.emit('error-msg', 'This topic is closed');
+    }
+    if (ephemeralTo && !messageChannelMember(db, channel.id, ephemeralTo)) {
+      return socket.emit('error-msg', 'recipientId must be a member of this channel');
     }
 
     // ── Moderation controls (#5483) ───────────────────────
@@ -3122,6 +3195,16 @@ module.exports = function register(socket, ctx) {
     }
     if (!forumBlog.commentAllowed(db, { channelId: channel.id, parentId, userId: socket.user.id, replyTo })) {
       return socket.emit('error-msg', 'In this blog, comments go on a picture: open its comments and write there');
+    }
+    if (ephemeralTo) {
+      sendEphemeral({ code, channelId: channel.id, recipientId: ephemeralTo, content: safeContent, parts, fields: {
+        reply_to: replyTo,
+        replyContext: replyTo ? toReplyContext(threadReplyContexts(db, [replyTo])[0]) : null,
+        thread_id: parentId,
+        silent: tSilent.silent ? true : undefined,
+      } });
+      if (typeof callback === 'function') callback({ success: true });
+      return;
     }
 
     const blogComment = forumBlog.authorComment(db, { parentId, userId: socket.user.id, replyTo, asComment: data.asComment });

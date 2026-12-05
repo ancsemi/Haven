@@ -4,7 +4,9 @@ export default {
 // ═══════════════════════════════════════════════════════
 
 _markRead(messageId) {
-  if (!this.currentChannel || !messageId) return;
+  // Not an ephemeral message's negative id, which would replace a real one
+  // waiting below.
+  if (!this.currentChannel || !(messageId > 0)) return;
   // Capture the code at call-time, not when the timer fires.  Without this
   // a quick channel switch within the 500 ms debounce window would route
   // the mark-read to whichever channel happens to be current when the

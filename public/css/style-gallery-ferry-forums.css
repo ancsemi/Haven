@@ -1281,6 +1281,8 @@ html.reduce-motion .forum-unread-dot { animation: none; }
 /* Bot embeds, buttons and dropdowns (app-bot-components.js) */
 .bot-parts { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 2px; max-width: 520px; }
 .bot-embed { display: flex; gap: 12px; padding: 8px 12px 10px; border-left: 4px solid var(--embed-c, var(--border-light)); border-radius: var(--radius-sm); background: var(--bg-secondary); min-width: 0; }
+/* A gradient edge (color2) is painted under a see-through border, so it keeps the rounded corners. */
+.bot-embed.gradient { border-left-color: transparent; background: linear-gradient(var(--embed-c), var(--embed-c2)) 0 0 / 4px 100% no-repeat border-box, var(--bg-secondary) padding-box; }
 .bot-embed-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
 .bot-embed-author, .bot-embed-footer { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; }
 .bot-embed-author { font-weight: 600; color: var(--text-primary); }
@@ -1295,9 +1297,38 @@ html.reduce-motion .forum-unread-dot { animation: none; }
 .bot-embed-fields { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .bot-embed-field { flex: 1 1 100%; min-width: 0; }
 .bot-embed-field.inline { flex: 1 1 140px; }
+/* Widgets in an embed's text, sitting on the line with it. */
+.bot-slider { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; vertical-align: middle; }
+.bot-slider-input { width: 10em; max-width: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.bot-slider-input:disabled, .bot-toggle:disabled { cursor: default; }
+/* A toggle is a checkbox drawn as a switch: a glowing knob in the theme's
+   accent that slides across, filling the track, when it is on. */
+.bot-toggle {
+  --knob: var(--accent);
+  --knob-glow: var(--accent-glow, transparent);
+  -webkit-appearance: none;
+  appearance: none;
+  font-size: inherit;
+  width: 2.5em;
+  height: 1.4em;
+  margin: 0;
+  border: 1px solid var(--border-light);
+  border-radius: 999px;
+  background: radial-gradient(circle, var(--knob) 0 0.5em, var(--knob-glow) 0.54em, transparent 0.68em) 0 50% / 1.4em 100% no-repeat var(--bg-tertiary);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-position 0.15s ease, background-color 0.15s ease;
+}
+.bot-toggle:checked { --knob: #fff; --knob-glow: rgba(255, 255, 255, 0.35); background-position: 100% 50%; background-color: var(--accent); border-color: var(--accent); }
+.bot-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bot-toggle:disabled { opacity: 0.5; }
+.bot-slider-value, .bot-countdown { font-variant-numeric: tabular-nums; }
+.bot-progress { display: inline-block; width: 8em; max-width: 100%; height: 0.6em; border-radius: 999px; background: var(--bg-tertiary); overflow: hidden; vertical-align: middle; }
+.bot-progress > span { display: block; width: var(--progress); height: 100%; background: var(--progress-fill, var(--accent)); }
 .bot-embed-field-name { font-size: 0.8rem; font-weight: 700; color: var(--text-primary); margin-bottom: 2px; }
-.bot-embed-image { max-width: 100%; max-height: 300px; border-radius: var(--radius-sm); object-fit: contain; align-self: flex-start; }
-.bot-embed-thumb { width: 80px; height: 80px; border-radius: var(--radius-sm); object-fit: cover; flex-shrink: 0; }
+/* Also .chat-image, for its clicks; the embed keeps its own sizes over the chat ones. */
+.bot-embed img.bot-embed-image { max-width: 100%; max-height: 300px; margin: 0; border-radius: var(--radius-sm); object-fit: contain; align-self: flex-start; }
+.bot-embed img.bot-embed-thumb { width: 80px; height: 80px; margin: 0; border-radius: var(--radius-sm); object-fit: cover; flex-shrink: 0; }
 .bot-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .bot-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 14px; border: none; border-radius: var(--radius-sm); font: inherit; font-size: 0.85rem; font-weight: 500; color: #fff; cursor: pointer; text-decoration: none; transition: filter .15s, transform .1s; }
 .bot-btn:hover { filter: brightness(1.1); text-decoration: none; }

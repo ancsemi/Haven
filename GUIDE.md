@@ -1710,10 +1710,10 @@ Content-Type: application/json
 - `content` (required): message text, max 4000 characters
 - `username` (optional): override the bot's display name for this message (max 32 characters; control characters and `<` `>` are removed)
 - `avatar_url` (optional): override the bot's avatar for this message. It must be an `https://` link or one of this server's `/uploads/` files; anything else is dropped and the message posts with no avatar
-- `ephemeral` (optional): when `true`, deliver only to `recipient_id` and do not store in history
+- `ephemeral` (optional): when `true`, deliver only to `recipient_id` and do not store in history. In a forum it needs `thread_id`, since on its own it would start a topic
 - `recipient_id` (required when `ephemeral` is `true`): user id that should receive the private bot message
 - `reply_to` (optional): id of a message in the same channel to reply to
-- `thread_id` (optional): id of a top-level message in the bot's channel; the message is posted as a reply inside that thread (not combinable with `ephemeral`)
+- `thread_id` (optional): id of a top-level message in the bot's channel; the message is posted as a reply inside that thread, and with `ephemeral` only `recipient_id` sees it there
 - `silent` (optional): when `true`, the message makes no sound, pop-up or push for anyone; starting `content` with `@silent ` does the same
 
 Ephemeral example:
@@ -1743,7 +1743,9 @@ Content-Type: application/json
 
 Response (regular): `{ "success": true, "message_id": 124 }` (plus `"thread_id": 123` for a thread reply)
 
-Response (ephemeral): `{ "success": true, "ephemeral": true, "recipient_id": 42, "delivered": true }`
+Response (ephemeral): `{ "success": true, "ephemeral": true, "message_id": -81923400213, "recipient_id": 42, "delivered": true }`
+
+An ephemeral message is never stored, so its `message_id` is negative. The person sees it until they reload or leave the channel; in a thread, they see it if they have the thread open. Its buttons and dropdowns work like any others, and the bot can change its text, embeds and components (see Editing Messages), for 15 minutes after it was last sent, clicked or changed, or until the server restarts.
 
 ### Sending Files and Pictures
 
@@ -1803,14 +1805,34 @@ Content-Type: application/json
 }
 ```
 
-**Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `timestamp` (ISO 8601, shown as a relative time such as "5 minutes ago" in the bottom right, the full date on hover), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files.
+**Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256, markdown), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `color2` (Haven only: with `color`, the edge is a gradient from `color` at the top to `color2` at the bottom, to match a gradient role), `timestamp` (ISO 8601, shown as a relative time such as "5 minutes ago" in the bottom right, the full date on hover), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files. Every part is optional, as on Discord, so a title alone makes a one line embed; an embed needs at least some text or a picture.
+
+**Widgets** (Haven only) sit in an embed's text, on the line with it. List up to 10 in the embed's `widgets`, each with a `custom_id` (letters, numbers, `_` and `-`), and put `{{custom_id}}` where it goes in the `title`, `description` or a field's `value`. Formatting around it works as usual, and a token inside code stays as typed.
+
+```json
+{
+  "title": "Next draw in {{draw}}",
+  "description": "Volume {{volume}}\nNotifications {{notify}}\nEnergy {{energy}} 7/10",
+  "widgets": [
+    { "type": "slider", "custom_id": "volume", "min": 0, "max": 100, "step": 5, "value": 40, "label": "Volume" },
+    { "type": "toggle", "custom_id": "notify", "checked": true, "label": "Notifications" },
+    { "type": "countdown", "custom_id": "draw", "ends_at": "2026-12-01T20:00:00Z" },
+    { "type": "progress", "custom_id": "energy", "value": 7, "max": 10, "color": 2278750, "color2": 3900150 }
+  ]
+}
+```
+
+- **Slider**: whole numbers `min` (default 0), `max` (default 100), `step` (default 1) and `value` (default `min`, on a step), an optional `label` for screen readers, and `disabled`. It takes the reader's theme color. When someone lets go of it, the bot gets an interaction like a click's, with `component_type: "slider"` and the number in `value`. Like a dropdown, it shows a lasting choice once the bot edits the message to that `value`; a value the server refuses puts it back.
+- **Toggle**: `checked` (true or false), an optional `label` for screen readers, and `disabled`. It shows as a switch in the reader's theme color. A click flips it at once and the bot gets an interaction with `component_type: "toggle"` and `value` true or false; the bot keeps it by editing the message to that `checked`.
+- **Countdown**: `ends_at` (ISO 8601). It counts down every second on its own (`1d 02:03:04`, `2:03:04`, `3:04`), then shows `0:00`. To add or take off time, the bot edits the embed with a new `ends_at`.
+- **Progress bar**: `value` from 0 to `max` (default 100). It takes the reader's theme color, or `color` (and `color2` for a gradient) when given.
 
 **Components** are up to 5 action rows (`"type": 1`). A row holds up to 5 buttons, or one dropdown:
 
 - **Button** (`"type": 2`): `style` 1 primary, 2 secondary, 3 success (green), 4 danger (red), or 5 link; a `label` (80) and/or an `emoji` (`{ "name": "👍" }`, unicode only); `disabled`. Styles 1 to 4 need a `custom_id` (100); a link button needs a `url` instead and just opens it.
 - **Dropdown** (`"type": 3`, Discord's string select): `custom_id`, 1 to 25 `options` (`label`, `value`, optional `description`, `emoji`, `default`), `placeholder` (150), `min_values` (0 to 25, default 1), `max_values` (1 to 25, default 1), `disabled`.
 
-Each `custom_id` must be unique within the message. Discord's user, role, channel and mentionable selects, premium buttons and Components V2 layouts are not supported. Buttons and dropdowns cannot be sent with `ephemeral`, but embeds can.
+Each `custom_id` must be unique within the message. Discord's user, role, channel and mentionable selects, premium buttons and Components V2 layouts are not supported. Embeds, buttons and dropdowns can all be sent with `ephemeral`, for a menu only one person sees and uses.
 
 A payload that breaks a rule is refused with `400` and the reason, for example `{ "error": "components[0].components[1].custom_id is required" }`.
 
@@ -1913,6 +1935,8 @@ Content-Type: application/json
 A bot can edit the messages it posted itself (use the `message_id` it got back when posting), and nobody else's. The message shows as edited. Returns `{ "success": true, "message_id": 124 }`.
 
 The body may also hold `embeds` and `components`, which replace the message's own; an empty list (`"components": []`) removes them, and leaving the key out keeps them. `content` can be left out when only those change, and `"content": ""` removes the text as long as an embed or component is left.
+
+An ephemeral message changes the same way, by its negative `message_id`, while it is kept, and only the person it was sent to sees the change.
 
 ### Deleting Messages
 
@@ -2059,7 +2083,7 @@ socket.on('new-message', ({ channelCode, message }) => { /* answer commands */ }
 
 From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id. `ban-user`, `get-user-profile` and `get-user-roles` also take a callback that gets the answer (or `{ error }`), so a bot does not have to wait for the matching event or read the toast.
 
-**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. A click or a pick comes straight back over the bot's connection, with no callback URL:
+**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. They work the same in DMs and group chats with the bot, where only the people in the conversation can click them. There the bot encrypts its own text, as the app does, and it can be added to a group once it has published its encryption and signing keys. Embeds and components go beside the encrypted text unencrypted, so the server can read them. A click or a pick comes straight back over the bot's connection, with no callback URL:
 
 ```js
 socket.on('bot-interaction', ({ channelCode, interaction }) => {
@@ -2075,6 +2099,12 @@ socket.emit('edit-bot-parts', { messageId, components: [] }, (res) => { /* { suc
 ```
 
 As with a webhook's edit, a list given replaces the message's own, an empty list removes them, and a list left out stays as it is.
+
+**Ephemeral messages.** `send-message` with `ephemeral: true` and a `recipientId` shows the message to that member only, with its embeds, buttons and dropdowns, and never stores it. The bot gets its own copy as `new-message` (`new-thread-message` in a thread), with the negative id it uses for `edit-message` and `edit-bot-parts`. Clicks come back as for any message, and only from that member. It works as described for webhooks above, in DMs, group chats, threads and forum topics too, where `send-thread-message` takes the same two fields. It cannot start a forum topic.
+
+```js
+socket.emit('send-message', { code, replyTo, ephemeral: true, recipientId: 42, embeds, components });
+```
 
 To answer a click with a form (see Forms with text boxes above), send `open-bot-modal` within 5 seconds of the click, with the interaction's id and the modal's `data`. The form is held to AutoMod like the bot's messages. What the person sends back arrives as another `bot-interaction`, of type `modal_submit`:
 

@@ -449,7 +449,8 @@ _listenChannelsAndMessages() {
           this.socket.emit('get-messages', { code: this.currentChannel });
         } else {
           this._appendMessage(data.message, isOwnMessage);
-          this._newestMsgId = data.message.id;
+          // An ephemeral message has no stored id to page from.
+          if (Number.isInteger(data.message.id) && data.message.id > 0) this._newestMsgId = data.message.id;
         }
         if (isActivelyViewing) {
           this._markRead(data.message.id);
