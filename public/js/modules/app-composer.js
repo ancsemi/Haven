@@ -73,7 +73,7 @@ _bindComposer() {
         }
       }
       if (e.key === 'Escape') {
-        this._hideMentionDropdown();
+        this._dismissMention();
         return;
       }
     }
@@ -385,7 +385,7 @@ _handleAutocompleteKeydown(e) {
       const active = dropdown.querySelector('.mention-item.active');
       if (active) { e.preventDefault(); active.click(); return true; }
     }
-    if (e.key === 'Escape') { this._hideMentionDropdown(); return true; }
+    if (e.key === 'Escape') { this._dismissMention(); return true; }
   }
   const channelDd = document.getElementById('channel-dropdown');
   if (channelDd && channelDd.style.display !== 'none') {
