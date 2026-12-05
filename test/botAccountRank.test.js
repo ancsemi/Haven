@@ -12,7 +12,7 @@ function freshDb() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, display_name TEXT, avatar TEXT, is_admin INTEGER DEFAULT 0,
-      is_bot INTEGER DEFAULT 0, bot_disabled INTEGER DEFAULT 0, bot_created_by INTEGER);
+      is_bot INTEGER DEFAULT 0, bot_disabled INTEGER DEFAULT 0, bot_created_by INTEGER, bot_audit_stream INTEGER DEFAULT 0);
     CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, level INTEGER, color TEXT, color2 TEXT, color_shimmer INTEGER DEFAULT 0,
       icon TEXT, transparent INTEGER DEFAULT 0, scope TEXT DEFAULT 'server');
     CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, channel_id INTEGER, custom_level INTEGER);

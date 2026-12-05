@@ -553,17 +553,22 @@ module.exports = function register(socket, ctx) {
     else socket.emit('roles-list', roles);
   });
 
-  socket.on('get-user-roles', (data) => {
-    if (!data || typeof data !== 'object') return;
+  // The app reads the user-roles event; a bot may pass a callback too and
+  // gets the same answer back, or { error }.
+  socket.on('get-user-roles', (data, callback) => {
+    const cb = typeof callback === 'function' ? callback : () => {};
+    if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
     const userId = isInt(data.userId) ? data.userId : null;
-    if (!userId) return;
+    if (!userId) return cb({ error: 'Invalid request' });
     // Channel-scoped roles only for channels the asker can reach: a row names
     // the channel, and someone's role in a channel you cannot see is not yours
     // to learn.
     const roles = getUserRoles(userId).filter(r => r.channel_id == null || userId === socket.user.id
       || reachableNonDm(r.channel_id));
     const highestRole = getUserHighestRole(userId);
-    socket.emit('user-roles', { userId, roles, highestRole });
+    const payload = { userId, roles, highestRole };
+    socket.emit('user-roles', payload);
+    cb(payload);
   });
 
   // ── Get channel member roles ────────────────────────────
@@ -916,6 +921,9 @@ module.exports = function register(socket, ctx) {
     try { ctx.syncRoleGateMemberships(); } catch (err) { console.error('role gate membership sync failed:', err.message); }
     broadcastChannelLists();
     if (deletedSeeAll) for (const r of heldBy) syncSeeAllMemberships(r.user_id);
+    // Its holders lost what it granted: they get their new set now, and a
+    // bot streaming the audit log that lost View Audit Log stops.
+    for (const r of heldBy) pushUserRoleState(r.user_id);
     for (const [code] of channelUsers) { emitOnlineUsers(code); }
     cb({ success: true });
     _audit({ actor: socket.user, action: 'role_delete',
@@ -1134,6 +1142,10 @@ module.exports = function register(socket, ctx) {
       const seen = new Set();
       for (const [, s] of io.sockets.sockets) {
         if (s.user && !s.user.isBot && !seen.has(s.user.id)) { seen.add(s.user.id); pushUserRoleState(s.user.id); }
+      }
+      // Bots streaming the audit log, online or not, are checked too.
+      for (const { id } of db.prepare('SELECT id FROM users WHERE is_bot = 1 AND bot_audit_stream = 1').all()) {
+        if (!seen.has(id)) pushUserRoleState(id);
       }
       io.except('bot-sockets').emit('roles-updated');
       cb({ success: true });

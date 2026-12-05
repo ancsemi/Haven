@@ -1038,12 +1038,16 @@
       "value": "false"
     },
     {
-      "key": "automod_log_channel",
+      "key": "audit_events_channel",
       "value": ""
     },
     {
       "key": "fcm_enabled",
       "value": "true"
+    },
+    {
+      "key": "message_log_days",
+      "value": "0"
     },
     {
       "key": "fcm_hide_content",

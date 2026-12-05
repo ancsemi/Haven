@@ -221,8 +221,12 @@ _botEmbedHtml(e) {
   // view with zoom on click, the picture menu, and the hide settings.
   const picture = (url, cls) => (this._isImageHidden?.(url) ? this._hiddenImagePlaceholder(url) : this._botImgHtml(url, `${cls} chat-image`));
   const image = e.image ? picture(e.image.url, 'bot-embed-image') : '';
-  const footerBits = [e.footer ? esc(e.footer.text) : '', e.timestamp ? esc(this._fmtDateTime(e.timestamp)) : ''].filter(Boolean).join(' • ');
-  const footer = footerBits ? `<div class="bot-embed-footer">${e.footer?.icon_url ? this._botImgHtml(e.footer.icon_url, 'bot-embed-footer-icon') : ''}<span>${footerBits}</span></div>` : '';
+  // The time reads as relative ("5 minutes ago") in the bottom right, with
+  // the full date on hover, and keeps itself current.
+  const when = e.timestamp ? this._formatTimestampToken(Math.floor(Date.parse(e.timestamp) / 1000), 'R') : '';
+  const footer = e.footer || when
+    ? `<div class="bot-embed-footer">${e.footer?.icon_url ? this._botImgHtml(e.footer.icon_url, 'bot-embed-footer-icon') : ''}${e.footer ? `<span>${esc(e.footer.text)}</span>` : ''}${when ? `<span class="bot-embed-time">${when}</span>` : ''}</div>`
+    : '';
   const thumb = e.thumbnail ? picture(e.thumbnail.url, 'bot-embed-thumb') : '';
   return `<div class="bot-embed${color2 ? ' gradient' : ''}"${color ? ` style="--embed-c:${color}${color2 ? `;--embed-c2:${color2}` : ''}"` : ''}><div class="bot-embed-main">${author}${title}${desc}${fields}${image}${footer}</div>${thumb}</div>`;
 },

@@ -9,7 +9,7 @@ module.exports = function createRoleRefresh(ctx) {
   const {
     io, db, state, userHasPermission, getUserEffectiveLevel,
     getUserPermissions, getUserGlobalPermissions, getUserRoles,
-    emitOnlineUsers, getEnrichedChannels
+    emitOnlineUsers, getEnrichedChannels, onRolesChanged
   } = ctx;
 
   // ── Helper: live-refresh for 'view_all_channels' ────────
@@ -66,6 +66,7 @@ module.exports = function createRoleRefresh(ctx) {
   // user's role ASSIGNMENTS (assign/revoke/promote) or to the PERMISSIONS of a
   // role they already hold (update-role / reset-roles-to-default).
   function pushUserRoleState(userId) {
+    onRolesChanged?.(userId);
     for (const [, s] of io.sockets.sockets) {
       if (s.user && s.user.id === userId) {
         s.user.roles = getUserRoles(userId);
