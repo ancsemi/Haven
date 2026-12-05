@@ -10,7 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Added
 - Custom emojis uploaded from a browser with fingerprinting protection (LibreWolf, Mullvad, Firefox with resistFingerprinting) no longer come out as colored noise. The browser scrambles the cropped picture, so Haven now notices and uploads the picture whole instead (#5983).
-- The reaction picker lists the server's custom emojis at the top, right after your favorites, instead of at the very bottom (#5985).
+- The reaction picker and the quick reaction editor list the server's custom emojis at the top instead of at the very bottom (#5985, thanks Amnibro for the editor).
 - Voice says when it cannot reach someone. When a voice or screen share connection to a person in the call cannot be made (the usual cause: a server shared through a tunnel with no TURN server), both of you get a notice naming the other, a warning mark sits next to their name, and Details explains what failed and what to do. An admin gets a button straight to the TURN setting (#5973, thanks Amnibro).
 - The right-click menu works on messages in threads, forum topics and the pop-out DM window (#5975, thanks Amnibro).
 - A message the server refuses stays in the box, with the reason shown above it, instead of vanishing (thanks Amnibro).
@@ -52,6 +52,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- Security: updated the pattern-matching and live connection libraries to their latest patch releases after new advisories.
 - A layout plugin such as Channel Tabs could take 20 seconds or more to rearrange the sidebar after the page opened, showing Haven's plain sidebar until then, in the browser and in the desktop app. Plugins and themes waited for every picture on the page to finish loading, including the icons of the other servers in your server list, so one slow or offline server held them back until its connection gave up. They now start as soon as the app does.
 - A server added as localhost on one computer showed up as a dead entry on your other devices, and removing that dead entry there took the real server off the computer it runs on. A localhost address now stays on the machine it was added on: it is not synced to other devices, and a removal made elsewhere cannot touch it.
 - A server that changed address, or has two, could sit in your server list twice (the Haven community server did after its move to community.haven-app.com, when another device still had the old address). Haven now notices, asks which address you want to keep, and removes the other everywhere.
