@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.32.7001';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.32.7700';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.32.7700';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.32.7702';
 import UIBindMethods   from './modules/app-ui.js?v=4.32.7';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7600';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
