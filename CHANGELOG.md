@@ -54,6 +54,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- An @ in the middle of a word no longer opens the mention list, so typing something like an email address and pressing Enter does not swap part of it for a member's name. Escape, or a click anywhere else, now closes the list for good until you type a new @; it used to come straight back on the next letter.
 - Security: updated the pattern-matching and live connection libraries to their latest patch releases after new advisories.
 - A layout plugin such as Channel Tabs could take 20 seconds or more to rearrange the sidebar after the page opened, showing Haven's plain sidebar until then, in the browser and in the desktop app. Plugins and themes waited for every picture on the page to finish loading, including the icons of the other servers in your server list, so one slow or offline server held them back until its connection gave up. They now start as soon as the app does.
 - A server added as localhost on one computer showed up as a dead entry on your other devices, and removing that dead entry there took the real server off the computer it runs on. A localhost address now stays on the machine it was added on: it is not synced to other devices, and a removal made elsewhere cannot touch it.
