@@ -12,7 +12,7 @@ const run = async (isResult, isDm = false) => {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'public/js/modules/app-socket-events.js'), 'utf8').replace(/^export default/m, 'module.exports ='), context);
   const handlers = {};
   const record = name => () => { calls.push(name); };
-  const app = { ...context.module.exports, currentChannel: 'aaaaaaaa', socket: { on: (ev, h) => { handlers[ev] = h; }, emit() {} }, _formatContent: s => s, _roleMenuText: (id, s) => s, _isDmContainer: () => isDm,
+  const app = { ...context.module.exports, currentChannel: 'aaaaaaaa', socket: { on: (ev, h) => { handlers[ev] = h; }, emit() {} }, _formatContent: s => s, _roleMenuText: (id, s) => s, _isDmContainer: () => isDm, _messageEls: () => [el],
     ...Object.fromEntries(['_fetchLinkPreviews', '_searchDeferEmbeds', '_setupVideos', '_decryptE2EImages', '_decryptE2EFiles', '_enforceDmLinkPolicy'].map(n => [n, record(n)])) };
   app._listenMessageChanges();
   await handlers['message-edited']({ channelCode: 'aaaaaaaa', messageId: 7, content: 'https://example.com/new', editedAt: '2026-11-25T00:00:00Z' });
