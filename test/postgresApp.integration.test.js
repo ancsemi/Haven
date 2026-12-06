@@ -1601,15 +1601,35 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       assert.equal(remaining.cases.find(c => c.id === second.id).revokedBy, staff.username);
       const adminNote = await ask(admin, 'add-mod-note', { ...who, text: 'admin note' });
       assert.match((await ask(mod, 'revoke-mod-case', { id: adminNote.id })).error, /equal or higher rank/);
-      const logged = await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE target_id = ? AND action = 'user_warn'").get(member.id);
-      assert.equal(logged.n, 2);
+      const page = action => ask(admin, 'get-audit-log', { userId: member.id, action });
+      const warnings = (await page('user_warn')).rows.map(row => JSON.parse(row.details).caseId);
+      assert.deepEqual(warnings.sort((a, b) => a - b), [first.id, second.id].sort((a, b) => a - b));
+      const note = (await page('user_note')).rows.find(row => JSON.parse(row.details).caseId === adminNote.id);
+      assert.equal(JSON.parse(note.details).note, 'admin note');
     });
 
     await st.test('active timeouts block posts and concurrent lifts produce one reversal', async () => {
       assert.match(await emit(scoped, 'mute-user', 'error-msg', who), /permission/);
+      await db.prepare("UPDATE users SET display_name = 'Case alias' WHERE id = ?").run(member.id);
       const notice = packet(target, 'muted');
+      const staffNotice = packet(mod, 'member-timed-out');
+      const excluded = [admin, scoped, target];
+      const leaks = [];
+      const collect = event => leaks.push(event);
+      for (const s of excluded) s.on('member-timed-out', collect);
       assert.match(await emit(admin, 'mute-user', 'error-msg', { ...who, reason: 'cool down', duration: 0 }), /10 min timeout/);
       assert.deepEqual(await notice, { duration: 10, reason: 'cool down' });
+      const delivered = await staffNotice;
+      assert.deepEqual([delivered.userId, delivered.username, delivered.minutes, delivered.reason, delivered.by.id],
+        [member.id, 'Case alias', 10, 'cool down', adminAccount.user.id]);
+      await drain(admin);
+      for (const s of excluded) s.off('member-timed-out', collect);
+      assert.deepEqual(leaks, []);
+      const logged = (await ask(admin, 'get-audit-log', { action: 'user_mute', userId: member.id })).rows[0];
+      const mute = (await ask(target, 'get-mod-history', who)).cases.find(row => row.type === 'mute');
+      assert.equal(JSON.parse(logged.details).caseId, mute.id);
+      assert.equal(logged.target_name, member.username);
+      assert.equal(logged.target_display, 'Case alias');
       assert.match(await emit(mod, 'unmute-user', 'error-msg', who), /placed by an admin/);
       assert.match(await emit(target, 'send-message', 'error-msg', { code: room.code, content: 'timed out' }), /timeout/);
       assert.equal((await emit(admin, 'unmute-user', 'toast', who)).type, 'success');

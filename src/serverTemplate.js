@@ -274,7 +274,7 @@ async function exportTemplate(db, opts = {}) {
     settings, icon: rows.get('server_icon') ? await addAsset(rows.get('server_icon')) : null, banner: rows.get('server_banner') ? await addAsset(rows.get('server_banner')) : null,
     defaultJoinChannels: rows.get('default_join_channels') ? ids(parse(rows.get('default_join_channels'))) : null,
     guestChannels: rows.has('guest_channels') ? ids(String(rows.get('guest_channels')).split(',').filter(Boolean)) : null,
-    automodLogChannel: rows.get('automod_log_channel') && byCode.has(rows.get('automod_log_channel')) ? chRef.get(byCode.get(rows.get('automod_log_channel')).id) : null,
+    auditEventsChannel: rows.get('audit_events_channel') && byCode.has(rows.get('audit_events_channel')) ? chRef.get(byCode.get(rows.get('audit_events_channel')).id) : null,
     channelCreatorRole: /^\d+$/.test(creator || '') ? roleRef.get(Number(creator)) || null : ['default', 'none'].includes(creator) ? creator : null,
   };
   const themeNames = [...new Set([...(settings.default_theme || '').startsWith('file:') ? [settings.default_theme.slice(5)] : [], ...(settings.published_themes ? JSON.parse(settings.published_themes) : [])])];
@@ -447,7 +447,7 @@ function validateTemplate(input) {
   const refs = (v, at) => c.opt(v, (x) => c.list(x, LIMITS.channels, at).map((r) => chRef(r, at)).filter(Boolean));
   out.server = {
     settings, icon: asset(srv.icon, 'server.icon'), banner: asset(srv.banner, 'server.banner'), defaultJoinChannels: refs(srv.defaultJoinChannels, 'server.defaultJoinChannels'), guestChannels: refs(srv.guestChannels, 'server.guestChannels'),
-    automodLogChannel: c.opt(srv.automodLogChannel, (v) => chRef(v, 'server.automodLogChannel')),
+    auditEventsChannel: c.opt(srv.auditEventsChannel, (v) => chRef(v, 'server.auditEventsChannel')),
     channelCreatorRole: c.opt(srv.channelCreatorRole, (v) => (['default', 'none'].includes(v) ? v : roleRef(v, 'server.channelCreatorRole'))),
   };
   return c.errors.length ? { errors: c.errors, warnings } : { template: out, warnings };
@@ -656,7 +656,7 @@ async function applyTemplate(db, tpl, opts = {}) {
     set('server_banner', url(tpl.server.banner));
     if (tpl.server.defaultJoinChannels) set('default_join_channels', JSON.stringify(tpl.server.defaultJoinChannels.map((x) => chId.get(x))));
     if (tpl.server.guestChannels) set('guest_channels', tpl.server.guestChannels.map((x) => chId.get(x)).join(','));
-    if (tpl.server.automodLogChannel) set('automod_log_channel', db.prepare('SELECT code FROM channels WHERE id = ?').get(chId.get(tpl.server.automodLogChannel)).code);
+    if (tpl.server.auditEventsChannel) set('audit_events_channel', db.prepare('SELECT code FROM channels WHERE id = ?').get(chId.get(tpl.server.auditEventsChannel)).code);
     if (tpl.server.channelCreatorRole) set('channel_creator_role', ['default', 'none'].includes(tpl.server.channelCreatorRole) ? tpl.server.channelCreatorRole : String(roleId.get(tpl.server.channelCreatorRole)));
     const withAsset = (text) => text.replace(ASSET_TOKEN_RE, (_, name) => url(name) || '');
     if (withPosts) {

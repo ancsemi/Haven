@@ -117,6 +117,12 @@ _showBotAccount(botId) {
         <span>${bot.disabled ? `🔴 ${t('bot_accounts.disabled')}` : `🟢 ${t('bot_accounts.enabled')}`}</span>
         <button class="btn-xs" id="ba-toggle">${bot.disabled ? t('bot_accounts.enable') : t('bot_accounts.disable')}</button>
       </label>
+      ${bot.canAuditStream ? `<label class="toggle-row">
+        <span>${t('bot_accounts.audit_stream')}</span>
+        <input type="checkbox" id="ba-audit-stream" ${bot.auditStream ? 'checked' : ''}>
+      </label>
+      <small class="settings-hint" style="display:block">${t('bot_accounts.audit_stream_hint')}</small>
+      <small class="settings-hint" style="display:block;margin-bottom:8px">${t('bot_accounts.audit_stream_text_hint')}</small>` : ''}
 
       <label class="settings-label">${t('bot_accounts.token')}</label>
       ${shown
@@ -157,6 +163,15 @@ _showBotAccount(botId) {
   $('ba-remove-pic').addEventListener('click', () => this._uploadBotAccountPicture(bot.id, null));
   $('ba-rename').addEventListener('click', () => emit('rename-bot', { name: $('ba-name').value.trim() }));
   $('ba-toggle').addEventListener('click', () => emit('set-bot-disabled', { disabled: !bot.disabled }));
+  // Refused (the bot lacks View Audit Log): the box goes back as it was.
+  $('ba-audit-stream')?.addEventListener('change', (e) => {
+    const box = e.target;
+    this.socket.emit('set-bot-audit-stream', { botId: bot.id, on: box.checked }, (res) => {
+      if (!res?.error) return;
+      box.checked = !box.checked;
+      this._showToast(res.error, 'error');
+    });
+  });
   $('ba-regenerate').addEventListener('click', async () => {
     if (!await this._confirm(t('bot_accounts.regenerate_confirm', { name: bot.name }), { danger: true })) return;
     emit('regenerate-bot-token', {}, (res) => {
@@ -165,7 +180,11 @@ _showBotAccount(botId) {
     });
   });
   $('ba-copy')?.addEventListener('click', () => {
-    navigator.clipboard.writeText(shown).then(() => { $('ba-copy').textContent = '✅'; }).catch(err => console.warn('[bots] could not copy the token', err));
+    this._copyText(shown, () => {
+      const btn = $('ba-copy');
+      if (btn) btn.textContent = '✅';
+      this._showToast(t('common.copied'), 'success');
+    });
   });
   panel.querySelectorAll('[data-remove-creator]').forEach(btn => btn.addEventListener('click', () => emit('remove-bot-creator', { userId: Number(btn.dataset.removeCreator) })));
   $('ba-add-creator')?.addEventListener('click', () => {

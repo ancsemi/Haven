@@ -29,6 +29,7 @@ const { notifyExpiry } = require('./channelManagement');
 const registerChannelStructure = require('./channelStructure');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
+const { timeoutNotices } = require('../staffTimeoutNotice');
 const { registerRoleViews } = require('./roleViews');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
@@ -96,7 +97,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
 
   const floods = new Map();
   const groupState = { groupInviteLog: new Map() };
-  const moderation = { io, db, timeoutChanges: new Map() };
+  const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
@@ -130,6 +131,19 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     if (!account || account.username !== socket.user.username || !await verifyTokenAsync(socket.sessionToken) ||
         await db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(socket.user.id)) return null;
     return account;
+  }
+
+  async function notifyStaffOfTimeout(notice) {
+    for (const [peer, payload] of timeoutNotices(io, notice)) {
+      try {
+        const account = await currentAccount(peer);
+        if (account && (account.is_admin || await permissions.userHasPermission(peer.user.id, 'mute_user')) && peer.connected) {
+          peer.emit('member-timed-out', payload);
+        }
+      } catch (err) {
+        console.warn('[timeout-notice] permission check failed:', err.message);
+      }
+    }
   }
 
   async function sendChannelList(socket, isAdmin, shared) {

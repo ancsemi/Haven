@@ -31,7 +31,10 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     }
     const userId = data?.userId;
     if (!isInt(userId) || !userId || userId === socket.user.id) return refuse('Member not found');
-    const target = yield tx.prepare('SELECT id, username, is_admin FROM users WHERE id = ?').get(userId);
+    // Warnings for one member each return their new points total. Make a
+    // competing writer wait for the first commit before it needs to retry.
+    const lock = tx.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
+    const target = yield tx.prepare('SELECT id, username, is_admin FROM users WHERE id = ?' + lock).get(userId);
     if (!target) return refuse('Member not found');
     if (!(yield* outranks(access, target))) {
       return refuse(warning ? "You can't warn someone at or above your own rank" : "You can't add notes on someone at or above your own rank");
@@ -41,9 +44,10 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!reason) return refuse(warning ? 'A warning needs a reason' : 'The note is empty');
     const severity = warning ? (isInt(data.severity) ? Math.max(0, Math.min(10, data.severity)) : 1) : 0;
     const id = yield modCases.add(tx, { userId, actor: socket.user, type: warning ? 'warn' : 'note', reason, severity });
+    yield audit(tx, { action: warning ? 'user_warn' : 'user_note', target_id: userId, target_name: target.username,
+      details: warning ? { reason, severity, caseId: id } : { note: reason, caseId: id } });
     if (!warning) return reply({ ok: true, id });
 
-    yield audit(tx, { action: 'user_warn', target_id: userId, target_name: target.username, details: { reason, severity } });
     const created = yield modCases.get(tx, id);
     const points = yield modCases.points(tx, userId);
     const done = reply({ ok: true, id, points });

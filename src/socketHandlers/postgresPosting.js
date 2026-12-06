@@ -52,7 +52,7 @@ function refuseYoungAccount(socket, saved, effectiveLevel) {
 }
 
 function needsUnmigratedSend(data, content) {
-  return data.isImage === true || data.bundled === true || data.highlight === true
+  return data.isImage === true || data.bundled === true || data.highlight === true || data.ephemeral === true
     || data.burnSeconds > 0 || data.destructSeconds > 0 || Number.isInteger(data.quoteOf)
     || data.ferryDiscordUserId || data.files?.length || data.mediaTags?.length || data.attachmentTags?.length
     || content.startsWith('::') || /^=>\S/.test(content) || mediaGroup.hasMedia(content);

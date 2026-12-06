@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { DATA_DIR, DB_PATH, UPLOADS_DIR } = require('../paths');
 const { purgeDeletedAttachments, resolveDeletedRetentionDays } = require('../deletedAttachments');
+const messageLogStore = require('../messageLogStore');
 const storage = require('../storage');
 const { auditHttp } = require('../httpAudit');
 const { trimUploadsToLimit } = require('../uploadsTrim');
@@ -33,13 +34,21 @@ module.exports = function registerMaintenance(deps) {
         return row ? row.value : null;
       };
 
+      // Deleted and edited messages kept for moderators go once they are
+      // past their logging window, whether or not auto-cleanup is on.
+      try {
+        messageLogStore.sweep(db);
+      } catch (e) { console.error('message log sweep error:', e.message); }
+
       // Deleted items never sit around forever. Attachments that message and
       // channel deletes park in deleted-attachments are removed for good once
       // they have been there longer than the retention window (a week unless
       // the admin changes it), whether or not auto-cleanup is switched on.
+      // While deletions are logged the window is the logging one, so a kept
+      // message never loses its files early.
       try {
         const removed = await purgeDeletedAttachments(
-          db, storage, resolveDeletedRetentionDays(getSetting('deleted_retention_days')));
+          db, storage, messageLogStore.logDays(db) || resolveDeletedRetentionDays(getSetting('deleted_retention_days')));
         if (removed > 0) console.log(`Auto-cleanup: removed ${removed} expired file(s) from deleted-attachments`);
       } catch (e) { console.error('deleted-attachments purge error:', e.message); }
 

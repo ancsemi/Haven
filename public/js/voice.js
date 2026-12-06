@@ -76,6 +76,9 @@ class VoiceManager {
     this.onScreenShareStarted = null; // callback(userId, username): someone started streaming
     this.onWebcamStatusChange = null; // callback(): webcam started/stopped, re-render user list
     this.onConnectivityWarning = null; // (#5399) callback(message): fired when no STUN server responds
+    this.onLinkChange = null;
+    this.linkDown = new Map();
+    this._linkTimers = new Map();
     this._connectivityWarned = false;  // only warn once per session to avoid toast spam
     this.deafenedUsers = new Set();   // userIds we've muted our audio towards
     this._localTalkInterval = null;
@@ -1005,6 +1008,10 @@ class VoiceManager {
       }
     });
 
+    this.socket.on('voice-link-state', (data) => {
+      if (this.inVoice && data?.from && data.channelCode === this.currentChannel) this._setLink(data.from.id, 'remote', !!data.down);
+    });
+
     // Server relays speaking state from any voice user (including self)
     this.socket.on('voice-speaking', (data) => {
       if (data && data.userId != null) {
@@ -1028,6 +1035,7 @@ class VoiceManager {
       }
       this._stopAnalyser(data.user.id);
       this._removePeer(data.user.id);
+      this._forgetLink(data.user.id);
       this._voiceUserInfo?.delete(data.user.id);
       this.screenStreamIds.delete(data.user.id);
       this.webcamStreamIds.delete(data.user.id);
@@ -1939,6 +1947,7 @@ class VoiceManager {
     for (const [id] of this.peers) {
       this._removePeer(id);
     }
+    this.linkDown?.clear();
     this.gainNodes.clear();
 
     this.currentChannel = null;
@@ -2012,6 +2021,7 @@ class VoiceManager {
     for (const [id] of this.peers) {
       this._removePeer(id);
     }
+    this.linkDown?.clear();
     this.gainNodes.clear();
 
     // Remember the channel we were in so the reconnect handler can use
@@ -3369,6 +3379,7 @@ class VoiceManager {
       this._removePeer(userId);
     }
     const connection = new RTCPeerConnection(this.rtcConfig);
+    this._armLinkWatch(userId, connection);
 
     // Add our local audio tracks
     if (this.localStream) {
@@ -3571,9 +3582,11 @@ class VoiceManager {
     connection.onconnectionstatechange = () => {
       const state = connection.connectionState;
       if (state === 'failed') {
+        this._setLink(userId, 'local', true);
         // Try ICE restart before giving up
         this._restartIce(userId, connection);
       } else if (state === 'disconnected') {
+        this._armLinkWatch(userId, connection);
         // 'disconnected' is often transient during renegotiation (e.g. after
         // screen-share stops). Give the connection time to recover before
         // tearing it down, because Chrome frequently goes disconnected→connected.
@@ -3587,6 +3600,9 @@ class VoiceManager {
           delete this._disconnectTimers[userId];
         }, 8000);
       } else if (state === 'connected') {
+        this._disarmLinkWatch(userId);
+        this._setLink(userId, 'local', false);
+        this._setLink(userId, 'remote', false);
         // Clear any pending disconnect timer: connection recovered
         if (this._disconnectTimers?.[userId]) {
           clearTimeout(this._disconnectTimers[userId]);
@@ -3638,6 +3654,7 @@ class VoiceManager {
   }
 
   _removePeer(userId) {
+    this._disarmLinkWatch(userId);
     // Cancel any pending ICE-restart-recovery check so a departed peer can't
     // be re-restarted after removal (voice-user-left, leave, stale-peer
     // teardown all route through here). (#5444)
@@ -3804,6 +3821,46 @@ class VoiceManager {
     } else if (source === 'webcam') {
       if (!this.webcamUsers.has(userId) && this.onWebcamStream) this.onWebcamStream(userId, null);
     }
+  }
+
+  _armLinkWatch(userId, connection) {
+    if ((this._linkTimers ||= new Map()).has(userId)) return;
+    this._linkTimers.set(userId, setTimeout(() => {
+      this._linkTimers.delete(userId);
+      if (this.peers.get(userId)?.connection === connection && connection.connectionState !== 'connected') this._setLink(userId, 'local', true);
+    }, 17000));
+  }
+  _disarmLinkWatch(userId) {
+    if (!this._linkTimers?.has(userId)) return;
+    clearTimeout(this._linkTimers.get(userId));
+    this._linkTimers.delete(userId);
+  }
+  _setLink(userId, side, down) {
+    const link = (this.linkDown ||= new Map()).get(userId) || { local: false, remote: false };
+    if (link[side] === down) return;
+    const was = link.local || link.remote;
+    link[side] = down;
+    const is = link.local || link.remote;
+    is ? this.linkDown.set(userId, link) : this.linkDown.delete(userId);
+    if (side === 'local' && this.currentChannel) this.socket.emit('voice-link-state', { code: this.currentChannel, targetUserId: userId, down });
+    if (was !== is) this.onLinkChange?.(userId, is);
+  }
+  _forgetLink(userId) {
+    this._disarmLinkWatch(userId);
+    if (this.linkDown?.delete(userId)) this.onLinkChange?.(userId, false);
+  }
+  linkDetails(userId) {
+    const connection = this.peers.get(userId)?.connection;
+    const routes = description => [...new Set([...(description?.sdp || '').matchAll(/ typ (\w+)/g)].map(match => match[1]))].join(', ') || '-';
+    return {
+      local: !!this.linkDown.get(userId)?.local,
+      connection: connection?.connectionState || 'closed',
+      ice: connection?.iceConnectionState || 'closed',
+      signaling: connection?.signalingState || 'closed',
+      mine: routes(connection?.localDescription),
+      theirs: routes(connection?.remoteDescription),
+      turn: (this.rtcConfig.iceServers || []).some(server => /(^|,)turns?:/i.test(String(server.urls)))
+    };
   }
 
   async _restartIce(userId, connection, attempt = 0) {

@@ -462,7 +462,7 @@ _listenMessageChanges() {
 
   // ── Message edit / delete ──────────────────────────
   this.socket.on('message-edited', async (data) => {    if (data.channelCode === this.currentChannel || data.channelCode === this._activeDMPip) {
-      const msgEls = document.querySelectorAll(`[data-msg-id="${data.messageId}"]`);
+      const msgEls = this._messageEls(data.messageId);
       if (!msgEls.length) return;
       // E2E: decrypt once if needed (same content for both copies)
       let displayContent = data.content;
@@ -496,6 +496,10 @@ _listenMessageChanges() {
           contentEl.appendChild(editedTag);
         }
         this._restoreSilentTag?.(msgEl, contentEl);
+        // A compact ephemeral message keeps its pill in the text just redrawn.
+        if (msgEl.dataset.ephemeralId && !msgEl.querySelector('.ephemeral-tag')) {
+          contentEl.insertAdjacentHTML('afterbegin', this._ephemeralTagHtml());
+        }
         const isResult = msgEl.classList.contains('search-result-item');
         isResult ? this._searchDeferEmbeds(msgEl) : this._fetchLinkPreviews(msgEl);
         this._setupVideos(msgEl);
@@ -861,10 +865,19 @@ _listenAdminAndPrefs() {
     this._renderBanList(data);
   });
 
-  // (#5457) A banned user submitted an appeal. Nudge online admins and, if the
-  // Banned Users modal is open, refresh it so the appeal shows immediately.
+  // Someone was given a timeout: the staff who could have given it hear
+  // who, for how long and why. The server sends it only to them.
+  this.socket.on('member-timed-out', (data) => {
+    if (!data || !this.user) return;
+    const key = data.auto ? 'member_timed_out_auto' : 'member_timed_out';
+    const text = t(`toasts.${key}`, { username: data.username, minutes: data.minutes, by: data.by?.username || t('toasts.a_moderator') });
+    this._showToast(data.reason ? `${text} ${t('toasts.member_timed_out_reason', { reason: data.reason })}` : text, 'info', null, 10000);
+  });
+
+  // (#5457) A banned user submitted an appeal. Nudge whoever can review it and,
+  // if the Banned Users modal is open, refresh it so the appeal shows immediately.
   this.socket.on('ban-appeal-received', (data) => {
-    if (!this.user?.isAdmin) return;
+    if (!this.user || !this._hasPerm('ban_user')) return;
     this._showToast(t('toasts.ban_appeal_received', {
       username: data?.username || t('toasts.banned_user'),
     }), 'info');

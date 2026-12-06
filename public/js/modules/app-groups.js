@@ -624,6 +624,8 @@ _groupName(ch) {
 },
 async _groupCandidates() {
   const seen = new Map();
+  // Bots are left out: a group chat is end to end encrypted, and what a
+  // bot shows there (embeds, buttons) is not.
   const add = (id, name, bot) => { if (id && id !== this.user?.id && !bot) seen.set(id, name); };
   const home = this.channels?.find(c => c.code === this.currentChannel && !c.is_dm) || this.channels?.find(c => !c.is_dm);
   const res = await new Promise(r => { const tm = setTimeout(() => r(null), 4000); this.socket.emit('get-all-members', home ? { channelCode: home.code } : {}, (d) => { clearTimeout(tm); r(d); }); });

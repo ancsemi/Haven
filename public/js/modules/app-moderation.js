@@ -7,6 +7,130 @@ export default {
 // ── Audit Log ──────────────────────────────────────────
 // ═══════════════════════════════════════════════════════
 
+// A member on a log row: their display name while the account is here, the
+// stored username once it is deleted, with the username and id on hover.
+_auditPersonHtml(display, username, id, deleted, cls) {
+  const name = display || username;
+  if (!name) return '';
+  const hover = [username ? '@' + username : '', id != null ? `ID ${id}` : ''].filter(Boolean).join(' · ');
+  const gone = deleted ? ` <span class="audit-deleted">(${this._escapeHtml(t('modals.audit_log.deleted_account'))})</span>` : '';
+  return `<span class="${cls}" title="${this._escapeHtml(hover)}">${this._escapeHtml(name)}${gone}</span>`;
+},
+
+// Opens the audit log on everything one member did or had done to them.
+_openAuditLogFor(userId) {
+  this._setupAuditLog();
+  this.socket.emit('search-members', { query: String(userId), idOnly: true }, (resp) => {
+    const member = resp?.results?.find(m => m.id === userId) || { id: userId, username: null, displayName: `ID ${userId}` };
+    this._auditLogOpenFor?.(member);
+  });
+},
+
+// A member's picture for the lookup list and the message logs: their
+// avatar, or their initial on their colour.
+_lookupAvatarHtml(m) {
+  const esc = (v) => this._escapeHtml(String(v ?? ''));
+  const shape = m.avatarShape ? ` avatar-${esc(m.avatarShape)}` : '';
+  if (m.avatar) return `<span class="member-lookup-avatar${shape}"><img ${this._imgSrcAttr(m.avatar)} alt=""></span>`;
+  const name = m.displayName || m.username || '?';
+  return `<span class="member-lookup-avatar${shape}" style="background:${this._getUserColor ? this._getUserColor(m.username || name) : 'var(--accent)'}">${esc(name.charAt(0).toUpperCase())}</span>`;
+},
+
+// A name or ID box that looks members up as you type and shows them in a
+// list: picture, name, and ID. onChange runs when the pick changes. Typing
+// again drops the pick; with the ID box ticked, Enter on a number picks
+// that ID even when no account here matches it.
+_attachMemberLookup(input, idBox, onChange) {
+  let picked = null;
+  let results = [];
+  let active = -1;
+  let timer = null;
+  let asked = 0;
+  const list = document.createElement('div');
+  list.className = 'member-lookup-list';
+  list.style.display = 'none';
+  input.parentElement.appendChild(list);
+  const esc = (v) => this._escapeHtml(String(v ?? ''));
+  const avatar = (m) => this._lookupAvatarHtml(m);
+  const close = () => { list.style.display = 'none'; active = -1; };
+  const render = () => {
+    if (!results.length) {
+      list.innerHTML = `<div class="member-lookup-empty">${esc(t('modals.audit_log.lookup_none'))}</div>`;
+    } else {
+      list.innerHTML = results.map((m, i) => `
+        <div class="member-lookup-item${i === active ? ' active' : ''}" data-i="${i}">
+          ${avatar(m)}
+          <span class="member-lookup-text">
+            <span class="member-lookup-name">${esc(m.displayName || m.username)}</span>
+            <span class="member-lookup-sub">ID ${esc(m.id)}${m.deleted ? ` · ${esc(t('modals.audit_log.deleted_account'))}` : (m.username && m.username !== m.displayName ? ` · @${esc(m.username)}` : '')}</span>
+          </span>
+        </div>`).join('');
+    }
+    list.style.display = '';
+  };
+  const choose = (m) => {
+    picked = m;
+    input.value = m ? (m.displayName || m.username || `ID ${m.id}`) : '';
+    close();
+    onChange(picked);
+  };
+  const search = () => {
+    const query = input.value.trim();
+    if (!query) { close(); return; }
+    const mine = ++asked;
+    this.socket.emit('search-members', { query, idOnly: !!idBox?.checked }, (resp) => {
+      if (mine !== asked) return;
+      results = resp?.results || [];
+      active = results.length ? 0 : -1;
+      render();
+    });
+  };
+  input.addEventListener('input', () => {
+    if (idBox?.checked) input.value = input.value.replace(/\D/g, '');
+    if (picked) { picked = null; onChange(null); }
+    clearTimeout(timer);
+    timer = setTimeout(search, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!results.length || list.style.display === 'none') return;
+      e.preventDefault();
+      active = (active + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+      render();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (list.style.display !== 'none' && results[active]) choose(results[active]);
+      else if (idBox?.checked && /^\d+$/.test(input.value.trim())) choose({ id: Number(input.value.trim()), displayName: `ID ${input.value.trim()}` });
+    } else if (e.key === 'Escape' && list.style.display !== 'none') {
+      e.stopPropagation();
+      close();
+    }
+  });
+  list.addEventListener('mousedown', (e) => {
+    const item = e.target.closest('.member-lookup-item');
+    if (!item) return;
+    e.preventDefault();
+    choose(results[Number(item.dataset.i)]);
+  });
+  input.addEventListener('blur', () => setTimeout(close, 100));
+  idBox?.addEventListener('change', () => {
+    input.placeholder = t(idBox.checked ? 'modals.audit_log.id_placeholder' : 'modals.audit_log.member_placeholder');
+    input.inputMode = idBox.checked ? 'numeric' : 'text';
+    if (input.value) { input.value = ''; if (picked) { picked = null; onChange(null); } }
+    close();
+  });
+  return {
+    memberId: () => (picked ? picked.id : null),
+    set: (m) => { if (idBox) idBox.checked = false; picked = m; input.value = m ? (m.displayName || m.username || `ID ${m.id}`) : ''; close(); },
+  };
+},
+
+// Opens the audit log at one entry, as a jump link asks.
+_openAuditLogAt(id) {
+  this._setupAuditLog();
+  this._auditLogOpenAt?.(id);
+},
+
 _setupAuditLog() {
   if (this._auditLogSetup) return;
   this._auditLogSetup = true;
@@ -30,7 +154,8 @@ _setupAuditLog() {
   // yet shows its own name with spaces. The icon goes by what was acted on.
   const ICONS = {
     user_kick: '👢', user_ban: '🚫', user_sessions_revoke: '🖥️', user_unban: '✅', user_mute: '🔇', user_unmute: '🔊',
-    user_warn: '⚠️', user_delete: '🗑️', user_scrub: '🧹', voice_kick: '🎙️', admin_transfer: '👑',
+    user_warn: '⚠️', user_note: '📝', user_delete: '🗑️', user_self_delete: '🗑️', user_scrub: '🧹',
+    user_register: '👋', voice_kick: '🎙️', admin_transfer: '👑',
     admin_recover: '👑', roles_reset: '🎭', message_delete: '🗑️', messages_bulk_delete: '🗑️',
     message_pin: '📌', message_unpin: '📌', message_protect: '🛡️', message_unprotect: '🛡️',
     channel_create: '➕', channel_delete: '🗑️', channel_rename: '✏️', user_rename: '✏️',
@@ -41,6 +166,7 @@ _setupAuditLog() {
     ['webhook_', '🤖'], ['ferry_', '🌉'], ['badge_', '🏅'], ['tag_', '🏷️'], ['emoji_', '😀'],
     ['sticker_', '🖼️'], ['sound_', '🔉'], ['backup_', '💾'], ['ip_', '🚫'], ['automod_', '🤖'],
     ['invite_', '🔗'], ['server_', '⚙️'], ['whitelist_', '📋'], ['registration_', '📋'],
+    ['calendar_', '📅'], ['ban_appeal_', '📝'],
   ];
   const actionLabel = (action) => {
     const key = `modals.audit_log.actions.${action}`;
@@ -50,12 +176,12 @@ _setupAuditLog() {
   const actionIcon = (action) => ICONS[action] || (ICON_PREFIXES.find(([pre]) => action.startsWith(pre)) || [null, '•'])[1];
 
   const _esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // When it happened, relative in the row's bottom right, the full date on
+  // hover, kept current.
   const _formatTime = (iso) => {
     if (!iso) return '';
-    try {
-      const d = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
-      return this._fmtDateTime(d);
-    } catch { return iso; }
+    const ms = Date.parse(iso.endsWith('Z') ? iso : iso + 'Z');
+    return (Number.isFinite(ms) && this._formatTimestampToken(Math.floor(ms / 1000), 'R')) || _esc(iso);
   };
   // "autoAssignTakenFrom" reads "auto assign taken from".
   const keyLabel = (k) => String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase();
@@ -86,9 +212,11 @@ _setupAuditLog() {
       if (v === false && !['value', 'autoAssign', 'active', 'linked', 'enabled', 'canModerate', 'canUseVoice'].includes(k) && r.action !== 'channel_setting_update') continue;
       // Permission lists read as the names the role editor shows.
       const permLabel = (p) => { const k = `permissions.${p}`; const l = t(k); return l && l !== k ? l : p; };
+      // A bulk cleanup lists the accounts it removed as { id, username }.
+      const accountText = (a) => (a && typeof a === 'object' ? `${a.username} (id ${a.id})` : valueText(a));
       const text = Array.isArray(v) && ['added', 'removed', 'permissions', 'granted', 'denied'].includes(k)
         ? v.map(permLabel).join(', ')
-        : valueText(v);
+        : k === 'accounts' && Array.isArray(v) ? v.map(accountText).join(', ') : valueText(v);
       parts.push(`<span class="audit-detail-pair"><b>${_esc(keyLabel(k))}:</b> ${_esc(text.length > 600 ? text.slice(0, 597) + '...' : text)}</span>`);
     }
     return parts.length ? `<div class="audit-details">${parts.join('')}</div>` : '';
@@ -106,17 +234,21 @@ _setupAuditLog() {
     for (let i = start; i < this._auditRows.length; i++) {
       const r = this._auditRows[i];
       const row = document.createElement('div');
-      row.className = 'audit-log-row';
+      row.className = 'audit-log-row' + (r.id === focusId ? ' focused' : '');
+      // A member acting on themselves (their own account, an automod block)
+      // is named once.
+      const self = r.target_type === 'user' && r.target_id != null && r.target_id === r.actor_id;
+      const target = self ? '' : this._auditPersonHtml(r.target_display, r.target_type === 'user' ? r.target_name : null, r.target_type === 'user' ? r.target_id : null, r.target_deleted, 'audit-target');
       row.innerHTML = `
         <span class="audit-icon">${actionIcon(r.action)}</span>
         <div class="audit-body">
           <div class="audit-line">
-            <span class="audit-actor">${_esc(r.actor_username || t('modals.audit_log.system'))}</span>
+            ${r.actor_display || r.actor_username ? this._auditPersonHtml(r.actor_display, r.actor_username, r.actor_id, r.actor_deleted, 'audit-actor') : `<span class="audit-actor">${_esc(t('modals.audit_log.system'))}</span>`}
             <span class="audit-action">${_esc(actionLabel(r.action))}</span>
-            ${r.target_name ? `<span class="audit-target">${_esc(r.target_name)}</span>` : ''}
+            ${target}
           </div>
           ${detailsHtml(r)}
-          <div class="audit-meta">${_formatTime(r.created_at)} · #${r.id}</div>
+          <div class="audit-meta"><span>#${r.id}</span>${_formatTime(r.created_at)}</div>
         </div>`;
       frag.appendChild(row);
     }
@@ -139,13 +271,19 @@ _setupAuditLog() {
     filterAction.value = sorted.includes(chosen) ? chosen : '';
   };
 
+  // The member picked in the lookup: everything they did or that was done
+  // to them, by id.
+  const lookup = this._attachMemberLookup(filterActor, document.getElementById('audit-log-filter-id-only'), () => load(false));
   const filters = () => ({
     action: filterAction.value || null,
-    actorUsername: filterActor.value.trim() || null,
+    userId: lookup.memberId(),
   });
 
-  const load = (append = false) => {
-    const opts = { limit: 50, ...filters(), beforeId: append ? this._auditOldestId : 0 };
+  // startId: open at that entry, newest first from there, and mark it.
+  let focusId = 0;
+  const load = (append = false, startId = 0) => {
+    if (!append) focusId = startId;
+    const opts = { limit: 50, ...filters(), beforeId: append ? this._auditOldestId : (startId ? startId + 1 : 0) };
     if (!append) {
       this._auditRows = [];
       this._auditOldestId = 0;
@@ -186,14 +324,24 @@ _setupAuditLog() {
     modal.style.display = 'flex';
     load(false);
   });
+  // Opened from a jump link: at that entry, with nothing filtered.
+  this._auditLogOpenAt = (id) => {
+    lookup.set(null);
+    filterAction.value = '';
+    modal.style.display = 'flex';
+    load(false, id);
+  };
+  // Opened from a member's menu: the log already narrowed to them.
+  this._auditLogOpenFor = (member) => {
+    lookup.set(member);
+    filterAction.value = '';
+    modal.style.display = 'flex';
+    load(false);
+  };
   closeBtn?.addEventListener('click', () => { modal.style.display = 'none'; });
   modal.addEventListener('click', (e) => { if (e.target === modal) modal.style.display = 'none'; });
   refreshBtn?.addEventListener('click', () => load(false));
   filterAction?.addEventListener('change', () => load(false));
-  filterActor?.addEventListener('input', (() => {
-    let timer = null;
-    return () => { clearTimeout(timer); timer = setTimeout(() => load(false), 300); };
-  })());
   loadMoreBtn?.addEventListener('click', () => load(true));
   exportBtn?.addEventListener('click', async () => {
     const label = exportBtn.textContent;
@@ -254,7 +402,9 @@ _initAutomodPanel() {
   on('automod-min-account-hours', 'change', (e) => setKey('automod_link_min_account_hours', String(parseInt(e.target.value, 10) || 0)));
   on('automod-new-account-post-minutes', 'change', (e) => setKey('automod_new_account_post_minutes', String(Math.min(10080, Math.max(0, parseInt(e.target.value, 10) || 0)))));
   on('automod-exempt-level', 'change', (e) => setKey('automod_link_exempt_level', String(parseInt(e.target.value, 10) || 0)));
-  on('automod-log-channel', 'change', (e) => setKey('automod_log_channel', e.target.value.trim()));
+  on('audit-events-channel', 'change', (e) => setKey('audit_events_channel', e.target.value));
+  // Channels made since the page opened show up the next time it is opened.
+  on('audit-events-channel', 'focus', () => this._fillAuditEventsChannels());
 
   // The five escalation fields are one JSON setting, so any change resends
   // the whole object. Server-side validation rejects incoherent ladders
@@ -290,6 +440,12 @@ _initAutomodPanel() {
   on('voice-force-relay', 'change', (e) => setKey('voice_force_relay', e.target.checked ? 'true' : 'false'));
   on('fcm-enabled', 'change', (e) => setKey('fcm_enabled', e.target.checked ? 'true' : 'false'));
   on('fcm-hide-content', 'change', (e) => setKey('fcm_hide_content', e.target.checked ? 'true' : 'false'));
+  // The logging window: whole days from 0 (off) to 90.
+  on('message-log-days', 'change', (e) => {
+    const n = Math.max(0, Math.min(90, parseInt(e.target.value, 10) || 0));
+    e.target.value = n;
+    setKey('message_log_days', String(n));
+  });
   on('member-list-needs-permission', 'change', (e) => setKey('member_list_needs_permission', e.target.checked ? 'true' : 'false'));
   on('media-proxy-enabled', 'change', (e) => {
     setKey('media_proxy_enabled', e.target.checked ? 'true' : 'false');
@@ -397,6 +553,19 @@ _syncAutomodVisibility() {
   body.style.pointerEvents = enabled ? '' : 'none';
 },
 
+// The Events channel picker: every server channel, current pick kept.
+_fillAuditEventsChannels(current) {
+  const select = document.getElementById('audit-events-channel');
+  if (!select) return;
+  const chosen = current ?? select.value;
+  while (select.options.length > 1) select.remove(1);
+  const list = (this.channels || []).filter(c => !c.is_dm && !c.is_group && c.code)
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  for (const c of list) select.appendChild(new Option(`#${c.name}`, c.code));
+  if (chosen && !list.some(c => c.code === chosen)) select.appendChild(new Option(chosen, chosen));
+  select.value = chosen || '';
+},
+
 _applyAutomodSettings() {
   const s = this.serverSettings || {};
   const bool = (id, key, dflt) => {
@@ -426,11 +595,11 @@ _applyAutomodSettings() {
   bool('fcm-hide-content', 'fcm_hide_content', 'true');
   bool('member-list-needs-permission', 'member_list_needs_permission', 'false');
 
+  num('message-log-days', 'message_log_days', '0');
   num('automod-min-account-hours', 'automod_link_min_account_hours', '0');
   num('automod-new-account-post-minutes', 'automod_new_account_post_minutes', '0');
   num('automod-exempt-level', 'automod_link_exempt_level', '50');
-  const logCh = document.getElementById('automod-log-channel');
-  if (logCh) logCh.value = s.automod_log_channel || '';
+  this._fillAuditEventsChannels(s.audit_events_channel || '');
   // Only redraw the word groups when the stored value changed, so an admin
   // mid-edit is not wiped by an unrelated setting arriving.
   if (this._automodWordsSeen !== (s.automod_words || '[]')) {

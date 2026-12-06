@@ -73,7 +73,7 @@ _bindComposer() {
         }
       }
       if (e.key === 'Escape') {
-        this._hideMentionDropdown();
+        this._dismissMention();
         return;
       }
     }
@@ -385,7 +385,7 @@ _handleAutocompleteKeydown(e) {
       const active = dropdown.querySelector('.mention-item.active');
       if (active) { e.preventDefault(); active.click(); return true; }
     }
-    if (e.key === 'Escape') { this._hideMentionDropdown(); return true; }
+    if (e.key === 'Escape') { this._dismissMention(); return true; }
   }
   const channelDd = document.getElementById('channel-dropdown');
   if (channelDd && channelDd.style.display !== 'none') {
@@ -876,6 +876,11 @@ _askSelfDestruct() {
   if (!modal || !input) return Promise.resolve(null);
   input.value = '';
   error.style.display = 'none';
+  // While deletions are logged, the message stays with moderators after it goes.
+  const logging = document.getElementById('sd-logging');
+  if (logging) {
+    this._retentionNotice('timer').then((note) => { logging.textContent = note; logging.style.display = note ? '' : 'none'; });
+  }
   this._setSelfDestructUnit('minutes');
   this._updateSelfDestructPreview();
   modal.style.display = 'flex';

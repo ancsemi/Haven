@@ -491,7 +491,10 @@ _appendThreadMessage(msg, opts = {}) {
   const threadTagsHtml = this._renderAttachmentTags ? this._renderAttachmentTags(msg.attachmentTags) : '';
   const el = document.createElement('div');
   el.className = 'thread-message' + (threadCompact ? ' thread-compact' : '');
-  el.dataset.msgId = msg.id;
+  // An ephemeral reply's id is negative and kept off data-msg-id, as in the
+  // channel, so read marks and message actions never use it.
+  if (Number.isInteger(msg.id) && msg.id > 0) el.dataset.msgId = msg.id;
+  if (msg.ephemeral && msg.id < 0) el.dataset.ephemeralId = msg.id;
   el.dataset.rawContent = msg.content;
   el.dataset.userId = msg.user_id;
   el.dataset.time = msg.created_at;
@@ -509,6 +512,7 @@ _appendThreadMessage(msg, opts = {}) {
   this._stampGroupSource(el, msg);
   if (msg.silent) el.dataset.silent = '1';
   const silentHtml = this._silentTagHtml?.(msg) || '';
+  const ephemeralTag = msg.ephemeral ? this._ephemeralTagHtml() : '';
   if (threadCompact) {
     const shortTime = this._fmtTime(msg.created_at);
     el.innerHTML = `
@@ -519,7 +523,7 @@ _appendThreadMessage(msg, opts = {}) {
             <div class="msg-toolbar-group">${threadCoreToolbarBtns}</div>
             ${threadOverflowHtml}
           </div>
-          <div class="thread-msg-content">${this._formatContent(msg.content)}${silentHtml}</div>${this._botPartsHtml(msg)}
+          <div class="thread-msg-content">${ephemeralTag}${this._formatContent(msg.content)}${silentHtml}</div>${this._botPartsHtml(msg)}
           ${reactionsHtml}${threadTagsHtml}
         </div>
       </div>
@@ -539,7 +543,7 @@ _appendThreadMessage(msg, opts = {}) {
             </div>
           </div>
           ${replyHtml}
-          <div class="thread-msg-content">${this._formatContent(msg.content)}${silentHtml}</div>${this._botPartsHtml(msg)}
+          <div class="thread-msg-content">${ephemeralTag}${this._formatContent(msg.content)}${silentHtml}</div>${this._botPartsHtml(msg)}
           ${reactionsHtml}${threadTagsHtml}
         </div>
       </div>

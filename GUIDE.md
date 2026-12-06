@@ -754,6 +754,7 @@ Copy the tunnel URL and send it to your friends. That's it: no port forwarding, 
 | Tunnel shows "502 Bad Gateway" | Make sure Haven is running before enabling the tunnel |
 | URL changes every restart | Normal for quick tunnels. Use a named tunnel + custom domain for permanence |
 | "Connection refused" in tunnel logs | Haven isn't running on port 3000, or it's running HTTP instead of HTTPS |
+| Voice shows people talking but nobody hears anything | The tunnel carries chat, not voice. Voice goes directly between the people in the call, and when their routers block that, there is no sound even though everything else works. Add a TURN server under **Settings → Admin → Voice & Connectivity (STUN/TURN)** so voice has a path that always works |
 
 ---
 
@@ -1488,8 +1489,32 @@ be handed to others through the role system, one permission at a time.
   against a domain policy you control, and rejects them before they are saved. This
   matters more than it sounds: Haven renders linked images and previews from the
   other site, so a hostile link exposes the IP of everyone who scrolls past it
-- **Audit log**: a record of channel changes, role updates, bans, kicks and server
-  setting changes, with who did what
+- **Audit Log** (its own page in Settings): a record of channel changes, role
+  updates, bans, kicks, warnings, notes, sign-ups, deleted accounts, automod
+  blocks and server setting changes, with who did what. Each entry keeps the
+  account's id and real username, so it still says who it was after the
+  account is deleted; while the account exists it shows their display name.
+  The member box finds people as you type (tick **ID** to search by id) and
+  shows everything they did and everything done to them; **Logs** on someone's menu opens it the same
+  way, or their Message Logs. A note on someone never
+  shows to them, even if they can read the log
+- **Logging**: how long Haven keeps deleted messages and every earlier version
+  of an edited one for moderators, 0 (off, the default) to 90 days, one setting
+  for both, so members are always told the same number. DMs
+  and group DMs are never kept; self-destructing messages are. **Message Logs**
+  shows them to anyone with View Audit Log, for the channels they can read:
+  who wrote it, who deleted it and how, each edit, and the files, with
+  pictures and videos shown and where each file sits on disk. Anyone who can
+  see an entry can **Preserve** it so it is never deleted automatically; only
+  the admin takes the mark off, and the admin can wipe everything kept from
+  one member. While messages are logged, members are told how long when they
+  delete a message, their account or set a self-destruct timer
+- **Events channel**: posts every audit log entry to a channel you pick as it
+  happens, with who did it, the colour of their name, what happened and how
+  long ago. Each post links to its audit log entry, and one about deleting or
+  preserving messages links to them in Message Logs while they are kept.
+  Everyone who can read the channel sees every entry, notes included, so use a
+  staff only channel. It replaces the old automod log channel
 - **Guests**: an optional "Join as Guest" button on the login page. Guests pick a
   username, get a temporary account with no password, see only the channels you
   whitelist, cannot DM, and are deleted when they disconnect
@@ -1507,7 +1532,9 @@ be handed to others through the role system, one permission at a time.
   oldest messages once the database or the uploads folder passes a size you
   set (for uploads, only messages with files go, and pinned and archived ones
   stay), and how long the files left behind by deleted messages and channels are kept before
-  they are removed for good (a week by default)
+  they are removed for good (a week by default). While deletions are logged,
+  files are kept as long as the log keeps the message, and self-destructed
+  files are always kept; both options are grayed out to show it
 - **Server updates**: check for a new Haven release and apply it in place. Haven
   takes a pre-update backup and restarts itself
 
@@ -1683,10 +1710,10 @@ Content-Type: application/json
 - `content` (required): message text, max 4000 characters
 - `username` (optional): override the bot's display name for this message (max 32 characters; control characters and `<` `>` are removed)
 - `avatar_url` (optional): override the bot's avatar for this message. It must be an `https://` link or one of this server's `/uploads/` files; anything else is dropped and the message posts with no avatar
-- `ephemeral` (optional): when `true`, deliver only to `recipient_id` and do not store in history
+- `ephemeral` (optional): when `true`, deliver only to `recipient_id` and do not store in history. In a forum it needs `thread_id`, since on its own it would start a topic
 - `recipient_id` (required when `ephemeral` is `true`): user id that should receive the private bot message
 - `reply_to` (optional): id of a message in the same channel to reply to
-- `thread_id` (optional): id of a top-level message in the bot's channel; the message is posted as a reply inside that thread (not combinable with `ephemeral`)
+- `thread_id` (optional): id of a top-level message in the bot's channel; the message is posted as a reply inside that thread, and with `ephemeral` only `recipient_id` sees it there
 - `silent` (optional): when `true`, the message makes no sound, pop-up or push for anyone; starting `content` with `@silent ` does the same
 
 Ephemeral example:
@@ -1716,7 +1743,9 @@ Content-Type: application/json
 
 Response (regular): `{ "success": true, "message_id": 124 }` (plus `"thread_id": 123` for a thread reply)
 
-Response (ephemeral): `{ "success": true, "ephemeral": true, "recipient_id": 42, "delivered": true }`
+Response (ephemeral): `{ "success": true, "ephemeral": true, "message_id": -81923400213, "recipient_id": 42, "delivered": true }`
+
+An ephemeral message is never stored, so its `message_id` is negative. The person sees it until they reload or leave the channel; in a thread, they see it if they have the thread open. Its buttons and dropdowns work like any others, and the bot can change its text, embeds and components (see Editing Messages), for 15 minutes after it was last sent, clicked or changed, or until the server restarts.
 
 ### Sending Files and Pictures
 
@@ -1776,14 +1805,34 @@ Content-Type: application/json
 }
 ```
 
-**Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `timestamp` (ISO 8601), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files.
+**Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256, markdown), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `color2` (Haven only: with `color`, the edge is a gradient from `color` at the top to `color2` at the bottom, to match a gradient role), `timestamp` (ISO 8601, shown as a relative time such as "5 minutes ago" in the bottom right, the full date on hover), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files. Every part is optional, as on Discord, so a title alone makes a one line embed; an embed needs at least some text or a picture.
+
+**Widgets** (Haven only) sit in an embed's text, on the line with it. List up to 10 in the embed's `widgets`, each with a `custom_id` (letters, numbers, `_` and `-`), and put `{{custom_id}}` where it goes in the `title`, `description` or a field's `value`. Formatting around it works as usual, and a token inside code stays as typed.
+
+```json
+{
+  "title": "Next draw in {{draw}}",
+  "description": "Volume {{volume}}\nNotifications {{notify}}\nEnergy {{energy}} 7/10",
+  "widgets": [
+    { "type": "slider", "custom_id": "volume", "min": 0, "max": 100, "step": 5, "value": 40, "label": "Volume" },
+    { "type": "toggle", "custom_id": "notify", "checked": true, "label": "Notifications" },
+    { "type": "countdown", "custom_id": "draw", "ends_at": "2026-12-01T20:00:00Z" },
+    { "type": "progress", "custom_id": "energy", "value": 7, "max": 10, "color": 2278750, "color2": 3900150 }
+  ]
+}
+```
+
+- **Slider**: whole numbers `min` (default 0), `max` (default 100), `step` (default 1) and `value` (default `min`, on a step), an optional `label` for screen readers, and `disabled`. It takes the reader's theme color. When someone lets go of it, the bot gets an interaction like a click's, with `component_type: "slider"` and the number in `value`. Like a dropdown, it shows a lasting choice once the bot edits the message to that `value`; a value the server refuses puts it back.
+- **Toggle**: `checked` (true or false), an optional `label` for screen readers, and `disabled`. It shows as a switch in the reader's theme color. A click flips it at once and the bot gets an interaction with `component_type: "toggle"` and `value` true or false; the bot keeps it by editing the message to that `checked`.
+- **Countdown**: `ends_at` (ISO 8601). It counts down every second on its own (`1d 02:03:04`, `2:03:04`, `3:04`), then shows `0:00`. To add or take off time, the bot edits the embed with a new `ends_at`.
+- **Progress bar**: `value` from 0 to `max` (default 100). It takes the reader's theme color, or `color` (and `color2` for a gradient) when given.
 
 **Components** are up to 5 action rows (`"type": 1`). A row holds up to 5 buttons, or one dropdown:
 
 - **Button** (`"type": 2`): `style` 1 primary, 2 secondary, 3 success (green), 4 danger (red), or 5 link; a `label` (80) and/or an `emoji` (`{ "name": "👍" }`, unicode only); `disabled`. Styles 1 to 4 need a `custom_id` (100); a link button needs a `url` instead and just opens it.
 - **Dropdown** (`"type": 3`, Discord's string select): `custom_id`, 1 to 25 `options` (`label`, `value`, optional `description`, `emoji`, `default`), `placeholder` (150), `min_values` (0 to 25, default 1), `max_values` (1 to 25, default 1), `disabled`.
 
-Each `custom_id` must be unique within the message. Discord's user, role, channel and mentionable selects, premium buttons and Components V2 layouts are not supported. Buttons and dropdowns cannot be sent with `ephemeral`, but embeds can.
+Each `custom_id` must be unique within the message. Discord's user, role, channel and mentionable selects, premium buttons and Components V2 layouts are not supported. Embeds, buttons and dropdowns can all be sent with `ephemeral`, for a menu only one person sees and uses.
 
 A payload that breaks a rule is refused with `400` and the reason, for example `{ "error": "components[0].components[1].custom_id is required" }`.
 
@@ -1886,6 +1935,8 @@ Content-Type: application/json
 A bot can edit the messages it posted itself (use the `message_id` it got back when posting), and nobody else's. The message shows as edited. Returns `{ "success": true, "message_id": 124 }`.
 
 The body may also hold `embeds` and `components`, which replace the message's own; an empty list (`"components": []`) removes them, and leaving the key out keeps them. `content` can be left out when only those change, and `"content": ""` removes the text as long as an embed or component is left.
+
+An ephemeral message changes the same way, by its negative `message_id`, while it is kept, and only the person it was sent to sees the change.
 
 ### Deleting Messages
 
@@ -2030,9 +2081,9 @@ socket.emit('get-channels');
 socket.on('new-message', ({ channelCode, message }) => { /* answer commands */ });
 ```
 
-From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id.
+From there it uses the app's own events, as a member does: `join-channel`, `send-message`, `send-thread-message`, `edit-message`, `delete-message`, `set-status`, and so on. Its picture is set with `POST /api/upload-avatar` (the token as a Bearer token) and then `set-avatar`. It renames itself with `rename-bot { botId, name }`, using its own id. `ban-user`, `get-user-profile` and `get-user-roles` also take a callback that gets the answer (or `{ error }`), so a bot does not have to wait for the matching event or read the toast.
 
-**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. A click or a pick comes straight back over the bot's connection, with no callback URL:
+**Embeds, buttons and dropdowns.** `send-message` and `send-thread-message` take the same `embeds` and `components` as a webhook (see Embeds, Buttons and Dropdowns above), and the text may be empty when there is an embed. Only bot accounts may send them. They work the same in DMs and group chats with the bot, where only the people in the conversation can click them. There the bot encrypts its own text, as the app does, and it can be added to a group once it has published its encryption and signing keys. Embeds and components go beside the encrypted text unencrypted, so the server can read them. A click or a pick comes straight back over the bot's connection, with no callback URL:
 
 ```js
 socket.on('bot-interaction', ({ channelCode, interaction }) => {
@@ -2049,6 +2100,12 @@ socket.emit('edit-bot-parts', { messageId, components: [] }, (res) => { /* { suc
 
 As with a webhook's edit, a list given replaces the message's own, an empty list removes them, and a list left out stays as it is.
 
+**Ephemeral messages.** `send-message` with `ephemeral: true` and a `recipientId` shows the message to that member only, with its embeds, buttons and dropdowns, and never stores it. The bot gets its own copy as `new-message` (`new-thread-message` in a thread), with the negative id it uses for `edit-message` and `edit-bot-parts`. Clicks come back as for any message, and only from that member. It works as described for webhooks above, in DMs, group chats, threads and forum topics too, where `send-thread-message` takes the same two fields. It cannot start a forum topic.
+
+```js
+socket.emit('send-message', { code, replyTo, ephemeral: true, recipientId: 42, embeds, components });
+```
+
 To answer a click with a form (see Forms with text boxes above), send `open-bot-modal` within 5 seconds of the click, with the interaction's id and the modal's `data`. The form is held to AutoMod like the bot's messages. What the person sends back arrives as another `bot-interaction`, of type `modal_submit`:
 
 ```js
@@ -2064,6 +2121,68 @@ socket.on('bot-interaction', ({ interaction }) => {
   }
 });
 ```
+
+**Following the audit log.** A bot that can read the audit log (give it a role with **View Audit Log**) can get each new entry the moment it is written, for a mod log or a member's history, once **Stream audit log events** is turned on for it under **Settings → Bots & data → Manage Bots**. Anyone who can edit the bot and has View Audit Log turns it on; it is off for every bot to start, and it will not turn on until the bot has the permission. People read the log in Settings; only bot accounts can follow it.
+
+```js
+socket.emit('subscribe-audit-log', { actions: ['user_ban', 'user_warn', 'user_note'] }, (res) => {
+  // { ok: true, lastId } or { error }
+});
+socket.on('audit-entry', (row) => {
+  // { id, created_at, actor_id, actor_username, actor_display, actor_deleted,
+  //   action, target_type, target_id, target_name, target_display,
+  //   target_deleted, details }
+});
+socket.on('audit-log-unsubscribed', ({ reason }) => { /* the switch went off, or it lost the permission */ });
+```
+
+- Leave `actions` out to get every action. Subscribing again replaces the list, and `unsubscribe-audit-log` stops it.
+- An entry looks the same as a row from `get-audit-log`: `created_at` is UTC (`2026-11-24T10:00:00Z`) and `details` is JSON text. Entries arrive in `id` order, each `id` larger than the last.
+- The bot sees what the log would show it: channel codes are hidden unless it is the admin, and a note about the bot itself is left out.
+- Entries are only sent while the bot is connected, so save the `id` of the last one handled. After a restart, subscribe first, then call `get-audit-log { afterId: <saved id> }`, which pages forward oldest first (up to 200 a page with `limit`), until you reach `lastId`. An entry can arrive both ways, so skip ids you already have.
+- `actor_username` and `target_name` (for a member) are the real username, kept with the id after the account is deleted. `actor_display` and `target_display` are the name to show: the display name while the account exists, else the username, and `*_deleted` is 1 once it is gone. `get-audit-log { userId }` gives everything one member did or had done to them.
+- The permission and the switch are checked at every entry. A bot that loses View Audit Log has its switch turned off at once and gets `audit-log-unsubscribed`; someone has to turn it on again once the bot has the permission back.
+- Entries that add to a member's moderation history (warn, note, kick, mute, unmute, ban, unban) carry a `caseId` in `details`, the same id `get-mod-history` gives, and a `mod_case_revoke` entry names the `caseId` it takes back.
+- A banned member sending an appeal is a `ban_appeal_submit` entry made by that member, with the text in `details.appeal`. Dismissing it is `ban_appeal_dismiss`, and an unban clears it too. A bot with **Ban Members** also gets `ban-appeal-received` (`{ userId, username }`) when one arrives, and `get-bans` answers with `ban-list`, every ban with its open appeal.
+
+**Deleted and edited messages.** A bot with **View Audit Log** and **Stream audit log events** on can also hear when a message in a channel it can read is deleted or edited.
+
+```js
+socket.emit('subscribe-message-changes', (res) => {
+  // { ok, textIncluded } or { error }
+});
+socket.on('mod-message-deleted', (e) => {
+  // { channel: { id, code, name }, by, how, at, textIncluded,
+  //   messages: [{ id, threadId, createdAt, author, content? }] }
+});
+socket.on('mod-message-edited', (e) => {
+  // { channel, by, at, textIncluded,
+  //   message: { id, threadId, createdAt, author, before?, after? } }
+});
+```
+
+- `author` and `by` are `{ id, username, displayName }` for a person and `{ webhook }` for a webhook; `by` is null when Haven deleted it, as for a self-destructing message. `how` says in what way: `self`, `moderator`, `bulk`, `purge` (a member deleting all their messages), `scrub` (a moderator removing someone's messages), `account` (deleted with their own account), `account_removed`, `webhook` or `self_destruct`. A delete lists every message that went, the thread replies under a deleted message included. Times are UTC.
+- The text (`content`, or `before` and `after`) is only there while Haven logs messages, under **Settings → Audit Log → Logging**. Message content is not revealed unless the server is logging it. `textIncluded` says which it is.
+- DMs and groups never reach a bot. Auto-cleanup and a channel clearing itself on its timer are not sent; the audit log records those.
+- The bot gets them only while it is connected; moderators find the same messages in Message Logs for as long as the server logs them.
+- `unsubscribe-message-changes` stops it, and a bot whose switch went off or that lost View Audit Log gets `message-changes-unsubscribed`.
+
+**Counting messages.** Two calls give counts, never the messages themselves.
+
+```js
+socket.emit('get-member-message-stats', { userId: 42 }, (res) => {
+  // { ok, userId, channel, thread, forumTopic, forumReply, dm, groupDm,
+  //   total, firstAt, lastAt } or { error }
+});
+socket.emit('get-message-activity', { days: 30, utcOffsetMinutes: -300 }, (res) => {
+  // { ok, days, utcOffsetMinutes, total,
+  //   byDay: [{ date: '2026-11-24', count }], byHour: [24 counts] } or { error }
+});
+```
+
+- `get-member-message-stats` counts one member's own posts everywhere: top-level channel messages, thread replies, forum topics and forum replies. Your own counts also include DMs and group DMs; someone else's never do, in the numbers or in the first and last times. It never says who someone writes to. Notes to self, webhook posts and system notices are left out, and a deleted message no longer counts. `firstAt` and `lastAt` are UTC.
+- `get-message-activity` counts the messages in the server channels you can read (or one of them, with `channelCode`) over the last `days` days (1 to 365, 30 if left out), by day and by hour of the day. Days and hours are in the time zone you give as minutes from UTC (`-300` is UTC-5). It is a fixed offset, so a change to summer time is not followed.
+- Anyone may count their own messages. Someone else's, and the activity, take kick, mute or ban permission, or View Audit Log, as a member's moderation history does. People and bots use them alike.
 
 ---
 

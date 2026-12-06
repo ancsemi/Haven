@@ -34,7 +34,18 @@ function ensureTable(db) {
 }
 
 function getBot(db, botId) {
-  return db.prepare('SELECT id, username, display_name, avatar, bot_disabled, bot_created_by, is_admin FROM users WHERE id = ? AND is_bot = 1').get(botId) || null;
+  return db.prepare('SELECT id, username, display_name, avatar, bot_disabled, bot_created_by, bot_audit_stream, is_admin FROM users WHERE id = ? AND is_bot = 1').get(botId) || null;
+}
+
+// Whether a bot may hear audit log entries and message changes as they
+// happen: it can read the audit log and its "Stream audit log events" switch
+// is on. Gives why not, or null when it may.
+function streamRefusal(db, userHasPermission, userId) {
+  const row = db.prepare('SELECT is_admin, bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(userId);
+  if (!row) return 'Only bot accounts can follow the audit log';
+  if (!row.is_admin && !userHasPermission(userId, 'view_audit_log')) return 'This bot no longer has View Audit Log';
+  if (!row.bot_audit_stream) return 'Stream audit log events is off for this bot. Someone who can edit it turns it on under Settings, Bots & data.';
+  return null;
 }
 
 // What this person may do with the bot: { bot, full }, where full means
@@ -99,4 +110,4 @@ function messageCount(db, botId) {
   return db.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get(botId).n;
 }
 
-module.exports = { NO_PASSWORD, botIds, ensureTable, getBot, access, isBotCreator, checkName, messageCount };
+module.exports = { NO_PASSWORD, botIds, ensureTable, getBot, access, isBotCreator, checkName, messageCount, streamRefusal };

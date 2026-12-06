@@ -1699,7 +1699,7 @@ function findWebhook(token) {
   if (!token || typeof token !== 'string' || token.length !== 64) return null;
   const db = require('./src/database').getDb();
   const row = db.prepare(
-    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
+    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
   ).get(token) || null;
   // The token stops working once its maker can no longer open the channel
   // (src/botAccess.js).
@@ -1773,7 +1773,6 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
       ? db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ? AND thread_id IS NULL').get(tid, webhook.channel_id)
       : null;
     if (!parent) return res.status(400).json({ error: 'thread_id must be a top-level message in this bot\'s channel' });
-    if (req.body.ephemeral === true) return res.status(400).json({ error: 'thread_id cannot be combined with ephemeral' });
     threadId = tid;
     if (replyTo) {
       const r = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(replyTo);
@@ -1787,10 +1786,10 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
   if (ephemeral && files.length) {
     return res.status(400).json({ error: 'Files cannot be sent with ephemeral' });
   }
-  // A click is checked against the stored message, and an ephemeral one is
-  // never stored.
-  if (ephemeral && parts.components?.length) {
-    return res.status(400).json({ error: 'Buttons and dropdowns cannot be sent with ephemeral' });
+  // In a forum it goes in a topic: on its own it would be a new topic,
+  // which is never stored and so could never be opened.
+  if (ephemeral && webhook.is_forum && !threadId) {
+    return res.status(400).json({ error: 'An ephemeral message cannot start a forum topic. Send it with thread_id' });
   }
   let recipientId = null;
   if (ephemeral) {
@@ -1846,20 +1845,16 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
   if (parts.components?.length) message.components = parts.components;
 
   if (ephemeral) {
-    let deliveredSockets = 0;
-    if (io) {
-      const nsp = io.of('/');
-      for (const [, s] of nsp.sockets) {
-        if (s.user && s.user.id === recipientId) {
-          s.emit('new-message', {
-            channelCode: webhook.channel_code,
-            message
-          });
-          deliveredSockets++;
-        }
-      }
-    }
-    return res.status(200).json({ success: true, ephemeral: true, recipient_id: recipientId, delivered: deliveredSockets > 0 });
+    // Kept in memory for its buttons and edits (src/botComponents.js).
+    const kept = botComponents.keepEphemeral({
+      webhookId: webhook.id, recipientId, channelId: webhook.channel_id, code: webhook.channel_code, threadId,
+      content, embeds: parts.embeds || [], components: parts.components || [],
+    });
+    message.id = kept.id;
+    // A thread reply arrives the way a stored one does, for the thread panel.
+    const event = threadId ? 'new-thread-message' : 'new-message';
+    const delivered = !!io && botComponents.toEphemeral(io, kept, event, { channelCode: webhook.channel_code, parentId: threadId || undefined, message }) > 0;
+    return res.status(200).json({ success: true, ephemeral: true, message_id: kept.id, recipient_id: recipientId, delivered, ...(threadId ? { thread_id: threadId } : {}) });
   }
 
   // Files are stored only once everything else checked out, each on its own
@@ -2224,6 +2219,8 @@ app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (re
 
   const replies = db.prepare('SELECT content FROM messages WHERE thread_id = ?').all(mid);
   const botAuthor = ownMessage ? null : db.prepare('SELECT COALESCE(u.display_name, u.username, m.webhook_username) AS name FROM messages m LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?').get(mid);
+  // For bot accounts that hear of deletes (src/messageLog.js).
+  const logged = socketRuntime?.messageLog?.capture(webhook.channel_id, [mid]);
   try {
     db.prepare('DELETE FROM pinned_messages WHERE message_id = ?').run(mid);
     db.prepare('DELETE FROM reactions WHERE message_id = ?').run(mid);
@@ -2232,6 +2229,7 @@ app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (re
     console.error('Bot delete message error:', err);
     return res.status(500).json({ error: 'Failed to delete message' });
   }
+  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name }, 'webhook');
   if (!ownMessage) {
     const auth = botModAuth(webhook, 'delete_message', webhook.channel_id);
     const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(webhook.channel_id)?.name || null;
@@ -2261,7 +2259,7 @@ app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (re
 });
 
 // ── Bot: Edit one of its own messages ─────────────────────
-require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText });
+require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText, getMessageLog: () => socketRuntime?.messageLog });
 
 // ── Bot: Delete recent messages and their replies ─────────
 // Protected messages, and thread heads holding one, are left out.
@@ -2315,6 +2313,7 @@ app.delete('/api/webhooks/:token/messages', webhookLimiter, async (req, res) => 
   const deletePin = db.prepare('DELETE FROM pinned_messages WHERE message_id = ?');
   const deleteReactions = db.prepare('DELETE FROM reactions WHERE message_id = ?');
   const deleteMessage = db.prepare('DELETE FROM messages WHERE id = ? AND channel_id = ?');
+  let logged = null;
   const purge = db.transaction(() => {
     const messages = selectMessages.all(channel.id, limit);
     if (messages.some(message => message.channel_id !== channel.id)) {
@@ -2322,6 +2321,8 @@ app.delete('/api/webhooks/:token/messages', webhookLimiter, async (req, res) => 
       error.statusCode = 409;
       throw error;
     }
+    // For bot accounts that hear of deletes, sent once this commits.
+    logged = socketRuntime?.messageLog?.capture(channel.id, messages.map(message => message.id));
     for (const message of messages) {
       deletePin.run(message.id);
       deleteReactions.run(message.id);
@@ -2339,6 +2340,7 @@ app.delete('/api/webhooks/:token/messages', webhookLimiter, async (req, res) => 
     const error = status === 409 ? err.message : 'Failed to delete messages';
     return res.status(status).json({ error });
   }
+  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name }, 'webhook');
   if (deletedMessages.length) {
     const auth = botModAuth(webhook, 'delete_message', channel.id);
     const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(channel.id)?.name || null;
@@ -3236,7 +3238,7 @@ socketRuntime = setupSocketHandlers(io, db, {
 activityRef.engine = socketRuntime.activity;
 automod.attachSweep(io);
 require('./src/httpAudit').setAuditSink(socketRuntime.logAudit);
-require('./src/selfDestruct').start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted: storage.softDelete, removeUpload: storage.remove });
+require('./src/selfDestruct').start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted: storage.softDelete, removeUpload: storage.remove, messageLog: socketRuntime.messageLog });
 
 // ── Ferry: Haven <-> Discord bridge ─────────────────────
 // Started after the socket layer so an inbound Discord message always has a
@@ -3313,10 +3315,13 @@ initFerry({
   // updates the message in place instead of showing a stale copy.
   editHavenMessage: ({ havenMessageId, channelCode, content }) => {
     try {
+      const channelId = db.prepare('SELECT channel_id FROM messages WHERE id = ?').get(havenMessageId)?.channel_id;
+      const logged = channelId ? socketRuntime?.messageLog?.captureEdit(channelId, havenMessageId) : null;
       const info = db.prepare(
         "UPDATE messages SET content = ?, edited_at = CURRENT_TIMESTAMP WHERE id = ? AND is_webhook = 1 AND is_archived = 0"
       ).run(content, havenMessageId);
       if (!info.changes) return;
+      socketRuntime?.messageLog?.edited(logged, content);
 
       io.to(`channel:${channelCode}`).emit('message-edited', {
         channelCode,
@@ -3442,6 +3447,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 // ── Auto-cleanup, auto-backup, dynamic DNS and updates: src/routes/maintenance.js ──
 if (!postgresPreview) require('./src/routes/maintenance')({ app, UPLOAD_PATH_RE, isSafeUploadRelPath, moveUploadToDeleted: storage.softDelete, verifyAdminFromDb, buildBackupFile, db, late });
+// Files of deleted and edited messages for the Message Logs viewer.
+if (!postgresPreview) require('./src/routes/messageLogFiles')({ app, db, storage, userHasPermission });
 
 // ── Catch-all: 404 ──────────────────────────────────────
 // Must be registered AFTER every app.get/post/etc. handler. Express

@@ -346,6 +346,13 @@ _formatContent(str, opts) {
       : `<img ${this._imgSrcAttr(safeUrl)} class="chat-image" alt="${alt || 'image'}">`);
     return ph('MDLINK', idx);
   });
+  // [text](/#audit-log/ID) and [text](/#message-log/...): the app's own
+  // jump links, opened in place (app-message-logs.js).
+  html = html.replace(/\[([^\]]+)\]\((\/#(?:audit-log\/\d+|message-log\/(?:member\/\d+|\d+(?:,\d+)*)))\)/g, (full, text, href) => {
+    const idx = mdLinks.length;
+    mdLinks.push(`<a href="${this._escapeHtml(href)}" class="haven-jump-link">${text}</a>`);
+    return ph('MDLINK', idx);
+  });
   // [text](url)
   html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (full, text, url) => {
     const safeUrl = this._rawHttpUrl(url);
@@ -1158,7 +1165,7 @@ _startEditMessage(msgEl, msgId) {
       // offers to delete the message rather than silently cancelling it.
       // Enter confirms the prompt via the shared confirm modal.
       cancel();
-      if (await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
+      if (await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', !!msgEl.closest('#dm-pip-messages') || this._inDmChannel()), { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
         const pip = msgEl.closest('#dm-pip-messages') ? this._activeDMPip : null;
         const attachments = this._getMessageAttachments?.(msgId);
         this.socket.emit('delete-message', pip
@@ -1168,6 +1175,17 @@ _startEditMessage(msgEl, msgId) {
       return;
     }
     if (newContent === rawText) return cancel();
+    const typed = textarea.value;
+    this._lastEditDraft = { at: Date.now(), reopen: () => {
+      if (!msgEl.isConnected || msgEl.classList.contains('editing')) return null;
+      this._startEditMessage(msgEl, msgId);
+      const box = msgEl.querySelector('textarea');
+      if (box) {
+        box.value = typed;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return box;
+    } };
 
     // E2E: encrypt edited DM content. The PiP can edit a DM that isn't
     // the active channel, so resolve the partner against the container's
@@ -1213,7 +1231,7 @@ _startEditMessage(msgEl, msgId) {
         const active = mentionDd.querySelector('.mention-item.active');
         if (active) { e.preventDefault(); active.click(); return; }
       }
-      if (e.key === 'Escape') { this._hideMentionDropdown(); return; }
+      if (e.key === 'Escape') { this._dismissMention(); return; }
     }
     const emojiDd = document.getElementById('emoji-dropdown');
     if (emojiDd && emojiDd.style.display !== 'none') {

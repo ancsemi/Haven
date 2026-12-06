@@ -4,6 +4,7 @@ const { utcStamp, isInt } = require('./helpers');
 const { utcNow } = require('../modCases');
 const { getActiveMute } = require('../db/messagePosting');
 const createModerationEvents = require('./moderationEvents');
+const { notifyStaffOfTimeout } = require('../staffTimeoutNotice');
 
 function memberName(tx, userId, changingTimeout = false) {
   const lock = changingTimeout && tx.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
@@ -53,6 +54,9 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
     return () => {
       notify(userId, 'muted', { duration, reason });
       socket.emit('error-msg', `Gave ${target.username} a ${duration} min timeout`);
+      const notice = { userId, username: target.username, minutes: duration, reason, by: socket.user };
+      if (pg) return ctx.notifyStaffOfTimeout(notice);
+      notifyStaffOfTimeout(ctx.io, ctx.userHasPermission, notice);
     };
   }, { queue: ctx.timeoutChanges, onError: () => socket.emit('error-msg', 'Failed to mute user') });
 

@@ -7,7 +7,7 @@ let M;
 test.before(async () => { M = (await import(pathToFileURL(path.join(__dirname, '..', 'public', 'js', 'modules', 'app-autocomplete.js')).href)).default; });
 const pick = (members, typed) => {
   const dropdown = { innerHTML: '', style: {}, parentElement: null, querySelectorAll: () => [], appendChild() {} };
-  global.document = { getElementById: (id) => id === 'mention-dropdown' ? dropdown : null };
+  global.document = { getElementById: (id) => id === 'mention-dropdown' ? dropdown : null, addEventListener() {} };
   global.t = (k) => k;
   try {
     M._showMentionDropdown.call({ ...M, mentionQuery: typed.toLowerCase(), channelMembers: members, _nicknames: {}, user: {}, _mentionableRoles: [], _escapeHtml: (s) => String(s) });

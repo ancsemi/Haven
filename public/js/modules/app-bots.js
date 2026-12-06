@@ -182,24 +182,14 @@ _showBotDetail(botId) {
   panel.querySelector('#bot-detail-copy-url').addEventListener('click', () => {
     if (!webhookUrl) return;
     const markCopied = () => {
+      this._showToast(t('common.copied'), 'success');
       panel.querySelector('#bot-detail-copy-url').textContent = '✅';
       setTimeout(() => {
         const btn = panel.querySelector('#bot-detail-copy-url');
         if (btn) btn.textContent = '📋';
       }, 1500);
     };
-    navigator.clipboard.writeText(webhookUrl).then(markCopied).catch(() => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = webhookUrl;
-        ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-        document.body.appendChild(ta);
-        ta.focus(); ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        markCopied();
-      } catch { /* could not copy */ }
-    });
+    this._copyText(webhookUrl, markCopied);
   });
   panel.querySelector('#bot-detail-delete').addEventListener('click', async () => {
     if (await this._confirm(t('media_runtime.bot.delete_confirm', { name: wh.name }), { danger: true })) {

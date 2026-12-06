@@ -55,7 +55,8 @@ function add(db, { userId, actor, type, reason = null, severity = 0, durationMin
 }
 
 // The audit log already hears about every kick, mute and ban, from people
-// and from auto-mod alike; this turns those into history records.
+// and from auto-mod alike; this turns those into history records. Gives the
+// new record's id, or null when the action makes none.
 const FROM_AUDIT = {
   user_kick: 'kick', user_mute: 'mute', user_unmute: 'unmute', user_ban: 'ban', user_unban: 'unban',
   automod_mute: 'mute', automod_ban: 'ban',
@@ -78,9 +79,7 @@ function caseFromAudit({ action, actorId, actorName, targetId, details }) {
 
 function fromAudit(db, entry) {
   const record = caseFromAudit(entry);
-  if (!record) return;
-  const added = add(db, record);
-  if (db.kind === 'postgres') return added;
+  return record ? add(db, record) : null;
 }
 
 // Records for one member, newest first. forSelf leaves out notes and who

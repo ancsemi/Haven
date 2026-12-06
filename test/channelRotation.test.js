@@ -55,7 +55,7 @@ test('channel rotation updates the channel and durable code references atomicall
       INSERT INTO channels (id, code, code_rotation_counter) VALUES (1, '11111111', 5);
       INSERT INTO channels (id, code, afk_sub_code) VALUES (2, 'aaaaaaaa', '11111111');
       INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (3, '11111111', 1);
-      INSERT INTO server_settings (key, value) VALUES ('automod_log_channel', '11111111');
+      INSERT INTO server_settings (key, value) VALUES ('audit_events_channel', '11111111');
     `);
 
     assert.equal(persistChannelCodeRotation(db, 1, '11111111', '22222222'), true);
@@ -66,7 +66,7 @@ test('channel rotation updates the channel and durable code references atomicall
     assert.ok(rotated.code_last_rotated);
     assert.equal(db.prepare('SELECT afk_sub_code FROM channels WHERE id = 2').get().afk_sub_code, '22222222');
     assert.equal(db.prepare('SELECT channel_code FROM user_channel_prefs WHERE user_id = 3').get().channel_code, '22222222');
-    assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'automod_log_channel'").get().value, '22222222');
+    assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'audit_events_channel'").get().value, '22222222');
     db.prepare("INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (3, '33333333', 0)").run();
     assert.throws(
       () => persistChannelCodeRotation(db, 1, '22222222', '33333333'),
@@ -74,7 +74,7 @@ test('channel rotation updates the channel and durable code references atomicall
     );
     assert.equal(db.prepare('SELECT code FROM channels WHERE id = 1').get().code, '22222222');
     assert.equal(db.prepare('SELECT afk_sub_code FROM channels WHERE id = 2').get().afk_sub_code, '22222222');
-    assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'automod_log_channel'").get().value, '22222222');
+    assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'audit_events_channel'").get().value, '22222222');
     assert.throws(
       () => persistChannelCodeRotation(db, 1, 'stale-code', '33333333'),
       /changed before rotation completed/

@@ -17,6 +17,7 @@
 
 const { releasableUploads } = require('./socketHandlers/helpers');
 const { keptSql, deletableSql } = require('./protectedMessages');
+const messageLogStore = require('./messageLogStore');
 
 const MAX_DESTRUCT_SECONDS = 24 * 60 * 60;
 // When a due message could not be deleted, try again after this instead of
@@ -53,7 +54,7 @@ function forget(destructAt) {
   if (run && armedFor !== null && Date.parse(destructAt) === armedFor) run();
 }
 
-function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload }) {
+function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload, messageLog }) {
   const due = db.prepare(`
     SELECT m.id, m.user_id, m.content, c.code
     FROM messages m JOIN channels c ON c.id = m.channel_id
@@ -83,17 +84,20 @@ function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload }) {
       console.error('[self-destruct] query error:', err.message);
       return 0;
     }
-    // Only an explicit off removes for good; an unreadable setting keeps.
+    // Only an explicit off removes for good; an unreadable setting keeps,
+    // and so does message logging, which needs the files with the text.
     let dispose = moveUploadToDeleted;
     try {
-      if (keepSetting.get()?.value === 'false') dispose = removeUpload;
+      if (keepSetting.get()?.value === 'false' && !messageLogStore.logDays(db)) dispose = removeUpload;
     } catch (err) {
       console.error('[self-destruct] setting read error:', err.message);
     }
     let removed = 0;
     for (const row of rows) {
       try {
+        const logged = messageLog?.capture(null, [row.id]);
         removeOne(row.id);
+        messageLog?.deleted(logged, null, 'self_destruct');
         UPLOAD_PATH_RE.lastIndex = 0;
         const paths = [];
         let m;

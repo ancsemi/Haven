@@ -160,7 +160,8 @@ _restoreRefusedDraft(msg, always = false) {
   // instead of being lost along with the notice.
   const inTimeout = typeof msg === 'string' && /^You are in a timeout/.test(msg);
   const slowRefused = typeof msg === 'string' && /^Slow mode: wait/.test(msg);
-  if (!d || (!tooLong && !sdRefused && !inTimeout && !slowRefused && !always)) return;
+  const channelRefused = typeof msg === 'string' && /^(Text messages are disabled in this channel|Media uploads are disabled in this channel|This channel is read-only)$/.test(msg);
+  if (!d || (!tooLong && !sdRefused && !inTimeout && !slowRefused && !channelRefused && !always)) return;
   this._lastSendDraft = null;
   const inputId = d.inputId || 'message-input';
   const open = inputId === 'dm-pip-input' ? this._activeDMPip
@@ -168,12 +169,31 @@ _restoreRefusedDraft(msg, always = false) {
     : this.currentChannel;
   if (Date.now() - d.at > 15000 || d.code !== open) return;
   const input = document.getElementById(inputId);
-  if (!input || input.value.trim()) return;
+  if (!input) return;
+  this._refusedBox = input;
+  d.requeue?.();
+  if (input.value.trim()) return;
   input.value = d.text;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   // A too-long self-destructing message keeps its timer on for the resend.
   if (tooLong && d.selfDestruct && inputId === 'message-input') this._setSelfDestructArmed?.(true);
   input.focus();
+},
+_noticeRefusal(msg) {
+  const box = this._refusedBox;
+  this._refusedBox = null;
+  if (!box?.isConnected || !msg || (box.id === 'message-input' && /^You are in a timeout/.test(msg))) return;
+  document.querySelector('.composer-refusal')?.remove();
+  const note = Object.assign(document.createElement('div'), { className: 'timeout-notice composer-refusal', textContent: msg });
+  note.setAttribute('role', 'alert');
+  (box.closest('.message-input-area, .dm-pip-input-area, .thread-input-area') || box).before(note);
+  box.addEventListener('input', () => note.remove(), { once: true });
+  setTimeout(() => note.remove(), 10000);
+},
+_reopenRefusedEdit() {
+  const d = this._lastEditDraft;
+  this._lastEditDraft = null;
+  if (d && Date.now() - d.at <= 15000) this._refusedBox = d.reopen();
 },
 _showTimeoutNotice(msg) {
   const bar = document.getElementById('timeout-notice');
