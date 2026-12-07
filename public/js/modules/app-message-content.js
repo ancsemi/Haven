@@ -1231,7 +1231,7 @@ _startEditMessage(msgEl, msgId) {
         const active = mentionDd.querySelector('.mention-item.active');
         if (active) { e.preventDefault(); active.click(); return; }
       }
-      if (e.key === 'Escape') { this._hideMentionDropdown(); return; }
+      if (e.key === 'Escape') { this._dismissMention(); return; }
     }
     const emojiDd = document.getElementById('emoji-dropdown');
     if (emojiDd && emojiDd.style.display !== 'none') {

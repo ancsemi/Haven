@@ -865,6 +865,15 @@ _listenAdminAndPrefs() {
     this._renderBanList(data);
   });
 
+  // Someone was given a timeout: the staff who could have given it hear
+  // who, for how long and why. The server sends it only to them.
+  this.socket.on('member-timed-out', (data) => {
+    if (!data || !this.user) return;
+    const key = data.auto ? 'member_timed_out_auto' : 'member_timed_out';
+    const text = t(`toasts.${key}`, { username: data.username, minutes: data.minutes, by: data.by?.username || t('toasts.a_moderator') });
+    this._showToast(data.reason ? `${text} ${t('toasts.member_timed_out_reason', { reason: data.reason })}` : text, 'info', null, 10000);
+  });
+
   // (#5457) A banned user submitted an appeal. Nudge whoever can review it and,
   // if the Banned Users modal is open, refresh it so the appeal shows immediately.
   this.socket.on('ban-appeal-received', (data) => {

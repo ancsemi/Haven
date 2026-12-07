@@ -2695,6 +2695,7 @@ function setupSocketHandlers(io, db, opts = {}) {
             "INSERT INTO mutes (user_id, muted_by, reason, expires_at) VALUES (?, ?, ?, datetime('now', ?))"
           ).run(socket.user.id, actorId, reason, `+${outcome.muteMinutes} minutes`);
           socket.emit('muted', { duration: outcome.muteMinutes, reason });
+          require('../staffTimeoutNotice').notifyStaffOfTimeout(io, userHasPermission, { userId: socket.user.id, username: socket.user.displayName || socket.user.username, minutes: outcome.muteMinutes, reason, auto: true });
           logAudit({ actor: socket.user, action: 'automod_mute', target_type: 'user',
             target_id: socket.user.id, target_name: socket.user.displayName,
             details: { minutes: outcome.muteMinutes, strikes: outcome.count } });
