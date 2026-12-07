@@ -4,6 +4,7 @@
 const { verifyToken } = require('../auth');
 const { youTubeVideoId } = require('../youtubeLink');
 const { absoluteHttpUrl, cleanPreviewUrls } = require('../previewUrls');
+const { parseHTML } = require('linkpeek');
 
 module.exports = function registerLinkPreview(deps) {
   const { app } = deps;
@@ -25,6 +26,19 @@ module.exports = function registerLinkPreview(deps) {
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>')
       .replace(/&amp;/gi, '&');
+  }
+
+  // A page's text in the encoding it is written in: the charset from the
+  // Content-Type header, else a <meta charset> near the top, else UTF-8.
+  // Reading everything as UTF-8 garbled Shift_JIS, EUC-KR and Windows-1252 pages.
+  function decodePage(body, contentType) {
+    const declared = contentType.match(/charset=["']?([\w-]+)/i)
+      || body.subarray(0, 1024).toString('latin1').match(/<meta[^>]{0,200}?charset=["']?([\w-]+)/i);
+    try {
+      return new TextDecoder(declared ? declared[1] : 'utf-8').decode(body);
+    } catch {
+      return body.toString('utf8'); // a charset Node does not know
+    }
   }
 
   // Engagement counts come from third-party JSON; keep only real
@@ -525,23 +539,18 @@ module.exports = function registerLinkPreview(deps) {
           return res.json({ title: null, description: null, image: null, siteName: null });
         }
 
-        const chunk = resp.body.toString('utf8');
+        const chunk = decodePage(resp.body, contentType);
 
-        // Regex helper: handles attributes spanning multiple lines and both
-        // orderings: property before content, and content before property.
-        // Decodes HTML entities so image URLs with &amp; etc. work correctly.
-        // Bounded quantifiers: a page full of unclosed tags would otherwise make
-        // these backtrack across the whole chunk, seconds of CPU per request.
-        const getMetaContent = (property) => {
-          const re1 = new RegExp(`<meta[^>]{0,1000}?(?:property|name)=["']${property}["'][^>]{0,1000}?content=["']([^"']{1,4000})["']`, 'is');
-          const re2 = new RegExp(`<meta[^>]{0,1000}?content=["']([^"']{1,4000})["'][^>]{0,1000}?(?:property|name)=["']${property}["']`, 'is');
-          const m = chunk.match(re1) || chunk.match(re2);
-          return m ? decodeHtmlEntities(m[1].trim()) : null;
-        };
+        // linkpeek reads the page's <head> with a real HTML parser: any quoting
+        // and attribute order, entities decoded once (named ones and emoji
+        // included, in the <title> too), and relative URLs resolved.
+        const page = parseHTML(chunk, currentUrl);
 
         // Returns ALL values for a given OG property (e.g. multiple og:image tags
         // for tweet galleries or reddit image galleries). Deduped, max 4 results.
-        // Decodes HTML entities in each value.
+        // Decodes HTML entities in each value. Bounded quantifiers: a page full
+        // of unclosed tags would otherwise make these backtrack across the
+        // whole chunk, seconds of CPU per request.
         const getAllMetaContent = (property) => {
           const seen = new Set();
           const re1 = new RegExp(`<meta[^>]{0,1000}?(?:property|name)=["']${property}["'][^>]{0,1000}?content=["']([^"']{1,4000})["']`, 'gi');
@@ -552,28 +561,30 @@ module.exports = function registerLinkPreview(deps) {
           return [...seen].slice(0, 4);
         };
 
-        const titleTag = chunk.match(/<title[^>]{0,200}>([^<]{1,1000})<\/title>/i);
-
         const ogImages = getAllMetaContent('og:image');
 
         // Extract og:video for inline video embeds (MP4, WebM)
-        const ogVideo = getMetaContent('og:video') || getMetaContent('og:video:url') || getMetaContent('og:video:secure_url');
-        const ogVideoType = getMetaContent('og:video:type') || '';
+        const ogVideo = page.video;
+        const ogVideoType = page.videoType || '';
         // Only embed direct video files (not Flash, iframes, etc.)
         const isEmbeddableVideo = ogVideo && (
           /^video\/(mp4|webm|ogg)$/i.test(ogVideoType) ||
           /\.(mp4|webm|ogg)(\?[^#]*)?$/i.test(ogVideo)
         );
 
+        // Without a declared name linkpeek falls back to the bare host name;
+        // Haven shows the host the member linked instead.
+        const declaredSite = page.siteName !== new URL(currentUrl).hostname.replace(/^www\./, '') ? page.siteName : null;
+
         data = {
-          title: getMetaContent('og:title') || getMetaContent('twitter:title') || (titleTag ? titleTag[1].trim() : null),
-          description: getMetaContent('og:description') || getMetaContent('twitter:description') || getMetaContent('description'),
-          image: ogImages[0] || getMetaContent('twitter:image'),
+          title: page.title,
+          description: page.description,
+          image: page.image,
           images: ogImages.length >= 2 ? ogImages : undefined,
           video: isEmbeddableVideo ? ogVideo : undefined,
           videoType: isEmbeddableVideo ? (ogVideoType || 'video/mp4') : undefined,
-          siteName: getMetaContent('og:site_name') || parsed.hostname,
-          url: getMetaContent('og:url') || url
+          siteName: declaredSite || parsed.hostname,
+          url: page.canonicalUrl
         };
 
         // oEmbed autodiscovery: if OG tags came back empty and the page advertises a
