@@ -26,7 +26,7 @@
 //    line of a message from a channel they may not be able to open
 //  - role menus stay where they are. Who can take a role from a menu goes by
 //    the menu's channel (membership and its role gate), and the person who
-//    placed it chose that audience. A mover only needs Delete Messages, not
+//    placed it chose that audience. A mover only needs Move Messages, not
 //    the right to hand out roles, so moving a menu from a gated channel into
 //    an open one would hand its roles to people it was never meant for. A
 //    role manager can post a new menu where they want it
@@ -43,18 +43,22 @@
 //    A single reply pulled out of a post, or a chat message dropped in, would
 //    land as a post of its own, so those stay refused. Move here as thread
 //    refuses blog forums altogether
+//  - every message that lands, replies included, has to be one the mover
+//    could post there: no text where text is off, no files where uploads
+//    are off. One that could not refuses the whole move, so a thread never
+//    arrives with holes in it
 //
 // Everything runs in one transaction, checked again inside it, so two moves
 // at once cannot both move the same message.
 
-const { MAX_SELECTED, dropStrayBanners, placeholders } = require('./moveToThread');
+const { MAX_SELECTED, dropStrayBanners, landingRefusal, placeholders } = require('./moveToThread');
 const forumBlog = require('./forumBlog');
 
 // `from` and `to` are channels rows. Returns { error } or what moved:
 //   moved   the selected top-level ids, which leave the source feed
 //   brought replies that came along in the threads of those messages
 //   kept    selected replies that stayed in their thread
-function moveToChannel(db, { from, to, messageIds }) {
+function moveToChannel(db, { from, to, messageIds, isAdmin = false }) {
   const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(id => Number.isInteger(id) && id > 0))];
 
   const run = db.transaction(() => {
@@ -90,6 +94,8 @@ function moveToChannel(db, { from, to, messageIds }) {
     if (db.prepare(`SELECT 1 FROM ferry_forum_threads WHERE topic_message_id IN (${tph}) LIMIT 1`).get(...tops)) {
       return { error: 'A topic linked to a Discord post cannot be moved to another channel' };
     }
+    const landing = landingRefusal(db, to, tops, isAdmin);
+    if (landing) return { error: landing };
     const brought = db.prepare(`SELECT id FROM messages WHERE thread_id IN (${tph}) ORDER BY id`).all(...tops).map(r => r.id);
 
     dropStrayBanners(db, tops, to.id);

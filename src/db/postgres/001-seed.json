@@ -280,6 +280,11 @@
     },
     {
       "role_id": 1,
+      "permission": "move_messages",
+      "allowed": 1
+    },
+    {
+      "role_id": 1,
       "permission": "pin_message",
       "allowed": 1
     },
@@ -455,6 +460,11 @@
     },
     {
       "role_id": 2,
+      "permission": "move_messages",
+      "allowed": 1
+    },
+    {
+      "role_id": 2,
       "permission": "upload_files",
       "allowed": 1
     },
@@ -551,6 +561,11 @@
     {
       "role_id": 4,
       "permission": "delete_lower_messages",
+      "allowed": 1
+    },
+    {
+      "role_id": 4,
+      "permission": "move_messages",
       "allowed": 1
     },
     {

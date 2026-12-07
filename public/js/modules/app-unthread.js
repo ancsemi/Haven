@@ -42,7 +42,7 @@ _syncUnthreadSelectBtn() {
   if (!btn) return;
   const ch = this.channels?.find(c => c.code === this.currentChannel);
   const blog = !!this._forumBlogOn?.(this.currentChannel);
-  const can = !!ch && !ch.is_dm && !blog && !!(this.user?.isAdmin || this._canModerate?.());
+  const can = !!ch && !ch.is_dm && !blog && !!(this.user?.isAdmin || this._canModerate?.() || this._hasPerm?.('move_messages'));
   btn.style.display = can ? '' : 'none';
 },
 

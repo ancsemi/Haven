@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ## [4.32.0] - Unreleased
 
 ### Added
+- Move Messages is its own role permission. Whoever holds it can move anyone's messages out of the channels where they have it, into any channel they could post in themselves; Delete Any Message no longer moves messages on its own. On upgrade every role with Delete Any Message gets Move Messages ticked as well, so nobody loses moving. Moving into a thread in another channel no longer takes the permission in both channels, and a mover in a timeout cannot move messages into another channel. Every message that moves, thread replies included, has to be one the mover could post where it lands: no text where text is off, and no files where uploads are off unless the admin moves them. If one cannot go, nothing moves. Select messages shows for anyone with Move Messages, and Move to... only for them.
 - Dragging a sub-channel under another tag heading in the sidebar moves it to that tag. Dragging used to only reorder sub-channels, and changing the tag took the menu.
 - Staff hear about timeouts as they happen. Admins and anyone with Timeout Users who is online gets a short notice saying who was timed out, for how long, by whom and why, including timeouts the auto-mod gives.
 - Custom emojis uploaded from a browser with fingerprinting protection (LibreWolf, Mullvad, Firefox with resistFingerprinting) no longer come out as colored noise. The browser scrambles the cropped picture, so Haven now notices and uploads the picture whole instead (#5983).

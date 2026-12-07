@@ -96,7 +96,7 @@ test('several forum topics move to another forum and are deleted in one go, repl
 });
 
 test('the forum has its own way into selection mode, on the toolbar and in the topic menu', () => {
-  assert.match(forum, /_forumCanSelect\(\) \{ return !!\(this\.user\?\.isAdmin \|\| this\._canModerate\?\.\(\)\); \}/);
+  assert.match(forum, /_forumCanSelect\(\) \{ return !!\(this\.user\?\.isAdmin \|\| this\._canModerate\?\.\(\) \|\| this\._hasPerm\?\.\('move_messages'\)\); \}/);
   assert.match(forum, /id="forum-select-btn"/);
   assert.match(forum, /bar\.querySelector\('#forum-select-btn'\)\?\.addEventListener\('click', \(\) => this\._moveSelectionActive \? this\._exitMoveSelectionMode\(\) : this\._enterMoveSelectionMode\(\)\)/);
   assert.match(forum, /if \(this\._forumCanSelect\(\)\) items\.push\(item\('select'/);
