@@ -577,7 +577,7 @@ _channelMenuItems(msgEl, msgId) {
   if (this._canSetMessageNsfw?.(msgEl, isDm)) items.push(this._messageNsfwMenuHtml(msgEl.dataset.nsfw === '1'));
   // Picking messages to move or put in a thread, starting with this one. The
   // header's Select button is hidden on phones, so this is their way in.
-  if (!isDm && (this.user?.isAdmin || this._canModerate())) items.push(`<button class="channel-ctx-item" data-action="select-messages">☑️ <span>${t('header.select_messages_to_move')}</span></button>`);
+  if (!isDm && (this.user?.isAdmin || this._canModerate() || this._hasPerm('move_messages'))) items.push(`<button class="channel-ctx-item" data-action="select-messages">☑️ <span>${t('header.select_messages_to_move')}</span></button>`);
   // Official message: mark your own; take the mark off your own, or anyone's
   // you could delete.
   const isHighlighted = msgEl.dataset.highlighted === '1';

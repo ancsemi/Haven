@@ -169,7 +169,7 @@ async switchChannel(code) {
   // Show "Select messages" button for admins/mods on non-DM channels
   const moveSelectBtn = document.getElementById('move-select-btn');
   if (moveSelectBtn) {
-    const canMove = !isDm && (this.user.isAdmin || this._canModerate());
+    const canMove = !isDm && (this.user.isAdmin || this._canModerate() || this._hasPerm('move_messages'));
     moveSelectBtn.style.display = canMove ? 'inline-flex' : 'none';
   }
   // Exit selection mode when switching channels, unless picking a message

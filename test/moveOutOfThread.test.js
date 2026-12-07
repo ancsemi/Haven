@@ -70,10 +70,10 @@ test('taking replies out of a thread', async (t) => {
   B.emit('enter-channel', { code: talk.code });
   await wait(200);
 
-  await t.test('a member without Delete Messages is refused, and so is someone outside the channel', async () => {
+  await t.test('a member without Move Messages is refused, and so is someone outside the channel', async () => {
     const root = post(talk.id, bob.id, 'root');
     const r1 = post(talk.id, bob.id, 'one', root);
-    assert.match((await unthread(B, root, [r1])).error || '', /permissions/);
+    assert.match((await unthread(B, root, [r1])).error || '', /Move Messages permission/);
     db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(talk.id, carol.id);
     assert.match((await unthread(C, root, [r1])).error || '', /no longer exists/);
     assert.equal(threadIdOf(r1), root, 'nothing moved');

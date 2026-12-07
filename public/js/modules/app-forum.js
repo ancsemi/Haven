@@ -56,7 +56,7 @@ _forumPrefs(code) {
 },
 
 _forumParseView(v) { return v === 'gallery' || v === 'feed' ? v : 'list'; },
-_forumCanSelect() { return !!(this.user?.isAdmin || this._canModerate?.()); },
+_forumCanSelect() { return !!(this.user?.isAdmin || this._canModerate?.() || this._hasPerm?.('move_messages')); },
 // Whoever can change the channel's settings can set and lock its layout.
 _forumCanManage() {
   return !!(this.user?.isAdmin || (this._hasPerm && this._hasPerm('manage_channel_settings')));
@@ -451,7 +451,7 @@ _showForumTopicContextMenu(e, msg) {
   if (canPin) items.push(msg.pinned ? item('unpin', '📌', t('msg_toolbar.unpin')) : item('pin', '📌', t('msg_toolbar.pin')));
   if (canEdit) items.push(msg.closed ? item('reopen', '🔓', t('forum.reopen_topic')) : item('close', '🔒', t('forum.close_topic')));
   if (canEdit) items.push(msg.nsfw ? item('unnsfw', '🔞', t('forum.unmark_nsfw')) : item('nsfw', '🔞', t('forum.mark_nsfw_menu')));
-  if (this._forumMoveTargets().length && (this.user?.isAdmin || this._hasPerm('delete_message'))) items.push(item('move', '📦', t('forum.move_topic')));
+  if (this._forumMoveTargets().length && (this.user?.isAdmin || this._hasPerm('move_messages'))) items.push(item('move', '📦', t('forum.move_topic')));
   if (this._forumCanSelect()) items.push(item('select', '☑️', t('forum.select')));
   const more = [];
   if (canShareLink) more.push(item('copy-link', '🔗', t('msg_toolbar.copy_link')));

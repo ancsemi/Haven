@@ -1483,6 +1483,13 @@ registered with the admin username you have all of them; everything below can al
 be handed to others through the role system, one permission at a time.
 
 - **Members**: kick, timed mute, ban, unban, delete an account to free the username
+- **Moving messages**: **Select messages to move** on a message's menu or in the
+  channel header, then **Move to...** puts them in another channel, or under a
+  message there as a thread. It takes the **Move Messages** permission where the
+  messages are, and the right to post where they go: membership, no timeout, and
+  Read-Only Override for a read-only channel. Every message that would land there,
+  thread replies included, has to suit it (no text where text is off, no files
+  where uploads are off), or nothing moves
 - **Roles**: granular per-channel permissions, including a server-wide "see every
   channel" permission that only the owner can grant
 - **Automod**: checks links in messages, edits, DMs, profiles and channel topics

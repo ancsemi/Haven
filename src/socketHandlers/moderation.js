@@ -7,6 +7,7 @@ const { ipBanRefusal } = require('../ipBanGuard');
 const { deletableSql } = require('../protectedMessages');
 const { scrubUserMessages } = require('../scrubMessages');
 const { revokeSessions } = require('../auth');
+const { notifyStaffOfTimeout } = require('../staffTimeoutNotice');
 
 // A scrub or purge leaves protected messages, and thread heads holding one,
 // as they are (src/protectedMessages.js).
@@ -967,6 +968,7 @@ module.exports = function register(socket, ctx) {
     }
 
     socket.emit('error-msg', `Gave ${targetUser.username} a ${durationMinutes} min timeout`);
+    notifyStaffOfTimeout(io, userHasPermission, { userId: data.userId, username: targetUser.username, minutes: durationMinutes, reason, by: socket.user });
     _audit({ actor: socket.user, action: 'user_mute',
       target_type: 'user', target_id: data.userId, target_name: targetUser.username,
       details: { durationMinutes, reason, channelCode: muteCode || null } });
