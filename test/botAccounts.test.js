@@ -147,21 +147,7 @@ test('a bot account signs in with its token and works like a member', async () =
   assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: te.id, customId: 'go' }), { ok: true });
   assert.equal((await threadClick).interaction.thread_id, m.id);
 
-  // In a DM its buttons and ephemeral messages work as in a channel, and
-  // the admin, who is not in the DM, cannot press them.
-  const opened = h.next(B, 'dm-opened');
-  B.emit('start-dm', { targetUserId: botId });
-  const dmCode = (await opened).code;
-  const inDm = h.next(B, 'new-message', (d) => d.channelCode === dmCode && d.message.components);
-  R.emit('send-message', { code: dmCode, content: 'Menu', components: [{ type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] }] });
-  const dmMsg = (await inDm).message;
-  assert.ok((await h.ask(A, 'bot-interaction', { messageId: dmMsg.id, customId: 'go' })).error, 'not the admin');
-  const dmClick = h.next(R, 'bot-interaction');
-  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: dmMsg.id, customId: 'go' }), { ok: true });
-  assert.equal((await dmClick).channelCode, dmCode);
-  const dmEph = h.next(B, 'new-message', (d) => d.channelCode === dmCode && d.message.ephemeral);
-  R.emit('send-message', { code: dmCode, content: 'Just you', ephemeral: true, recipientId: bob.id, components: [{ type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] }] });
-  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: (await dmEph).message.id, customId: 'go' }), { ok: true });
+  // DMs and group chats with a bot: test/botDmEncryption.test.js.
 
   // Bob sees no bot until he is one of its Bot Creators, and even then
   // cannot change who they are or delete the bot.

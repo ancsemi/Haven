@@ -7,10 +7,25 @@ const { verifyToken } = require('../auth');
 const { GAMES_ROMS_DIR } = require('../paths');
 const storage = require('../storage');
 const { blockedUploadType } = require('../uploadBlocklist');
+const { looksEncryptedFile } = require('../messageLimits');
 const ROOT = path.join(__dirname, '..', '..');
 
 module.exports = function registerUploads(deps) {
   const { uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, userHasPermission, upload, fileUpload, uploadLimiter } = deps;
+
+  // A bot's file for a DM or group chat is encrypted before it is uploaded
+  // (GUIDE.md, "Encryption for bots"). Why this one is refused, or null.
+  function botDmFileRefusal(user, req) {
+    const { getDb } = require('../database');
+    if (uploadScopeFromRequest(req) !== 'dm' || !getDb().prepare('SELECT is_bot FROM users WHERE id = ?').get(user.id)?.is_bot) return null;
+    const head = Buffer.alloc(Math.min(req.file.size, 65536));
+    const fd = fs.openSync(req.file.path, 'r');
+    fs.readSync(fd, head, 0, head.length, 0);
+    fs.closeSync(fd);
+    if (looksEncryptedFile(head)) return null;
+    return 'A bot\'s file for a DM or group chat must be encrypted before it is uploaded, with the key its message is encrypted with, and this one is not. See "Encryption for bots" in GUIDE.md.';
+  }
+
   // ── Image upload (authenticated + not banned) ────────────
   app.post('/api/upload', uploadLimiter, uploadDiskGuard, (req, res) => {
     const token = req.headers.authorization?.split(' ')[1];
@@ -36,6 +51,11 @@ module.exports = function registerUploads(deps) {
       if (req.file.size > capMb * 1024 * 1024) {
         fs.unlinkSync(req.file.path);
         return res.status(400).json({ error: `Image too large (max ${capMb} MB)` });
+      }
+      const botWhy = botDmFileRefusal(user, req);
+      if (botWhy) {
+        fs.unlinkSync(req.file.path);
+        return res.status(400).json({ error: botWhy });
       }
 
       // Validate file magic bytes (don't trust MIME type alone)
@@ -102,6 +122,11 @@ module.exports = function registerUploads(deps) {
       if (req.file.size > capMb * 1024 * 1024) {
         fs.unlinkSync(req.file.path);
         return res.status(400).json({ error: `File too large (max ${capMb} MB)` });
+      }
+      const botWhy = botDmFileRefusal(user, req);
+      if (botWhy) {
+        fs.unlinkSync(req.file.path);
+        return res.status(400).json({ error: botWhy });
       }
 
       const isImage = /^image\//.test(req.file.mimetype);

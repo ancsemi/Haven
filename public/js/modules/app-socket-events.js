@@ -469,14 +469,18 @@ _listenMessageChanges() {
       const wasE2E = HavenE2E.isEncrypted(data.content) || !!this._isGroupEnvelope?.(data.content) || !!this._isGroupDm?.(data.channelCode);
       if (wasE2E) {
         const partner = this._getE2EPartnerFor(data.channelCode);
+        let plain = null;
         if (partner) {
-          try {
-            const plain = await this._e2eDecryptText(partner, data.content, data.userId);
-            if (plain !== null) displayContent = plain;
-            else displayContent = t('header.messages.decrypt_failed');
-          } catch { displayContent = t('header.messages.decrypt_failed'); }
-        } else {
-          displayContent = t('header.messages.decrypt_failed');
+          try { plain = await this._e2eDecryptText(partner, data.content, data.userId); } catch { plain = null; }
+        }
+        displayContent = plain ?? t('header.messages.decrypt_failed');
+        // A bot's embeds and components are in its encrypted text, so an
+        // edit there replaces them along with the text.
+        if (plain !== null && data.bot) {
+          const edited = { id: data.messageId, user_id: data.userId, bot: true, content: plain };
+          this._unsealBotMessage(edited);
+          displayContent = edited.content;
+          this._replaceBotParts(edited);
         }
       }
       // A forum card shows a title and a snippet rather than the message
