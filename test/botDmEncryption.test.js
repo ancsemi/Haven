@@ -129,7 +129,8 @@ test('a bot\'s DMs, and DMs to it, are encrypted, parts and clicks and forms too
   const upload = async (bytes, scope) => {
     const form = new FormData();
     if (scope) form.append('scope', scope);
-    form.append('file', new Blob([bytes]), 'f.enc');
+    // A .enc name alone marks an upload as a DM's, so a channel upload gets another.
+    form.append('file', new Blob([bytes]), scope ? 'f.enc' : 'f.png');
     const r = await fetch('http://localhost:3670/api/upload-file', { method: 'POST', headers: { Authorization: `Bearer ${made.token}` }, body: form });
     return r.json();
   };
