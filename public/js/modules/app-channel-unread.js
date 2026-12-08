@@ -304,8 +304,9 @@ _setupDmDragDrop() {
 
 // A muted channel's count stays on its own row, but never adds to a dot or
 // count that sums several channels (category, parent channel, tag row).
+// Channels the admin muted by default count as muted here too.
 _mutedChannels() {
-  try { return new Set(JSON.parse(localStorage.getItem('haven_muted_channels') || '[]')); } catch { return new Set(); }
+  return new Set(this._mutedChannelList());
 },
 
 _countedUnread() {
