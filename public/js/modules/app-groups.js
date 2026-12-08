@@ -468,6 +468,13 @@ async _decryptGroupMessages(messages, ch) {
       msg.content = r.ok ? r.plaintext : fail(r, msg.user_id);
       msg._e2e = r.ok;
       msg._e2eVerified = r.ok;
+      if (r.ok) this._unsealBotMessage?.(msg);
+    } else if (msg.ephemeral && HavenE2E.isEncrypted(msg.content)) {
+      // A bot's ephemeral message is for this member alone, encrypted as a DM.
+      const plain = await this._openFromPerson(msg.user_id, msg.content);
+      msg.content = plain ?? t('platform.e2e.unable_to_decrypt');
+      msg._e2e = plain !== null;
+      if (plain !== null) this._unsealBotMessage?.(msg);
     } else if (msg.user_id && typeof msg.content === 'string' && msg.content) {
       msg.content = t('groups.cannot_verify');
       msg._e2e = false;
@@ -477,6 +484,7 @@ async _decryptGroupMessages(messages, ch) {
     if (msg.replyContext && this._isGroupEnvelope(msg.replyContext.content)) {
       const r = await this._groupDecrypt(ch.code, msg.replyContext.content, msg.replyContext.user_id);
       msg.replyContext.content = r.ok ? r.plaintext : fail(r, msg.replyContext.user_id);
+      if (r.ok) this._unsealBotMessage?.(msg.replyContext);
     }
   }
 },
@@ -592,8 +600,27 @@ _e2eEncryptText(partner, text) {
 },
 async _e2eDecryptText(partner, content, senderId) {
   if (!partner.group) return this.e2e.decrypt(content, partner.userId, partner.publicKeyJwk);
+  // A bot's ephemeral message to one member is encrypted as a DM to them.
+  if (HavenE2E.isEncrypted(content)) return this._openFromPerson(senderId, content);
   const r = await this._groupDecrypt(partner.code, content, senderId);
   return r.ok ? r.plaintext : null;
+},
+// Outside a 1:1 DM with them, some things are still encrypted for one
+// person, with the key this device shares with them: a bot's click, form
+// and answers, and its ephemeral message in a group chat. Their key is the
+// one pinned for them; while it is missing or changed, nothing goes.
+async _personKey(userId) {
+  if (!this.e2e?.ready || !userId) return null;
+  const jwk = this._dmPublicKeys[userId] || await this.e2e.requestPartnerKey(this.socket, userId);
+  return jwk && this._e2ePinCheck(userId, jwk) !== 'changed' ? jwk : null;
+},
+async _sealForPerson(userId, text) {
+  const jwk = await this._personKey(userId);
+  return jwk ? this.e2e.encrypt(text, userId, jwk) : null;
+},
+async _openFromPerson(userId, content) {
+  const jwk = await this._personKey(userId);
+  return jwk ? this.e2e.decrypt(content, userId, jwk) : null;
 },
 _e2eEncryptBytes(partner, buf) {
   return partner.group ? this._groupEncryptBytes(partner.code, buf) : this.e2e.encryptBytes(buf, partner.userId, partner.publicKeyJwk);
@@ -624,11 +651,13 @@ _groupName(ch) {
 },
 async _groupCandidates() {
   const seen = new Map();
-  const add = (id, name, bot) => { if (id && id !== this.user?.id && !bot) seen.set(id, name); };
+  // Bots are in: the server takes nothing from a bot in a group chat that
+  // is not encrypted, its embeds and buttons included.
+  const add = (id, name) => { if (id && id !== this.user?.id) seen.set(id, name); };
   const home = this.channels?.find(c => c.code === this.currentChannel && !c.is_dm) || this.channels?.find(c => !c.is_dm);
   const res = await new Promise(r => { const tm = setTimeout(() => r(null), 4000); this.socket.emit('get-all-members', home ? { channelCode: home.code } : {}, (d) => { clearTimeout(tm); r(d); }); });
-  for (const u of (res?.members || [])) add(u.id, u.displayName || u.username, u.isBot || u.is_bot);
-  for (const list of (this._onlineByChannel?.values() || [])) for (const u of list) add(u?.id, u?.displayName || u?.username, u?.isBot);
+  for (const u of (res?.members || [])) add(u.id, u.displayName || u.username);
+  for (const list of (this._onlineByChannel?.values() || [])) for (const u of list) add(u?.id, u?.displayName || u?.username);
   for (const ch of (this.channels || [])) if (ch.is_dm && !ch.is_group && ch.dm_target) add(ch.dm_target.id, ch.dm_target.username);
   return [...seen.entries()].map(([id, username]) => ({ id, username: this._getNickname(id, username) })).sort((a, b) => a.username.localeCompare(b.username));
 },

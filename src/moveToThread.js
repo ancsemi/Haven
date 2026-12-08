@@ -9,7 +9,9 @@
 // The rules:
 //  - the selection comes from one channel and the base (the message they go
 //    under) can be in that channel or another; the socket handler checks the
-//    mover may move messages in both, as Move to... does
+//    mover may move messages where the selection is and post where the base
+//    is, as Move to... does. Into another channel, every message that lands
+//    has to be one they could post there (landingRefusal)
 //  - the base is a top-level message: not one of the selected messages and
 //    not itself a reply in a thread, since threads do not nest. A reply id is
 //    refused rather than swapped for its root: the channel feed only shows
@@ -47,6 +49,7 @@
 // at once or a base deleted in the meantime leave nothing half done.
 
 const forumBlog = require('./forumBlog');
+const mediaGroup = require('./mediaGroup');
 
 const MAX_SELECTED = 200;
 
@@ -90,9 +93,28 @@ function dropStrayBanners(db, tops, channelId) {
     .run(...tops, ...tops, channelId, ...tops, ...tops);
 }
 
+// Before a move into channel `to`: every moving message (one of `tops` or a
+// reply in their threads) has to be one its mover could post there, by the
+// rules for posting. Text needs text on; files alone may go where only
+// uploads are on; files need uploads on, unless the admin moves them.
+// Returns an error, or null.
+function landingRefusal(db, to, tops, isAdmin) {
+  if (to.text_enabled === 0 && to.media_enabled === 0) return 'Text messages are disabled in that channel';
+  const textOff = to.text_enabled === 0;
+  const mediaOff = to.media_enabled === 0 && !isAdmin;
+  if (!textOff && !mediaOff) return null;
+  const tph = placeholders(tops.length);
+  const rows = db.prepare(`SELECT content FROM messages WHERE id IN (${tph}) OR thread_id IN (${tph})`).all(...tops, ...tops);
+  for (const { content } of rows) {
+    if (textOff && !mediaGroup.isMediaOnly(content)) return 'Some of these messages have text, and text messages are disabled in that channel';
+    if (mediaOff && mediaGroup.hasMedia(content)) return 'Some of these messages have files, and media uploads are disabled in that channel';
+  }
+  return null;
+}
+
 // Checks inside the transaction. Returns { error } or { root, tops }, where
 // tops are the selected top-level messages that actually move.
-function plan(db, { from, to, rootId, ids }) {
+function plan(db, { from, to, rootId, ids, isAdmin }) {
   if (!from || !to) return { error: 'Channel not found' };
   if (from.is_dm || to.is_dm) return { error: 'Cannot move messages to or from DMs' };
   const blog = forumBlog.blogOn(db, from.id) || forumBlog.blogOn(db, to.id);
@@ -133,6 +155,8 @@ function plan(db, { from, to, rootId, ids }) {
   if (from.is_forum && db.prepare(`SELECT 1 FROM ferry_forum_threads WHERE topic_message_id IN (${tph}) LIMIT 1`).get(...topIds)) {
     return { error: 'A topic linked to a Discord post cannot be moved into a thread' };
   }
+  const landing = from.id !== to.id && landingRefusal(db, to, topIds, isAdmin);
+  if (landing) return { error: landing };
   return { root, tops: topIds };
 }
 
@@ -142,12 +166,12 @@ function plan(db, { from, to, rootId, ids }) {
 //   selected      the selected top-level ids, which leave the channel feed
 //   moved         every id now in the thread because of this move
 //   absorbedRoots selected messages whose own replies came along
-function moveIntoThread(db, { from, to, rootId, messageIds }) {
+function moveIntoThread(db, { from, to, rootId, messageIds, isAdmin = false }) {
   const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(id => Number.isInteger(id) && id > 0))];
   if (!Number.isInteger(rootId) || rootId <= 0) return { error: 'Invalid message' };
 
   const run = db.transaction(() => {
-    const p = plan(db, { from, to, rootId, ids });
+    const p = plan(db, { from, to, rootId, ids, isAdmin });
     if (p.error) return p;
     const tops = p.tops;
     const tph = placeholders(tops.length);
@@ -174,4 +198,4 @@ function moveIntoThread(db, { from, to, rootId, messageIds }) {
   return run();
 }
 
-module.exports = { MAX_SELECTED, moveIntoThread, dropStrayBanners, placeholders };
+module.exports = { MAX_SELECTED, moveIntoThread, dropStrayBanners, landingRefusal, placeholders };

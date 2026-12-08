@@ -56,7 +56,7 @@ _forumPrefs(code) {
 },
 
 _forumParseView(v) { return v === 'gallery' || v === 'feed' ? v : 'list'; },
-_forumCanSelect() { return !!(this.user?.isAdmin || this._canModerate?.()); },
+_forumCanSelect() { return !!(this.user?.isAdmin || this._canModerate?.() || this._hasPerm?.('move_messages')); },
 // Whoever can change the channel's settings can set and lock its layout.
 _forumCanManage() {
   return !!(this.user?.isAdmin || (this._hasPerm && this._hasPerm('manage_channel_settings')));
@@ -451,7 +451,7 @@ _showForumTopicContextMenu(e, msg) {
   if (canPin) items.push(msg.pinned ? item('unpin', '📌', t('msg_toolbar.unpin')) : item('pin', '📌', t('msg_toolbar.pin')));
   if (canEdit) items.push(msg.closed ? item('reopen', '🔓', t('forum.reopen_topic')) : item('close', '🔒', t('forum.close_topic')));
   if (canEdit) items.push(msg.nsfw ? item('unnsfw', '🔞', t('forum.unmark_nsfw')) : item('nsfw', '🔞', t('forum.mark_nsfw_menu')));
-  if (this._forumMoveTargets().length && (this.user?.isAdmin || this._hasPerm('delete_message'))) items.push(item('move', '📦', t('forum.move_topic')));
+  if (this._forumMoveTargets().length && (this.user?.isAdmin || this._hasPerm('move_messages'))) items.push(item('move', '📦', t('forum.move_topic')));
   if (this._forumCanSelect()) items.push(item('select', '☑️', t('forum.select')));
   const more = [];
   if (canShareLink) more.push(item('copy-link', '🔗', t('msg_toolbar.copy_link')));
@@ -503,7 +503,7 @@ _showForumTopicContextMenu(e, msg) {
     } else if (action === 'unarchive') {
       this.socket.emit('unarchive-message', { messageId: msgId });
     } else if (action === 'delete') {
-      if (await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
+      if (await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', false), { danger: true, confirmLabel: t('msg_toolbar.delete') })) {
         this.socket.emit('delete-message', { messageId: msgId, attachments: this._getMessageAttachments?.(msgId) });
       }
     }
@@ -791,7 +791,7 @@ _openForumComposer(existing = null, draft = null) {
     });
   }
   overlay.querySelector('#forum-post-delete')?.addEventListener('click', async () => {
-    if (!await this._showConfirmModal(t('confirm.delete_message'), '', { danger: true, confirmLabel: t('msg_toolbar.delete') })) return;
+    if (!await this._showConfirmModal(t('confirm.delete_message'), await this._retentionNotice('delete', false), { danger: true, confirmLabel: t('msg_toolbar.delete') })) return;
     this.socket.emit('delete-message', { messageId: existing.id, attachments: this._getMessageAttachments?.(existing.id) });
     close();
   });
@@ -809,6 +809,13 @@ _openForumComposer(existing = null, draft = null) {
       if (bodyEl) {
         const body = bodyEl.value.trim();
         if (body && body !== String(existing.content || '').trim()) {
+          this._lastEditDraft = { at: Date.now(), reopen: () => {
+            if (code !== this.currentChannel || document.getElementById('forum-post-modal')) return null;
+            this._openForumComposer({ ...existing, title });
+            const box = document.getElementById('forum-post-body');
+            if (box) box.value = body;
+            return box;
+          } };
           this.socket.emit('edit-message', { messageId: existing.id, content: body, channelCode: code });
         }
       }
@@ -935,7 +942,7 @@ _forumRestoreDraft() {
   const d = this._forumPostDraft;
   this._forumPostDraft = null;
   if (!d || Date.now() - d.at > 15000) return;
-  d.code !== this.currentChannel ? this._forumDraftKeep(d.code, d) : (!document.getElementById('forum-post-modal') && this._openForumComposer(null, d));
+  d.code !== this.currentChannel ? this._forumDraftKeep(d.code, d) : (!document.getElementById('forum-post-modal') && (this._openForumComposer(null, d), this._refusedBox = document.getElementById('forum-post-body')));
 },
 
 _forumEditTopicMeta(messageId) {

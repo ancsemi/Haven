@@ -349,6 +349,14 @@ _listenFeatureEvents() {
   });
   this.socket.on('bot-updated', (msg) => {
     this._showToast(msg, 'success');
+    // The toast is at the top of the screen; say it on the button too, where
+    // the person is looking. The panel was just redrawn, so this is the new button.
+    const saveBtn = document.getElementById('bot-detail-save');
+    if (saveBtn) {
+      const label = saveBtn.textContent;
+      saveBtn.textContent = t('modals.bot_mgmt.saved');
+      setTimeout(() => { if (saveBtn.isConnected) saveBtn.textContent = label; }, 2000);
+    }
   });
 },
 
@@ -454,21 +462,25 @@ _listenMessageChanges() {
 
   // ── Message edit / delete ──────────────────────────
   this.socket.on('message-edited', async (data) => {    if (data.channelCode === this.currentChannel || data.channelCode === this._activeDMPip) {
-      const msgEls = document.querySelectorAll(`[data-msg-id="${data.messageId}"]`);
+      const msgEls = this._messageEls(data.messageId);
       if (!msgEls.length) return;
       // E2E: decrypt once if needed (same content for both copies)
       let displayContent = data.content;
       const wasE2E = HavenE2E.isEncrypted(data.content) || !!this._isGroupEnvelope?.(data.content) || !!this._isGroupDm?.(data.channelCode);
       if (wasE2E) {
         const partner = this._getE2EPartnerFor(data.channelCode);
+        let plain = null;
         if (partner) {
-          try {
-            const plain = await this._e2eDecryptText(partner, data.content, data.userId);
-            if (plain !== null) displayContent = plain;
-            else displayContent = t('header.messages.decrypt_failed');
-          } catch { displayContent = t('header.messages.decrypt_failed'); }
-        } else {
-          displayContent = t('header.messages.decrypt_failed');
+          try { plain = await this._e2eDecryptText(partner, data.content, data.userId); } catch { plain = null; }
+        }
+        displayContent = plain ?? t('header.messages.decrypt_failed');
+        // A bot's embeds and components are in its encrypted text, so an
+        // edit there replaces them along with the text.
+        if (plain !== null && data.bot) {
+          const edited = { id: data.messageId, user_id: data.userId, bot: true, content: plain };
+          this._unsealBotMessage(edited);
+          displayContent = edited.content;
+          this._replaceBotParts(edited);
         }
       }
       // A forum card shows a title and a snippet rather than the message
@@ -488,6 +500,10 @@ _listenMessageChanges() {
           contentEl.appendChild(editedTag);
         }
         this._restoreSilentTag?.(msgEl, contentEl);
+        // A compact ephemeral message keeps its pill in the text just redrawn.
+        if (msgEl.dataset.ephemeralId && !msgEl.querySelector('.ephemeral-tag')) {
+          contentEl.insertAdjacentHTML('afterbegin', this._ephemeralTagHtml());
+        }
         const isResult = msgEl.classList.contains('search-result-item');
         isResult ? this._searchDeferEmbeds(msgEl) : this._fetchLinkPreviews(msgEl);
         this._setupVideos(msgEl);
@@ -853,10 +869,19 @@ _listenAdminAndPrefs() {
     this._renderBanList(data);
   });
 
-  // (#5457) A banned user submitted an appeal. Nudge online admins and, if the
-  // Banned Users modal is open, refresh it so the appeal shows immediately.
+  // Someone was given a timeout: the staff who could have given it hear
+  // who, for how long and why. The server sends it only to them.
+  this.socket.on('member-timed-out', (data) => {
+    if (!data || !this.user) return;
+    const key = data.auto ? 'member_timed_out_auto' : 'member_timed_out';
+    const text = t(`toasts.${key}`, { username: data.username, minutes: data.minutes, by: data.by?.username || t('toasts.a_moderator') });
+    this._showToast(data.reason ? `${text} ${t('toasts.member_timed_out_reason', { reason: data.reason })}` : text, 'info', null, 10000);
+  });
+
+  // (#5457) A banned user submitted an appeal. Nudge whoever can review it and,
+  // if the Banned Users modal is open, refresh it so the appeal shows immediately.
   this.socket.on('ban-appeal-received', (data) => {
-    if (!this.user?.isAdmin) return;
+    if (!this.user || !this._hasPerm('ban_user')) return;
     this._showToast(t('toasts.ban_appeal_received', {
       username: data?.username || t('toasts.banned_user'),
     }), 'info');

@@ -742,55 +742,26 @@ _showQuickEmojiEditor(picker, msgEl, msgId) {
 
   const renderOptions = () => {
     grid.innerHTML = '';
-    // Standard emojis
-    for (const [category, emojis] of Object.entries(this.emojiCategories)) {
+    const custom = (this.customEmojis || []).map(ce => [`:${ce.name}:`, ce.url]);
+    const sections = [...(custom.length ? [[t('emoji.categories.custom'), custom]] : []), ...Object.entries(this.emojiCategories).map(([category, emojis]) => [t(`emoji.categories.${category.toLowerCase()}`) || category, emojis.map(emoji => [emoji, this._findNamedEmoji((typeof emoji === 'string' && (emoji.match(/^:([\p{L}\p{Nd}\p{M}_-]+):$/u) || [])[1]) || '')?.url])])];
+    for (const [heading, items] of sections) {
       const label = document.createElement('div');
       label.className = 'reaction-full-category';
-      label.textContent = t(`emoji.categories.${category.toLowerCase()}`) || category;
+      label.textContent = heading;
       grid.appendChild(label);
-
       const row = document.createElement('div');
       row.className = 'reaction-full-row';
-      emojis.forEach(emoji => {
+      items.forEach(([emoji, url]) => {
         const btn = document.createElement('button');
         btn.className = 'reaction-full-btn';
-        const named = this._findNamedEmoji((typeof emoji === 'string' && (emoji.match(/^:([\p{L}\p{Nd}\p{M}_-]+):$/u) || [])[1]) || '');
-        if (named) btn.innerHTML = `<img src="${this._escapeHtml(named.url)}" alt="${this._escapeHtml(emoji)}" class="custom-emoji" style="width:22px;height:22px">`;
-        else btn.textContent = this._toneEmoji(emoji);
+        url ? (btn.innerHTML = `<img src="${this._escapeHtml(url)}" alt="${this._escapeHtml(emoji)}" class="custom-emoji" style="width:22px;height:22px">`) : (btn.textContent = this._toneEmoji(emoji));
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
-          if (activeSlot !== null) {
-            current[activeSlot] = emoji;
-            this._saveQuickEmojis(current);
-            renderSlots();
-            resetBtn.style.display = '';
-          }
-        });
-        row.appendChild(btn);
-      });
-      grid.appendChild(row);
-    }
-    // Custom emojis
-    if (this.customEmojis && this.customEmojis.length > 0) {
-      const label = document.createElement('div');
-      label.className = 'reaction-full-category';
-      label.textContent = t('emoji.categories.custom');
-      grid.appendChild(label);
-
-      const row = document.createElement('div');
-      row.className = 'reaction-full-row';
-      this.customEmojis.forEach(ce => {
-        const btn = document.createElement('button');
-        btn.className = 'reaction-full-btn';
-        btn.innerHTML = `<img src="${this._escapeHtml(ce.url)}" alt=":${this._escapeHtml(ce.name)}:" class="custom-emoji" style="width:22px;height:22px">`;
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (activeSlot !== null) {
-            current[activeSlot] = `:${ce.name}:`;
-            this._saveQuickEmojis(current);
-            renderSlots();
-            resetBtn.style.display = '';
-          }
+          if (activeSlot === null) return;
+          current[activeSlot] = emoji;
+          this._saveQuickEmojis(current);
+          renderSlots();
+          resetBtn.style.display = '';
         });
         row.appendChild(btn);
       });
@@ -1088,17 +1059,18 @@ _showFullReactionPicker(msgEl, msgId, quickPicker) {
     const lowerFilter = filter ? filter.toLowerCase() : '';
     const favorites = lowerFilter ? [] : this._getEmojiFavorites().filter(e => !/^:[^:]+:$/.test(e) || this._findNamedEmoji(e.slice(1, -1)));
     if (favorites.length) addSection(t('emoji.categories.favorites'), favorites);
-    for (const [category, emojis] of Object.entries(this.emojiCategories)) {
-      const matching = lowerFilter
-        ? emojis.filter(e => this._emojiSearchScore(e, filter) >= 0 || category.toLowerCase().includes(lowerFilter))
-        : emojis;
-      if (matching.length) addSection(t(`emoji.categories.${category.toLowerCase()}`) || category, matching);
-    }
+    // This server's own emojis come before the standard ones (#5985).
     if (this.customEmojis && this.customEmojis.length > 0) {
       const customMatching = lowerFilter
         ? this.customEmojis.filter(e => e.name.toLowerCase().includes(lowerFilter) || 'custom'.includes(lowerFilter))
         : this.customEmojis;
       if (customMatching.length > 0) addSection(t('emoji.categories.custom'), customMatching.map(ce => `:${ce.name}:`));
+    }
+    for (const [category, emojis] of Object.entries(this.emojiCategories)) {
+      const matching = lowerFilter
+        ? emojis.filter(e => this._emojiSearchScore(e, filter) >= 0 || category.toLowerCase().includes(lowerFilter))
+        : emojis;
+      if (matching.length) addSection(t(`emoji.categories.${category.toLowerCase()}`) || category, matching);
     }
     if (!grid.firstChild) {
       const none = document.createElement('p');

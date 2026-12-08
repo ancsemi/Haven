@@ -73,8 +73,10 @@ _setupChannelDragDrop() {
       return tgt.classList.contains('category-label');
     if (src.classList.contains('sub-tag-label'))
       return tgt.classList.contains('sub-tag-label') && tgt.dataset.parentCode === src.dataset.parentCode;
+    // A sub-channel goes among its parent's other subs, or onto one of the
+    // parent's tag headings, which moves it under that tag.
     if (src.classList.contains('sub-channel-item'))
-      return tgt.classList.contains('sub-channel-item') && !tgt.classList.contains('sub-tag-label') && tgt.dataset.parentId === src.dataset.parentId;
+      return tgt.classList.contains('sub-channel-item') && tgt.dataset.parentId === src.dataset.parentId;
     // Parent channel: compatible with other parent channel-items or category labels
     return (tgt.classList.contains('channel-item') && !tgt.classList.contains('sub-channel-item') && !tgt.classList.contains('dm-item') && !tgt.classList.contains('temp-channel-create-btn')) ||
       tgt.classList.contains('category-label');
@@ -94,7 +96,7 @@ _setupChannelDragDrop() {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     edge.onDragOver(e.clientY);
-    const tgt = e.target.closest('.channel-item:not(.temp-channel-create-btn), .category-label');
+    const tgt = e.target.closest('.channel-item:not(.temp-channel-create-btn), .category-label, .sub-tag-label');
     if (!tgt || !isCompatible(dragSrc, tgt)) { indicator.remove(); return; }
     // With category tabs (#5756) the headers sit in their own grid: only a
     // header may be dropped among them, and the marker goes in that grid.
@@ -169,6 +171,25 @@ _saveDragDropOrder(el) {
     const parentId = parseInt(el.dataset.parentId);
     const parentCh = this.channels.find(c => c.id === parentId);
     if (!parentCh) return;
+    // Dropped under another tag heading: it takes that tag. Above the
+    // first heading it takes the first one's.
+    const headings = [...list.querySelectorAll(`.sub-tag-label[data-parent-id="${parentId}"]`)];
+    let newTag = null;
+    if (headings.length) {
+      let heading = el.previousElementSibling;
+      while (heading && !heading.classList.contains('sub-tag-label')) {
+        heading = heading.classList.contains('sub-channel-item') ? heading.previousElementSibling : null;
+      }
+      if (!heading || heading.dataset.parentId !== String(parentId)) heading = headings[0];
+      const name = heading.dataset.tagName;
+      newTag = !name || name === t('channels.untagged') ? '' : name;
+      const subCh = this.channels.find(c => c.code === el.dataset.code);
+      if (subCh && (subCh.category || '').toLowerCase() !== newTag.toLowerCase()) {
+        this.socket.emit('set-channel-category', { code: el.dataset.code, category: newTag });
+        subCh.category = newTag || null;
+      }
+      el.dataset.subTag = name;
+    }
     const subs = [...list.querySelectorAll(`.sub-channel-item:not(.sub-tag-label)[data-parent-id="${parentId}"]`)];
     const order = subs.map((e, i) => ({ code: e.dataset.code, position: i }));
     this.socket.emit('reorder-channels', { order });
@@ -753,7 +774,7 @@ _updateChannelVoiceIndicators() {
         const isTalking = this.voice && ((isSelf && this.voice.talkingState.get('self')) || this.voice.talkingState.get(u.id));
         const botBadge = u.isBot ? '<span class="bot-badge">BOT</span>' : '';
         const live = !isSelf && this.voice?.inVoice && this.voice.currentChannel === code && this.voice.screenSharers?.has(u.id) ? `<button type="button" class="cvu-live" title="${this._escapeHtml(t('users.stream_click_to_watch'))}" aria-label="${this._escapeHtml(t('users.stream_click_to_watch'))}">🔴</button>` : '';
-        return `<div class="channel-voice-user${isTalking ? ' talking' : ''}" data-user-id="${u.id}" data-is-bot="${u.isBot ? 'true' : 'false'}" data-username="${this._escapeHtml(u.username)}"><span class="cvu-mic${u.isMuted ? ' is-muted' : ''}" title="${u.isMuted ? 'Muted' : ''}">🎙️</span><span class="cvu-deafen${u.isDeafened ? ' is-deafened' : ''}" title="${u.isDeafened ? 'Deafened' : ''}">🔊</span>${this._escapeHtml(u.username)}${botBadge}${live}</div>`;
+        return `<div class="channel-voice-user${isTalking ? ' talking' : ''}" data-user-id="${u.id}" data-is-bot="${u.isBot ? 'true' : 'false'}" data-username="${this._escapeHtml(u.username)}">${!isSelf && this.voice?.currentChannel === code && this.voice.linkDown?.has(u.id) ? `<span class="cvu-link" title="${this._escapeHtml(t('voice.link_down', { name: u.username }))}">⚠️</span>` : ''}<span class="cvu-mic${u.isMuted ? ' is-muted' : ''}" title="${u.isMuted ? 'Muted' : ''}">🎙️</span><span class="cvu-deafen${u.isDeafened ? ' is-deafened' : ''}" title="${u.isDeafened ? 'Deafened' : ''}">🔊</span>${this._escapeHtml(u.username)}${botBadge}${live}</div>`;
       }).join('');
       // Right-click on a left-sidebar voice user → same voice options menu
       userList.querySelectorAll('.cvu-live').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); this._watchStream(parseInt(b.closest('.channel-voice-user').dataset.userId)); }));

@@ -9,6 +9,7 @@ const messageQuotes = require('./messageQuotes');
 const botComponents = require('./botComponents');
 const botAccounts = require('./botAccounts');
 const modCases = require('./modCases');
+const messageLogStore = require('./messageLogStore');
 const { migrateImportedAuthors } = require('./importAuthors');
 const forumUnread = require('./forumUnread');
 const calendarEvents = require('./calendarEvents');
@@ -479,7 +480,10 @@ function initDatabase() {
   insertSetting.run('automod_preview_allowlist_only', 'true'); // closes the passive IP leak via og:image
   insertSetting.run('automod_escalation', '{"windowHours":24,"warnAt":1,"muteAt":3,"muteMinutes":60,"banAt":0}'); // bans are left to people
   insertSetting.run('automod_ban_ip', 'false');               // escalated bans also ban recent IPs
-  insertSetting.run('automod_log_channel', '');               // channel code to mirror automod actions into
+  // The Events channel posts every audit log entry, automod's included, so
+  // the old automod log channel setting is gone (src/auditEvents.js).
+  insertSetting.run('audit_events_channel', '');
+  db.prepare("DELETE FROM server_settings WHERE key = 'automod_log_channel'").run();
   insertSetting.run('automod_seeded', 'false');               // starter allowlist planted once, see below
 
   // (v3.43.0) Server-side media proxy. Remote images are fetched by the server
@@ -498,6 +502,9 @@ function initDatabase() {
   // relay and Google or Apple. Servers set up before 4.30 were seeded with it
   // shown, which nobody chose, so that is switched once; what the admin sets
   // afterwards is kept.
+  // Deleted and edited messages kept for moderators, in days; 0 is off
+  // (src/messageLogStore.js).
+  insertSetting.run('message_log_days', '0');
   insertSetting.run('fcm_hide_content', 'true');
   if (!db.prepare("SELECT 1 FROM server_settings WHERE key = 'fcm_hide_default_applied'").get()) {
     db.prepare("UPDATE server_settings SET value = 'true' WHERE key = 'fcm_hide_content'").run();
@@ -1453,6 +1460,8 @@ function initDatabase() {
   addColumn('users', 'is_bot', 'INTEGER NOT NULL DEFAULT 0');
   addColumn('users', 'bot_disabled', 'INTEGER NOT NULL DEFAULT 0');
   addColumn('users', 'bot_created_by', 'INTEGER DEFAULT NULL');
+  // A bot hears audit log entries and message changes only with this on.
+  addColumn('users', 'bot_audit_stream', 'INTEGER NOT NULL DEFAULT 0');
 
   // ── Migration: send_self_destruct (#5725) ──
   // Self-destructing messages came out open to everyone. The permission that
@@ -1636,6 +1645,38 @@ function initDatabase() {
     console.warn('manage_channel_settings backfill failed:', e.message);
   }
 
+  // ── Migration: split move_messages out of delete_message ──
+  // Moving messages used to ride on Delete Any Message. It is now its own
+  // permission, so copy it everywhere delete_message is granted or denied
+  // today and nobody gains or loses moving on upgrade. The marker keeps an
+  // admin's later untick from coming back on restart.
+  try {
+    if (!db.prepare("SELECT 1 FROM server_settings WHERE key = 'perm_split_move_messages'").get()) {
+      db.transaction(() => {
+        db.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_id, permission, allowed)
+          SELECT role_id, 'move_messages', 1 FROM role_permissions
+          WHERE permission = 'delete_message' AND allowed = 1
+        `).run();
+        db.prepare(`
+          INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed)
+          SELECT user_id, role_id, channel_id, 'move_messages', allowed
+          FROM user_role_perms urp
+          WHERE urp.permission = 'delete_message'
+            AND NOT EXISTS (
+              SELECT 1 FROM user_role_perms x
+              WHERE x.user_id = urp.user_id
+                AND x.permission = 'move_messages'
+                AND COALESCE(x.channel_id, -1) = COALESCE(urp.channel_id, -1)
+            )
+        `).run();
+        db.prepare("INSERT OR IGNORE INTO server_settings (key, value) VALUES ('perm_split_move_messages', '1')").run();
+      })();
+    }
+  } catch (e) {
+    console.warn('move_messages backfill failed:', e.message);
+  }
+
   // ── Migration: level thresholds become ticks (src/permissionThresholds.js) ──
   // After the backfill above, which still reads them.
   try {
@@ -1686,6 +1727,9 @@ function initDatabase() {
     db.exec("CREATE INDEX IF NOT EXISTS idx_messages_channel_feed ON messages(channel_id, created_at, id) WHERE thread_id IS NULL");
     if (Date.now() - started > 2000) console.log(`[db] Built the message order index in ${Math.round((Date.now() - started) / 1000)}s (one time)`);
   }
+  // One member's messages: counting them (src/messageStats.js) and removing
+  // or unlinking them when an account goes read this instead of every row.
+  db.exec("CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id) WHERE user_id IS NOT NULL");
   // ── Migration: forum topics carry a title and tags ──────
   for (const col of [
     { name: 'title', sql: "ALTER TABLE messages ADD COLUMN title TEXT DEFAULT NULL" },
@@ -1739,11 +1783,14 @@ function initDatabase() {
   // ── Audit log ───────────────────────────────────────────
   // Tracks admin/moderator actions: channel CRUD, role changes,
   // bans/kicks/mutes, server settings updates, member renames, etc.
+  // actor_id and actor_username are the account's id and real username,
+  // kept after the account is deleted (ids are never reused), so the log
+  // still says who it was. A user target keeps its username in target_name.
   db.exec(`
     CREATE TABLE IF NOT EXISTS audit_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      actor_id INTEGER,
       actor_username TEXT,
       action TEXT NOT NULL,
       target_type TEXT,
@@ -1751,6 +1798,37 @@ function initDatabase() {
       target_name TEXT,
       details TEXT DEFAULT NULL
     );
+  `);
+  // Older logs cleared actor_id when the account went and held a display
+  // name. Rebuilt once without the foreign key, with usernames filled in
+  // for the accounts that are still here.
+  if (db.prepare("SELECT 1 FROM pragma_foreign_key_list('audit_log')").get()) {
+    db.transaction(() => {
+      const seq = db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'audit_log'").get();
+      db.exec(`
+        CREATE TABLE audit_log_rebuild (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          actor_id INTEGER,
+          actor_username TEXT,
+          action TEXT NOT NULL,
+          target_type TEXT,
+          target_id INTEGER,
+          target_name TEXT,
+          details TEXT DEFAULT NULL
+        );
+        INSERT INTO audit_log_rebuild SELECT id, created_at, actor_id, actor_username, action, target_type, target_id, target_name, details FROM audit_log;
+        DROP TABLE audit_log;
+        ALTER TABLE audit_log_rebuild RENAME TO audit_log;
+        UPDATE audit_log SET actor_username = (SELECT username FROM users WHERE users.id = audit_log.actor_id)
+          WHERE actor_id IN (SELECT id FROM users);
+        UPDATE audit_log SET target_name = (SELECT username FROM users WHERE users.id = audit_log.target_id)
+          WHERE target_type = 'user' AND target_id IN (SELECT id FROM users);
+      `);
+      if (seq) db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'audit_log'").run(seq.seq);
+    })();
+  }
+  db.exec(`
     CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log(actor_id);
     CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action);
@@ -1761,6 +1839,7 @@ function initDatabase() {
   botComponents.ensureTable(db);
   botAccounts.ensureTable(db);
   modCases.ensureTable(db);
+  messageLogStore.ensureTables(db);
   migrateImportedAuthors(db);
   forumUnread.ensureTable(db);
   calendarEvents.ensureTables(db);

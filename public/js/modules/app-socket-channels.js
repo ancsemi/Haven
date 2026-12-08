@@ -449,7 +449,8 @@ _listenChannelsAndMessages() {
           this.socket.emit('get-messages', { code: this.currentChannel });
         } else {
           this._appendMessage(data.message, isOwnMessage);
-          this._newestMsgId = data.message.id;
+          // An ephemeral message has no stored id to page from.
+          if (Number.isInteger(data.message.id) && data.message.id > 0) this._newestMsgId = data.message.id;
         }
         if (isActivelyViewing) {
           this._markRead(data.message.id);
@@ -903,6 +904,7 @@ _listenPresenceAndVoice() {
     this._revertPendingChannelToggle();
     this._restoreRefusedDraft(msg);
     /^You are in a timeout/.test(msg) && (this._forumRestoreDraft?.(), this._showTimeoutNotice(msg));
+    this._noticeRefusal?.(msg);
     this._showToast(msg, 'error');
   });
 
@@ -911,6 +913,7 @@ _listenPresenceAndVoice() {
   // The notice itself follows as an error-msg.
   this.socket.on('automod-refused', (data) => {
     const surface = data && data.surface;
+    if (surface === 'edit') return void this._reopenRefusedEdit?.();
     if (surface !== 'message' && surface !== 'dm') return;
     this._restoreRefusedDraft(null, true);
     this._forumRestoreDraft?.();
@@ -926,6 +929,7 @@ _listenPresenceAndVoice() {
       : t('automod.new_account_wait_minutes', { n });
     this._restoreRefusedDraft(null, true);
     this._forumRestoreDraft?.();
+    this._noticeRefusal?.(msg);
     this._showToast(msg, 'error');
   });
 

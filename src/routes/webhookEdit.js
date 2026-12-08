@@ -17,10 +17,13 @@
 // and an empty list takes them off; left out, they stay. This is how a bot
 // answers a click by changing the message: a vote count, a button greyed out.
 // "content" may be left out too when only those change.
+//
+// An ephemeral message (a negative id, kept in memory by src/botComponents.js)
+// changes the same way, on the screen of the person it was sent to.
 
 const botComponents = require('../botComponents');
 
-module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText }) {
+module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText, getMessageLog }) {
   app.patch('/api/webhooks/:token/messages/:messageId', webhookLimiter, express.json({ limit: '64kb' }), (req, res) => {
     const { getDb } = require('../database');
     const db = getDb();
@@ -29,7 +32,7 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     if (!webhook) return res.status(404).json({ error: 'Webhook not found or inactive' });
 
     const mid = parseInt(req.params.messageId, 10);
-    if (!Number.isInteger(mid) || mid < 1) return res.status(400).json({ error: 'Invalid message ID' });
+    if (!Number.isInteger(mid) || mid === 0) return res.status(400).json({ error: 'Invalid message ID' });
 
     const parts = botComponents.clean(req.body);
     if (parts.error) return res.status(400).json({ error: parts.error });
@@ -39,7 +42,11 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     const content = sanitizeText(raw);
     if (content.length > 4000 || (!content && !changesParts)) return res.status(400).json({ error: 'Content required (max 4000 chars)' });
 
-    const msg = db.prepare('SELECT id, content, is_webhook, webhook_id, is_archived FROM messages WHERE id = ? AND channel_id = ?').get(mid, webhook.channel_id);
+    const kept = mid < 0 ? botComponents.getEphemeral(mid) : null;
+    if (mid < 0 && kept?.webhookId !== webhook.id) return res.status(404).json({ error: 'Ephemeral message not found or expired' });
+    const msg = kept
+      ? { content: kept.content, is_webhook: 1, webhook_id: webhook.id }
+      : db.prepare('SELECT id, content, is_webhook, webhook_id, is_archived FROM messages WHERE id = ? AND channel_id = ?').get(mid, webhook.channel_id);
     if (!msg) return res.status(404).json({ error: 'Message not found in this channel' });
     if (!(msg.is_webhook && msg.webhook_id === webhook.id)) {
       return res.status(403).json({ error: 'This bot can only edit its own messages' });
@@ -48,7 +55,7 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     if (msg.is_archived) return res.status(409).json({ error: 'This message is protected. Unprotect it first.' });
 
     // What the message keeps: its text and parts, unless this edit replaces them.
-    const before = botComponents.get(db, mid);
+    const before = kept || botComponents.get(db, mid);
     const next = {
       embeds: parts.embeds !== null ? parts.embeds : (before.embeds || []),
       components: parts.components !== null ? parts.components : (before.components || []),
@@ -58,7 +65,12 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     if (!(editsText ? content : msg.content) && !next.embeds.length && !next.components.length) {
       return res.status(400).json({ error: 'The message would be left empty' });
     }
+    if (kept) {
+      if (getIo()) botComponents.changeEphemeral(getIo(), kept, { content: editsText ? content : undefined, ...(changesParts ? next : {}) });
+      return res.json({ success: true, message_id: mid });
+    }
 
+    const logged = editsText ? getMessageLog?.()?.captureEdit(webhook.channel_id, mid) : null;
     try {
       db.transaction(() => {
         if (editsText) db.prepare("UPDATE messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(content, mid);
@@ -68,6 +80,7 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
       console.error('Bot edit message error:', err);
       return res.status(500).json({ error: 'Failed to edit message' });
     }
+    getMessageLog?.()?.edited(logged, content);
 
     const io = getIo();
     if (webhook.channel_code && io) {

@@ -178,8 +178,13 @@ test('replying to a webhook bot keeps [BOT] name in replyContext', async () => {
 
   const notTop = await post(`/api/webhooks/${webhook.token}`, { content: 'x', thread_id: inThread.body.message_id });
   assert.equal(notTop.status, 400, 'a thread reply cannot start a thread of its own');
-  const withEphemeral = await post(`/api/webhooks/${webhook.token}`, { content: 'x', thread_id: botId, ephemeral: true, recipient_id: 1 });
-  assert.equal(withEphemeral.status, 400, 'thread_id does not mix with ephemeral');
+  // An ephemeral reply goes into the thread for its person only.
+  const ephReply = next(sock, 'new-thread-message', (d) => d && d.parentId === botId && d.message.ephemeral);
+  const withEphemeral = await post(`/api/webhooks/${webhook.token}`, { content: 'x', thread_id: botId, ephemeral: true, recipient_id: admin.body.user.id });
+  assert.equal(withEphemeral.status, 200, `ephemeral thread reply failed: ${JSON.stringify(withEphemeral.body)}`);
+  assert.equal(withEphemeral.body.thread_id, botId);
+  const er = await ephReply;
+  assert.ok(er && er.message.id < 0, 'the ephemeral reply arrived with no stored id');
 
   sock.close();
 });

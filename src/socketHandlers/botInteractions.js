@@ -10,7 +10,8 @@
 //
 // Everything the bot is told is checked first: the person can read the
 // channel, the message is this bot's, the button exists and is not greyed
-// out, and a dropdown's picks are its own values.
+// out, a dropdown's picks are its own values, a slider's value is a step on
+// it, and a toggle's is true or false.
 //
 // A bot may answer a click with a form of text boxes (Discord's modal): a
 // webhook in its reply to the interaction, a bot account with
@@ -18,10 +19,17 @@
 // clicked, on the device they clicked on, and what they send back reaches
 // the bot as a "modal_submit" interaction only if it is that form, still
 // open, with one answer per box that passes the box's rules.
+//
+// In a DM or group chat the parts are inside the message's encrypted text,
+// so none of that can be checked here. The person's app encrypts a click,
+// and the answers to a form, for the bot ("sealed"), and the bot encrypts
+// its form for the person. The server checks only that the person is in the
+// conversation and the message is the bot's; the bot checks the rest.
 
 const crypto = require('crypto');
 const botComponents = require('../botComponents');
 const { creatorCanReachChannel } = require('../botAccess');
+const { isPairEnvelope } = require('../messageLimits');
 
 // Shared by every connection, and kept in memory only: both are short lived.
 const ANSWER_MS = 5000;           // a bot account answers a click with a form within this
@@ -41,17 +49,24 @@ module.exports = function register(socket, ctx) {
   const clicker = () => ({ id: socket.user.id, username: socket.user.displayName || socket.user.username });
 
   // The bot message behind a click or a form, while this person can still
-  // read its channel; null otherwise.
+  // read its channel; null otherwise. An ephemeral one (a negative id, kept
+  // by src/botComponents.js) answers only the person it was sent to.
   function botMessage(messageId) {
-    const msg = db.prepare(`
-      SELECT m.id, m.thread_id, m.is_webhook, m.webhook_id, m.user_id, u.is_bot, c.id AS channel_id, c.code, c.is_dm, c.role_gate
-      FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?
-    `).get(messageId);
+    const kept = messageId < 0 ? botComponents.getEphemeral(messageId) : null;
+    if (messageId < 0 && kept?.recipientId !== socket.user.id) return null;
+    const room = kept && db.prepare('SELECT id AS channel_id, code, is_dm, role_gate FROM channels WHERE id = ?').get(kept.channelId);
+    const msg = kept
+      ? room && { ...room, id: messageId, thread_id: kept.threadId || null, is_webhook: kept.webhookId ? 1 : 0, webhook_id: kept.webhookId || null, user_id: kept.userId || null, is_bot: 1, kept }
+      : db.prepare(`
+        SELECT m.id, m.thread_id, m.is_webhook, m.webhook_id, m.user_id, u.is_bot, c.id AS channel_id, c.code, c.is_dm, c.role_gate
+        FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?
+      `).get(messageId);
     const fromWebhook = !!(msg && msg.is_webhook && msg.webhook_id);
-    if (!msg || msg.is_dm || (!fromWebhook && !msg.is_bot)) return null;
+    if (!msg || (!fromWebhook && !msg.is_bot)) return null;
     const channel = { id: msg.channel_id, is_dm: msg.is_dm, role_gate: msg.role_gate };
     const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(msg.channel_id, socket.user.id);
-    if (!socket.user.isAdmin && (!member || !ctx.roleGateAllows(socket.user.id, channel))) return null;
+    // The admin reaches every channel, but a DM only its own people.
+    if ((!socket.user.isAdmin || msg.is_dm) && (!member || !ctx.roleGateAllows(socket.user.id, channel))) return null;
     return { ...msg, fromWebhook, channel };
   }
 
@@ -91,8 +106,11 @@ module.exports = function register(socket, ctx) {
     const formId = crypto.randomUUID();
     forms.set(formId, { userId: click.userId, messageId: click.messageId, modal, expires: Date.now() + FORM_MS });
     // The form names its bot: it looks like any other dialog, and nothing
-    // else on it says the answers leave Haven for that bot.
-    target.emit('bot-modal', { formId, from: click.from || '', title: modal.title, components: modal.components });
+    // else on it says the answers leave Haven for that bot. A sealed one is
+    // opened by the person's app with the key they share with botId.
+    target.emit('bot-modal', modal.sealed
+      ? { formId, from: click.from || '', botId: click.botId, sealed: modal.sealed }
+      : { formId, from: click.from || '', title: modal.title, components: modal.components });
     return true;
   }
 
@@ -101,32 +119,43 @@ module.exports = function register(socket, ctx) {
     if (!socket.user || !data || typeof data !== 'object') return reply({ error: 'Invalid request' });
     const messageId = Number(data.messageId);
     const customId = typeof data.customId === 'string' ? data.customId : '';
-    if (!Number.isInteger(messageId) || messageId <= 0 || !customId) return reply({ error: 'Invalid request' });
+    if (!Number.isInteger(messageId) || messageId === 0 || (!customId && data.sealed === undefined)) return reply({ error: 'Invalid request' });
     if (floodCheck?.('botInteraction')) return reply({ error: 'Slow down a little' });
 
     const msg = botMessage(messageId);
     if (!msg) return reply({ error: 'Message not found' });
 
-    const component = botComponents.findComponent(botComponents.get(db, messageId).components, customId);
-    if (!component || component.disabled) return reply({ error: 'That button is no longer there' });
-    const picked = botComponents.checkValues(component, data.values);
-    if (picked.error) return reply({ error: picked.error });
-
+    let what;
+    if (msg.is_dm) {
+      if (!isPairEnvelope(data.sealed)) return reply({ error: 'A click in a DM or group chat must be encrypted for the bot' });
+      what = { sealed: data.sealed };
+    } else {
+      const parts = msg.kept || botComponents.get(db, messageId);
+      const component = botComponents.findComponent(parts.components, customId) || botComponents.findControl(parts.embeds, customId);
+      if (!component || component.disabled) return reply({ error: 'That button is no longer there' });
+      const control = component.type === botComponents.SLIDER || component.type === botComponents.TOGGLE;
+      const picked = botComponents.checkValues(component, control ? data.value : data.values);
+      if (picked.error) return reply({ error: picked.error });
+      what = {
+        custom_id: customId,
+        component_type: component.type,
+        values: component.type === botComponents.SELECT ? picked.values : undefined,
+        value: control ? picked.value : undefined,
+      };
+    }
     const interaction = {
       id: crypto.randomUUID(),
       type: 'component',
       message_id: messageId,
       thread_id: msg.thread_id || null,
-      custom_id: customId,
-      component_type: component.type,
-      values: component.type === botComponents.SELECT ? picked.values : undefined,
+      ...what,
       user: clicker(),
     };
 
     const click = { userId: socket.user.id, socketId: socket.id, messageId, channelId: msg.channel_id, from: botName(msg) };
     if (!msg.fromWebhook) {
       sweep(clicks);
-      clicks.set(interaction.id, { ...click, botId: msg.user_id, expires: Date.now() + ANSWER_MS });
+      clicks.set(interaction.id, { ...click, botId: msg.user_id, sealed: !!msg.is_dm, expires: Date.now() + ANSWER_MS });
     }
     const result = await deliver(msg, interaction);
     if (result.error) {
@@ -156,12 +185,20 @@ module.exports = function register(socket, ctx) {
     if (!click || click.botId !== socket.user.id || click.expires < Date.now()) {
       return reply({ error: 'That click can no longer be answered with a form' });
     }
-    const modal = botComponents.cleanModal(data, maxChars());
-    if (modal.error) return reply({ error: modal.error });
-    // Held to AutoMod like the bot's messages.
-    const words = [modal.title, botComponents.plainText({ components: modal.components })].join('\n');
-    if (!ctx.enforceAutomod || ctx.enforceAutomod(words, { surface: 'message', channelId: click.channelId, markdown: true })) {
-      return reply({ error: 'That form was blocked' });
+    let modal;
+    if (click.sealed) {
+      if (!isPairEnvelope(data.sealed)) {
+        return reply({ error: 'In a DM or group chat a form must be encrypted for the person who clicked: send { interactionId, sealed }, with the modal encrypted as a DM to them ({"v":2,"iv","ct"}). See "Encryption for bots" in GUIDE.md.' });
+      }
+      modal = { sealed: data.sealed };
+    } else {
+      modal = botComponents.cleanModal(data, maxChars());
+      if (modal.error) return reply({ error: modal.error });
+      // Held to AutoMod like the bot's messages.
+      const words = [modal.title, botComponents.plainText({ components: modal.components })].join('\n');
+      if (!ctx.enforceAutomod || ctx.enforceAutomod(words, { surface: 'message', channelId: click.channelId, markdown: true })) {
+        return reply({ error: 'That form was blocked' });
+      }
     }
     clicks.delete(data.interactionId);
     if (!showForm(click, modal)) return reply({ error: 'The person who clicked has left' });
@@ -178,7 +215,10 @@ module.exports = function register(socket, ctx) {
       return reply({ error: 'This form has closed. Click the button again to get a new one.' });
     }
     if (form.sending) return reply({ error: 'Already sending' });
-    const answers = botComponents.checkModalSubmit(form.modal, data.fields);
+    // A sealed form's answers come encrypted for the bot, which checks them.
+    const answers = form.modal.sealed
+      ? (isPairEnvelope(data.sealed) ? { sealed: data.sealed } : { error: 'Invalid request' })
+      : botComponents.checkModalSubmit(form.modal, data.fields);
     if (answers.error) return reply({ error: answers.error });
 
     const msg = botMessage(form.messageId);
@@ -194,8 +234,7 @@ module.exports = function register(socket, ctx) {
       type: 'modal_submit',
       message_id: form.messageId,
       thread_id: msg.thread_id || null,
-      custom_id: form.modal.custom_id,
-      fields: answers.fields,
+      ...(answers.sealed ? { sealed: answers.sealed } : { custom_id: form.modal.custom_id, fields: answers.fields }),
       user: clicker(),
     });
     form.sending = false;
@@ -210,24 +249,36 @@ module.exports = function register(socket, ctx) {
     const reply = typeof cb === 'function' ? cb : () => {};
     if (!socket.user || !socket.user.botAccount || !data || typeof data !== 'object') return reply({ error: 'Invalid request' });
     const messageId = Number(data.messageId);
-    if (!Number.isInteger(messageId) || messageId <= 0) return reply({ error: 'Invalid request' });
+    if (!Number.isInteger(messageId) || messageId === 0) return reply({ error: 'Invalid request' });
     const parts = botComponents.clean(data);
     if (parts.error) return reply({ error: parts.error });
     if (parts.embeds === null && parts.components === null) return reply({ error: 'Nothing to change' });
-    const msg = db.prepare('SELECT m.id, m.user_id, m.content, m.is_archived, c.code, c.id AS channel_id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(messageId);
+    // An ephemeral message (a negative id) is kept in memory, not stored.
+    const kept = messageId < 0 ? botComponents.getEphemeral(messageId) : null;
+    if (messageId < 0 && !kept) return reply({ error: 'That ephemeral message has expired' });
+    const msg = kept
+      ? { user_id: kept.userId, content: kept.content, code: kept.code, channel_id: kept.channelId }
+      : db.prepare('SELECT m.id, m.user_id, m.content, m.is_archived, c.code, c.id AS channel_id FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(messageId);
     if (!msg || msg.user_id !== socket.user.id) return reply({ error: 'You can only change your own messages' });
     if (msg.is_archived) return reply({ error: 'This message is protected. Unprotect it first.' });
+    if (db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(msg.channel_id)?.is_dm) {
+      return reply({ error: 'In a DM or group chat the embeds and components are inside the message\'s encrypted text: change them with edit-message, sending the whole message encrypted again. See "Encryption for bots" in GUIDE.md.' });
+    }
     // The new parts are held to AutoMod like the bot's text. Without the
     // check there is nothing to run them through, so they are refused.
     if (!ctx.enforceAutomod || ctx.enforceAutomod(botComponents.plainText(parts), { surface: 'edit', channelId: msg.channel_id, markdown: true })) {
       return reply({ error: 'That message was blocked' });
     }
-    const before = botComponents.get(db, messageId);
+    const before = kept || botComponents.get(db, messageId);
     const next = {
       embeds: parts.embeds !== null ? parts.embeds : (before.embeds || []),
       components: parts.components !== null ? parts.components : (before.components || []),
     };
     if (!msg.content && !next.embeds.length && !next.components.length) return reply({ error: 'The message would be left empty' });
+    if (kept) {
+      botComponents.changeEphemeral(io, kept, next);
+      return reply({ success: true });
+    }
     botComponents.record(db, messageId, next);
     io.to(`channel:${msg.code}`).emit('message-bot-parts', { channelCode: msg.code, messageId, embeds: next.embeds, components: next.components });
     reply({ success: true });

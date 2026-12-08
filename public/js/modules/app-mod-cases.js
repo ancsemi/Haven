@@ -103,7 +103,7 @@ _openModHistory(userId, name) {
   const esc = (s) => this._escapeHtml(String(s ?? ''));
   const self = userId === this.user?.id;
   const { overlay, close } = this._modOverlay(`
-    <h3 style="margin-top:0">📋 ${esc(self ? t('mod_cases.my_history') : t('mod_cases.history_title', { name }))}</h3>
+    <h3 style="margin-top:0">📋 ${esc(self ? t('mod_cases.my_history') : t('mod_cases.add_mod_note_title', { name }))}</h3>
     <div class="mod-case-summary muted-text"></div>
     <div class="mod-case-list"><p class="muted-text">${esc(t('mod_cases.loading'))}</p></div>
     <div class="mod-case-note" hidden>

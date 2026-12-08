@@ -16,7 +16,7 @@ const ADMIN_ONLY_SETTINGS = new Set([
   'giphy_api_key', 'klipy_api_key', 'tenor_api_key', 'server_code', 'registration_token',
   'turn_password', 'turnstile_secret_key',
   // A channel code, and usually a private staff channel's.
-  'automod_log_channel',
+  'audit_events_channel',
   // Words blocked from names (src/blockedNames.js): the admin's list only.
   'blocked_name_words',
   // Voice relay setup: only the admin screen needs these.

@@ -8,7 +8,7 @@
   flex-wrap: wrap;
 }
 .audit-log-toolbar select,
-.audit-log-toolbar input {
+.audit-log-toolbar input:not([type="checkbox"]) {
   height: 1.875rem;
   font-size: 0.82rem;
   padding: 0.25rem 0.625rem;
@@ -17,6 +17,89 @@
   background: var(--bg-input, rgba(255,255,255,0.06));
   color: var(--text-primary, #eee);
   outline: none;
+}
+/* Member lookup: a name or ID box with a list of matches under it. */
+.member-lookup {
+  position: relative;
+}
+.member-lookup input {
+  width: 11rem;
+}
+.member-lookup-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary, #bbb);
+  cursor: pointer;
+}
+.member-lookup-list {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  left: 0;
+  z-index: 20;
+  width: 16rem;
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 0.25rem;
+  border: 1px solid var(--border, rgba(255,255,255,0.12));
+  border-radius: 0.5rem;
+  background: var(--bg-tertiary, #2b2d31);
+  box-shadow: 0 0.5rem 1.5rem rgba(0,0,0,0.35);
+}
+.member-lookup-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+.member-lookup-item.active,
+.member-lookup-item:hover {
+  background: var(--bg-hover, rgba(255,255,255,0.08));
+}
+.member-lookup-avatar {
+  width: 2rem;
+  height: 2rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+.member-lookup-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.member-lookup-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.member-lookup-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary, #eee);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.member-lookup-sub,
+.member-lookup-empty {
+  font-size: 0.72rem;
+  color: var(--text-muted, #888);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.member-lookup-empty {
+  padding: 0.375rem 0.5rem;
 }
 .audit-log-list {
   border: 1px solid var(--border, rgba(255,255,255,0.1));
@@ -56,11 +139,149 @@
   color: var(--accent, #7c5cfc);
   font-weight: 500;
 }
+.logging-locked {
+  opacity: 0.55;
+}
+/* Message Logs: one card per deleted or edited message. */
+.message-logs-list {
+  max-height: 60vh;
+}
+.message-log-entry {
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border, rgba(255,255,255,0.06));
+}
+.message-log-entry:last-child {
+  border-bottom: none;
+}
+.message-log-head {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+.message-log-who {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+.message-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+.message-log-preserved {
+  font-size: 0.75rem;
+  color: var(--accent, #7c5cfc);
+}
+.message-log-status {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.message-log-status.deleted {
+  color: var(--danger, #ed4245);
+}
+.message-log-status.edited {
+  color: var(--text-secondary, #bbb);
+}
+.message-log-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-log-body {
+  margin-top: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  border-left: 3px solid var(--border, rgba(255,255,255,0.12));
+  background: var(--bg-tertiary, rgba(255,255,255,0.03));
+  border-radius: 0.25rem;
+  font-size: 0.875rem;
+}
+.message-log-section {
+  margin-top: 0.625rem;
+}
+.message-log-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #888);
+  margin-bottom: 0.25rem;
+}
+.message-log-edits {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.message-log-edits th,
+.message-log-edits td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--border, rgba(255,255,255,0.06));
+}
+.message-log-edits th {
+  color: var(--text-muted, #888);
+  font-weight: 600;
+}
+.message-log-edits td:first-child,
+.message-log-edits td:nth-child(3),
+.message-log-edits td:nth-child(4) {
+  white-space: nowrap;
+  color: var(--text-secondary, #bbb);
+}
+.message-log-latest td {
+  font-weight: 600;
+}
+.message-log-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.message-log-file {
+  max-width: 16rem;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.message-log-media {
+  display: block;
+  max-width: 16rem;
+  max-height: 12rem;
+  border-radius: 0.375rem;
+  margin-bottom: 0.25rem;
+}
+.message-log-path {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.7rem;
+  color: var(--text-muted, #888);
+}
+.audit-log-row.focused {
+  background: var(--bg-hover, rgba(124, 92, 252, 0.12));
+  box-shadow: inset 3px 0 0 var(--accent, #7c5cfc);
+}
+.message-logs-linked {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--text-secondary, #bbb);
+}
+.audit-log-row .audit-deleted {
+  color: var(--text-muted, #888);
+  font-weight: 400;
+  font-size: 0.85em;
+}
 .audit-log-row .audit-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
   font-size: 0.72rem;
   color: var(--text-muted, #888);
   margin-top: 0.125rem;
   white-space: nowrap;
+}
+.audit-log-row .audit-meta .chat-timestamp {
+  background: none;
+  padding: 0;
 }
 .audit-log-row .audit-details {
   font-size: 0.75rem;

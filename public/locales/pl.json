@@ -605,6 +605,14 @@
     "pinned_by": "Przypięte przez {{user}}"
   },
   "voice": {
+    "link_down": "Nie można połączyć się z {{name}}. Głos i udostępnianie ekranu między wami mogą nie działać.",
+    "link_details": "Szczegóły",
+    "link_local": "Twoja aplikacja nie mogła nawiązać bezpośredniego połączenia z tą osobą.",
+    "link_remote": "{{name}} zgłasza, że nie może połączyć się z tobą.",
+    "link_state": "Połączenie: {{connection}}, ICE: {{ice}}, sygnalizacja: {{signaling}}",
+    "link_routes": "Znalezione trasy sieciowe. Twoje: {{mine}}. Drugiej strony: {{theirs}}.",
+    "link_hint_no_turn": "Na tym serwerze nie skonfigurowano serwera przekaźnikowego (TURN). Poproś administratora o dodanie go w Ustawienia → Głos i łączność.",
+    "link_hint_turn": "Serwer przekaźnikowy (TURN) jest skonfigurowany, ale połączenie i tak się nie udało. Poproś administratora o przetestowanie go w Ustawienia → Głos i łączność. Przyczyną może być też restrykcyjna zapora lub VPN po którejś stronie.",
     "requesting_stream": "Żądanie transmisji…",
     "join": "🎤 Dołącz do rozmowy",
     "join_ctx": "Dołącz do rozmowy",

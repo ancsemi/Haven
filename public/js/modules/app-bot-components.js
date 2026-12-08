@@ -6,10 +6,21 @@
 // answers on its own: a private reply, a new message, an edit that swaps
 // these parts, which arrives as message bot parts, or a form of text boxes
 // for this person to fill in, which arrives as bot-modal.
+//
+// Widgets sit in an embed's text where the bot wrote {{custom_id}}: a slider
+// sends where it was let go, a toggle sends on or off, a countdown ticks
+// every second, and a progress bar shows how full something is.
+//
+// In a DM or group chat the parts come inside the bot's encrypted text, so
+// the server never sees them. This app checks them with the server's own
+// rules (public/js/bot-parts.js), and encrypts clicks and form answers for
+// the bot, which opens its forms for this person encrypted too.
 
 const BUTTON = 2;
 const SELECT = 3;
 const LINK = 5;
+const hex = (n) => (Number.isInteger(n) ? '#' + n.toString(16).padStart(6, '0') : '');
+const botChecks = typeof HavenBotParts === 'function' ? HavenBotParts() : null;
 
 export default {
 
@@ -44,28 +55,79 @@ _setupBotComponents() {
   document.addEventListener('change', (e) => {
     const box = e.target.closest('.bot-select input[type="checkbox"]');
     if (box) this._botSelectCount(box.closest('.bot-select'));
+    const slider = e.target.closest('.bot-slider-input');
+    if (slider) this._sendBotInteraction(slider, slider.dataset.customId, undefined, undefined, Number(slider.value));
+    const toggle = e.target.closest('.bot-toggle');
+    if (toggle) this._sendBotInteraction(toggle, toggle.dataset.customId, undefined, undefined, toggle.checked);
   });
+  // The number beside a slider follows it while it is dragged.
+  document.addEventListener('input', (e) => {
+    const slider = e.target.closest('.bot-slider-input');
+    if (slider) slider.nextElementSibling.textContent = slider.value;
+  });
+  setInterval(() => {
+    document.querySelectorAll('.bot-countdown[data-ends]').forEach(el => {
+      el.textContent = this._countdownText(Number(el.dataset.ends) - Date.now());
+    });
+  }, 1000);
 
   this.socket.on('message-bot-parts', (data) => {
-    if (!data || data.channelCode !== this.currentChannel) return;
-    const html = this._botPartsHtml({ id: data.messageId, embeds: data.embeds, components: data.components });
-    document.querySelectorAll(`[data-msg-id="${Number(data.messageId)}"]`).forEach(el => {
-      const old = el.querySelector('.bot-parts');
-      if (old) {
-        if (html) old.outerHTML = html; else old.remove();
-        return;
-      }
-      el.querySelector('.message-content, .thread-msg-content')?.insertAdjacentHTML('afterend', html);
-    });
+    if (!data || (data.channelCode !== this.currentChannel && data.channelCode !== this._activeDMPip)) return;
+    this._replaceBotParts({ id: data.messageId, embeds: data.embeds, components: data.components });
   });
 
-  this.socket.on('bot-modal', (form) => this._openBotModal(form));
+  this.socket.on('bot-modal', (form) => this._openBotFormModal(form));
+},
+
+// Draws a message's embeds and components again on every copy of it.
+_replaceBotParts(msg) {
+  const html = this._botPartsHtml(msg);
+  this._messageEls(msg.id).forEach(el => {
+    const old = el.querySelector('.bot-parts');
+    if (old) {
+      if (html) old.outerHTML = html; else old.remove();
+    } else {
+      el.querySelector('.message-content, .thread-msg-content')?.insertAdjacentHTML('afterend', html);
+    }
+    this._decryptE2EImages?.(el);
+  });
+},
+
+// A decrypted message: a bot's embeds and components come out of its text
+// (public/js/bot-parts.js), checked. Only a bot's message may carry them;
+// anyone else's, and a reply preview, keeps just the text. A bot's files
+// there are encrypted uploads (e2e-img: or e2e-file:), and a line linking
+// any other upload shows why it is not shown instead.
+_unsealBotMessage(msg) {
+  const sealed = botChecks?.unseal(msg.content);
+  if (sealed) msg.content = sealed.content;
+  if (!msg.bot) return;
+  msg.content = msg.content.split('\n')
+    .map(line => (line.includes('/uploads/') && !/^(spoiler-img:)?e2e-(img|file):/.test(line) ? t('bot_parts.file_not_encrypted') : line))
+    .join('\n');
+  if (!sealed) return;
+  msg.embeds = sealed.embeds || [];
+  msg.components = sealed.components || [];
+  msg._sealedFor = msg.user_id;
+  if (sealed.error) msg._partsError = sealed.error;
+},
+
+// Every copy of a message on screen. An ephemeral one's id is negative and
+// kept off data-msg-id, so paging and read marks never use it.
+_messageEls(id) {
+  const n = Number(id);
+  return document.querySelectorAll(n < 0 ? `[data-ephemeral-id="${n}"]` : `[data-msg-id="${n}"]`);
+},
+
+_ephemeralTagHtml() {
+  return `<span class="ephemeral-tag" title="${t('app.messages.only_visible_to_you')}">${t('app.messages.only_visible_to_you')}</span>`;
 },
 
 // A form a bot opened for this person. One at a time, so a new one replaces
 // the last. The browser checks the lengths as they type; the server checks
 // everything again, and its refusal shows in the form so nothing is lost.
-_openBotModal(form) {
+async _openBotFormModal(form) {
+  if (form?.sealed) form = await this._openSealedForm(form);
   if (!form || typeof form.formId !== 'string' || !Array.isArray(form.components)) return;
   document.querySelector('.bot-modal-overlay')?.remove();
   const esc = (s) => this._escapeHtml(s || '');
@@ -100,12 +162,12 @@ _openBotModal(form) {
   const send = overlay.querySelector('[type="submit"]');
   overlay.querySelector('[data-bot-modal="cancel"]').addEventListener('click', () => overlay.remove());
   overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') overlay.remove(); });
-  formEl.addEventListener('submit', (e) => {
+  formEl.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (send.disabled) return;
     send.disabled = true;
     const fields = [...formEl.querySelectorAll('[data-custom-id]')].map(box => ({ custom_id: box.dataset.customId, value: box.value }));
-    this.socket.emit('submit-bot-modal', { formId: form.formId, fields }, (res) => {
+    const sent = (res) => {
       send.disabled = false;
       if (res?.error) {
         error.textContent = res.error;
@@ -113,27 +175,63 @@ _openBotModal(form) {
         return;
       }
       overlay.remove();
-    });
+    };
+    if (!form.sealedFor) return this.socket.emit('submit-bot-modal', { formId: form.formId, fields }, sent);
+    // The server cannot read these answers, so they are checked here.
+    const answers = botChecks.checkModalSubmit(form, fields);
+    if (answers.error) return sent(answers);
+    const sealed = await this._sealForPerson(form.sealedFor, JSON.stringify({ custom_id: form.custom_id, fields: answers.fields }));
+    if (!sealed) return sent({ error: t('bot_parts.no_key') });
+    this.socket.emit('submit-bot-modal', { formId: form.formId, sealed }, sent);
   });
   overlay.querySelector('[data-custom-id]')?.focus();
 },
 
-_sendBotInteraction(el, customId, values, pickedLabel) {
+// A form a bot encrypted for this person: opened with the key they share
+// and checked as the server checks one in a channel.
+async _openSealedForm(form) {
+  const plain = await this._openFromPerson(Number(form.botId), form.sealed);
+  let raw = null;
+  try { raw = JSON.parse(plain); } catch { /* not a form: refused below */ }
+  const modal = raw && botChecks ? botChecks.cleanModal(raw, parseInt(this.serverSettings?.max_message_chars) || 2000) : null;
+  if (!modal || modal.error) {
+    this._showToast(t('bot_parts.form_unreadable', { error: modal?.error || t('platform.e2e.unable_to_decrypt') }), 'error');
+    return null;
+  }
+  return { ...modal, formId: form.formId, from: form.from, sealedFor: Number(form.botId) };
+},
+
+async _sendBotInteraction(el, customId, values, pickedLabel, value) {
   const host = el.closest('.bot-parts');
   const messageId = parseInt(host?.dataset.botMsg, 10);
-  if (!messageId || !customId || el.classList.contains('busy')) return;
-  el.classList.add('busy');
+  if (!messageId || !customId) return;
+  // A button or dropdown waits for its click to go through; a slider or
+  // toggle sends every change, so it never shows one the bot did not hear.
+  if (value === undefined) {
+    if (el.classList.contains('busy')) return;
+    el.classList.add('busy');
+  }
   const summary = el.matches('.bot-select') ? el.querySelector('.bot-select-label') : null;
   if (summary && pickedLabel) summary.textContent = pickedLabel;
-  const payload = { messageId, customId };
-  if (values) payload.values = values;
-  this.socket.emit('bot-interaction', payload, (res) => {
+  const done = (res) => {
     el.classList.remove('busy');
     // Like Discord, a dropdown goes back to how the bot set it; the bot
     // shows a lasting choice by editing the message.
     if (summary) summary.textContent = el.dataset.placeholder;
-    if (res?.error) this._showToast(res.error, 'error');
-  });
+    if (!res?.error) return;
+    this._showToast(res.error, 'error');
+    // A slider or toggle the bot did not take goes back to how the bot set it.
+    if (el.matches('.bot-toggle')) el.checked = el.defaultChecked;
+    else if (value !== undefined) {
+      el.value = el.defaultValue;
+      el.nextElementSibling.textContent = el.value;
+    }
+  };
+  const botId = Number(host.dataset.sealedFor);
+  if (!botId) return this.socket.emit('bot-interaction', { messageId, customId, values, value }, done);
+  const sealed = await this._sealForPerson(botId, JSON.stringify({ custom_id: customId, values, value }));
+  if (!sealed) return done({ error: t('bot_parts.no_key') });
+  this.socket.emit('bot-interaction', { messageId, sealed }, done);
 },
 
 _botSelectCount(sel) {
@@ -144,10 +242,14 @@ _botSelectCount(sel) {
 },
 
 _botPartsHtml(msg) {
-  const embeds = Array.isArray(msg.embeds) ? msg.embeds : [];
+  // Parts that failed the checks show why, so the bot's author can see it.
+  const embeds = msg._partsError ? [{ description: t('bot_parts.sealed_invalid', { error: msg._partsError }) }]
+    : Array.isArray(msg.embeds) ? msg.embeds : [];
   const rows = Array.isArray(msg.components) ? msg.components : [];
   if (!embeds.length && !rows.length) return '';
-  return `<div class="bot-parts" data-bot-msg="${Number(msg.id)}">${embeds.map(e => this._botEmbedHtml(e)).join('')}${rows.map(r => this._botRowHtml(r)).join('')}</div>`;
+  // Clicks on parts that came encrypted go back encrypted for their bot.
+  const sealed = msg._sealedFor ? ` data-sealed-for="${Number(msg._sealedFor)}"` : '';
+  return `<div class="bot-parts" data-bot-msg="${Number(msg.id)}"${sealed}>${embeds.map(e => this._botEmbedHtml(e, !!msg._sealedFor)).join('')}${rows.map(r => this._botRowHtml(r)).join('')}</div>`;
 },
 
 _botLinkHtml(url, inner, cls = '') {
@@ -155,25 +257,94 @@ _botLinkHtml(url, inner, cls = '') {
   return `<a${cls ? ` class="${cls}"` : ''} href="${this._escapeHtml(url)}" target="_blank" rel="noopener noreferrer nofollow">${inner}</a>`;
 },
 
-_botImgHtml(url, cls) {
+// In a DM or group chat a bot's own pictures are encrypted uploads, opened
+// like any encrypted picture there.
+_botImgHtml(url, cls, sealed = false) {
+  if (sealed && /^\/uploads\//.test(url || '')) return `<img class="${cls} e2e-img-pending" data-e2e-src="${this._escapeHtml(url)}" alt="">`;
   const src = this._botAvatarSrcAttr(url);
   return src ? `<img class="${cls}" ${src} alt="" loading="lazy">` : '';
 },
 
-_botEmbedHtml(e) {
+_botEmbedHtml(e, sealed = false) {
   const esc = (s) => this._escapeHtml(s || '');
-  const color = Number.isInteger(e.color) ? '#' + e.color.toString(16).padStart(6, '0') : '';
-  const author = e.author ? `<div class="bot-embed-author">${e.author.icon_url ? this._botImgHtml(e.author.icon_url, 'bot-embed-author-icon') : ''}${this._botLinkHtml(e.author.url, esc(e.author.name))}</div>` : '';
-  const title = e.title ? `<div class="bot-embed-title">${this._botLinkHtml(e.url, esc(e.title))}</div>` : '';
-  const desc = e.description ? `<div class="bot-embed-desc">${this._formatContent(e.description)}</div>` : '';
+  const color = hex(e.color);
+  const color2 = color && hex(e.color2);
+  // The title is formatted like the description, and both, with the
+  // fields, can hold widgets.
+  const widgets = new Map((e.widgets || []).map(w => [w.custom_id, w]));
+  const rich = (s) => this._botRichText(s, widgets);
+  const author = e.author ? `<div class="bot-embed-author">${e.author.icon_url ? this._botImgHtml(e.author.icon_url, 'bot-embed-author-icon', sealed) : ''}${this._botLinkHtml(e.author.url, esc(e.author.name))}</div>` : '';
+  const title = e.title ? `<div class="bot-embed-title">${this._botLinkHtml(e.url, rich(e.title))}</div>` : '';
+  const desc = e.description ? `<div class="bot-embed-desc">${rich(e.description)}</div>` : '';
   const fields = (e.fields || []).length
-    ? `<div class="bot-embed-fields">${e.fields.map(f => `<div class="bot-embed-field${f.inline ? ' inline' : ''}"><div class="bot-embed-field-name">${esc(f.name)}</div><div class="bot-embed-field-value">${this._formatContent(f.value)}</div></div>`).join('')}</div>`
+    ? `<div class="bot-embed-fields">${e.fields.map(f => `<div class="bot-embed-field${f.inline ? ' inline' : ''}"><div class="bot-embed-field-name">${esc(f.name)}</div><div class="bot-embed-field-value">${rich(f.value)}</div></div>`).join('')}</div>`
     : '';
-  const image = e.image ? this._botImgHtml(e.image.url, 'bot-embed-image') : '';
-  const footerBits = [e.footer ? esc(e.footer.text) : '', e.timestamp ? esc(this._fmtDateTime(e.timestamp)) : ''].filter(Boolean).join(' • ');
-  const footer = footerBits ? `<div class="bot-embed-footer">${e.footer?.icon_url ? this._botImgHtml(e.footer.icon_url, 'bot-embed-footer-icon') : ''}<span>${footerBits}</span></div>` : '';
-  const thumb = e.thumbnail ? this._botImgHtml(e.thumbnail.url, 'bot-embed-thumb') : '';
-  return `<div class="bot-embed"${color ? ` style="--embed-c:${color}"` : ''}><div class="bot-embed-main">${author}${title}${desc}${fields}${image}${footer}</div>${thumb}</div>`;
+  // The picture and thumbnail act as pictures posted in chat do: the full
+  // view with zoom on click, the picture menu, and the hide settings.
+  const picture = (url, cls) => (this._isImageHidden?.(url) ? this._hiddenImagePlaceholder(url) : this._botImgHtml(url, `${cls} chat-image`, sealed));
+  const image = e.image ? picture(e.image.url, 'bot-embed-image') : '';
+  // The time reads as relative ("5 minutes ago") in the bottom right, with
+  // the full date on hover, and keeps itself current.
+  const when = e.timestamp ? this._formatTimestampToken(Math.floor(Date.parse(e.timestamp) / 1000), 'R') : '';
+  const footer = e.footer || when
+    ? `<div class="bot-embed-footer">${e.footer?.icon_url ? this._botImgHtml(e.footer.icon_url, 'bot-embed-footer-icon', sealed) : ''}${e.footer ? `<span>${esc(e.footer.text)}</span>` : ''}${when ? `<span class="bot-embed-time">${when}</span>` : ''}</div>`
+    : '';
+  const thumb = e.thumbnail ? picture(e.thumbnail.url, 'bot-embed-thumb') : '';
+  return `<div class="bot-embed${color2 ? ' gradient' : ''}"${color ? ` style="--embed-c:${color}${color2 ? `;--embed-c2:${color2}` : ''}"` : ''}><div class="bot-embed-main">${author}${title}${desc}${fields}${image}${footer}</div>${thumb}</div>`;
+},
+
+// Formatted text with each widget's {{custom_id}} swapped for the widget.
+// The tokens become plain letters first so formatting cannot split them, and
+// one inside code stays as typed.
+_botRichText(text, widgets) {
+  if (!widgets.size) return this._formatContent(text);
+  const mark = `bw${Math.random().toString(36).slice(2, 10)}x`;
+  const ids = [];
+  const marked = text.replace(/\{\{([\w-]+)\}\}/g, (m, id) => (widgets.has(id) ? `${mark}${ids.push(id) - 1}x` : m));
+  const found = new RegExp(`(<pre[\\s\\S]*?</pre>|<code[\\s\\S]*?</code>)|${mark}(\\d+)x`, 'g');
+  return this._formatContent(marked).replace(found, (m, code, i) => (code
+    ? code.replace(new RegExp(`${mark}(\\d+)x`, 'g'), (_, j) => `{{${ids[j]}}}`)
+    : this._botWidgetHtml(widgets.get(ids[i]))));
+},
+
+// A slider or toggle takes the theme's accent; a progress bar too, unless
+// the bot gave it a color (or two, for a gradient). A toggle is a checkbox
+// drawn as a switch.
+_botWidgetHtml(w) {
+  if (!w) return '';
+  if (w.type === 'toggle') {
+    const label = this._escapeHtml(w.label || w.custom_id);
+    return `<input type="checkbox" class="bot-toggle" role="switch" data-custom-id="${this._escapeHtml(w.custom_id)}" aria-label="${label}" title="${label}"${w.checked ? ' checked' : ''}${w.disabled ? ' disabled' : ''}>`;
+  }
+  if (w.type === 'slider') {
+    const label = this._escapeHtml(w.label || w.custom_id);
+    const v = Number(w.value);
+    return `<span class="bot-slider"><input type="range" class="bot-slider-input" data-custom-id="${this._escapeHtml(w.custom_id)}" min="${Number(w.min)}" max="${Number(w.max)}" step="${Number(w.step)}" value="${v}" aria-label="${label}" title="${label}"${w.disabled ? ' disabled' : ''}><output class="bot-slider-value">${v}</output></span>`;
+  }
+  if (w.type === 'countdown') {
+    const ends = Date.parse(w.ends_at);
+    return Number.isFinite(ends) ? `<span class="bot-countdown" data-ends="${ends}">${this._countdownText(ends - Date.now())}</span>` : '';
+  }
+  if (w.type === 'progress') {
+    const max = Number(w.max) || 100;
+    const value = Math.min(Math.max(Number(w.value) || 0, 0), max);
+    const c1 = hex(w.color);
+    const c2 = c1 && hex(w.color2);
+    const fill = c2 ? `;--progress-fill:linear-gradient(90deg, ${c1}, ${c2})` : c1 ? `;--progress-fill:${c1}` : '';
+    return `<span class="bot-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${value}" title="${value} / ${max}" style="--progress:${(value / max) * 100}%${fill}"><span></span></span>`;
+  }
+  return '';
+},
+
+// 1d 02:03:04, 2:03:04 or 3:04 left, and 0:00 once it is over.
+_countdownText(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const two = (n) => String(n).padStart(2, '0');
+  const d = Math.floor(s / 86400);
+  const h = Math.floor(s / 3600) % 24;
+  const m = Math.floor(s / 60) % 60;
+  if (d) return `${d}d ${two(h)}:${two(m)}:${two(s % 60)}`;
+  return h ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`;
 },
 
 _botRowHtml(row) {

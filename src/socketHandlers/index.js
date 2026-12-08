@@ -93,6 +93,12 @@ const registerChannelAddAll = require('./channelAddAll');
 const registerChannelMerge = require('./channelMerge');
 const registerMessageNsfw = require('./messageNsfw');
 const registerBlockedNames = require('./blockedNames');
+const registerAuditStream = require('./auditStream');
+const { createAuditStream } = require('../auditStream');
+const registerMessageLog = require('./messageLog');
+const registerMessageStats = require('./messageStats');
+const { createMessageLog } = require('../messageLog');
+const { createAuditEvents } = require('../auditEvents');
 const createLiveAccess = require('./liveAccess');
 const { createMemberView } = require('../memberView');
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
@@ -145,6 +151,33 @@ function setupSocketHandlers(io, db, opts = {}) {
     userHasPermission, getUserPermissions, getUserGlobalPermissions, getUserRoles, getUserHighestRole, getUserAllRoles,
     parseRoleGate, roleGateAllows, getUserUploadMb, syncRoleGateMemberships
   } = createPermissions(db);
+
+  // Bot accounts that follow the audit log live (src/auditStream.js).
+  const auditStream = createAuditStream({ db, userHasPermission, onLost: checkBotAuditStream });
+  // And to the Events channel, when the admin picked one (src/auditEvents.js).
+  const auditEvents = createAuditEvents({ db, io, getUserHighestRole });
+  // And that hear of deleted and edited messages (src/messageLog.js).
+  const messageLog = createMessageLog({ db, userHasPermission, roleGateAllows, onLost: checkBotAuditStream });
+
+  // A bot with "Stream audit log events" on that no longer has View Audit
+  // Logs has the switch turned off at once and is dropped from both streams.
+  // Runs whenever someone's roles or permissions change, and when a stream
+  // finds the permission gone.
+  function checkBotAuditStream(userId) {
+    try {
+      const row = db.prepare('SELECT username, is_admin, bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(userId);
+      if (!row || !row.bot_audit_stream || row.is_admin || userHasPermission(userId, 'view_audit_log')) return;
+      db.prepare('UPDATE users SET bot_audit_stream = 0 WHERE id = ?').run(userId);
+      const reason = 'Stream audit log events was turned off: this bot no longer has View Audit Log';
+      auditStream.dropUser(userId, reason);
+      messageLog.dropUser(userId, reason);
+      logAudit({ actor: null, action: 'bot_audit_stream_off', target_type: 'user', target_id: userId, target_name: row.username,
+        details: { reason: 'lost View Audit Log' } });
+      io.except('bot-sockets').emit('bots-changed');
+    } catch (err) {
+      console.warn('[bots] stream check failed:', err.message);
+    }
+  }
 
   const { getEnrichedChannels, getEnrichedChannelsAsync } = createChannelLists({
     db, userHasPermission, roleGateAllows, getUserEffectiveLevel
@@ -225,7 +258,7 @@ function setupSocketHandlers(io, db, opts = {}) {
   // What a saved server setting sets off: live updates and follow-ups.
   const settingEffects = createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit });
   // Live pushes to people whose roles or role permissions changed.
-  const roleRefresh = createRoleRefresh({ io, db, state, userHasPermission, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions, getUserRoles, emitOnlineUsers, getEnrichedChannels });
+  const roleRefresh = createRoleRefresh({ io, db, state, userHasPermission, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions, getUserRoles, emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream });
 
   // ── Voice relay (Large Server Setup) ─────────────────────
   // Off unless the admin turns it on. When its worker process goes away, the
@@ -600,30 +633,47 @@ function setupSocketHandlers(io, db, opts = {}) {
   const _auditInsert = db.prepare(
     'INSERT INTO audit_log (actor_id, actor_username, action, target_type, target_id, target_name, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
   );
+  // A member named on the log by their real username: the account's, or for
+  // one already deleted, the username the caller put in the details.
+  const _auditUsernameOf = db.prepare('SELECT username FROM users WHERE id = ?');
+  function auditUsername(userId, details) {
+    const row = _auditUsernameOf.get(userId);
+    if (row) return row.username;
+    return details && typeof details.username === 'string' ? details.username : null;
+  }
   function logAudit(entry) {
     try {
       if (!entry || typeof entry !== 'object') return;
       const actor = entry.actor || null;
       const actorId = actor && typeof actor.id === 'number' ? actor.id : null;
-      const actorUsername = actor ? (actor.displayName || actor.username || null) : null;
+      const actorUsername = actor ? (actor.username || actor.displayName || null) : null;
       const action = typeof entry.action === 'string' ? entry.action.slice(0, 60) : null;
       if (!action) return;
       const targetType = entry.target_type ? String(entry.target_type).slice(0, 32) : null;
       const targetId = Number.isInteger(entry.target_id) ? entry.target_id : null;
-      const targetName = entry.target_name ? String(entry.target_name).slice(0, 200) : null;
-      let details = null;
-      if (entry.details !== undefined && entry.details !== null) {
-        try { details = JSON.stringify(entry.details).slice(0, 4000); } catch { details = null; }
-      }
-      _auditInsert.run(actorId, actorUsername, action, targetType, targetId, targetName, details);
+      const targetName = (targetType === 'user' && targetId != null && auditUsername(targetId, entry.details))
+        || (entry.target_name ? String(entry.target_name).slice(0, 200) : null);
       // Kicks, mutes and bans also go on the member's moderation history.
+      // The record is made first so this row can carry its id: a bot keeping
+      // its own copy of the history matches a later revoke by it.
+      let caseId = null;
       if (targetType === 'user') {
         try {
-          modCases.fromAudit(db, { action, actorId, actorName: actorUsername, targetId, details: entry.details });
+          caseId = modCases.fromAudit(db, { action, actorId, actorName: actor ? (actor.displayName || actor.username || null) : null, targetId, details: entry.details });
         } catch (err) {
           console.warn('[mod-cases] history record failed:', err.message);
         }
       }
+      const d = entry.details;
+      const withCase = caseId != null && (d == null || (typeof d === 'object' && !Array.isArray(d)))
+        ? { ...d, caseId } : d;
+      let details = null;
+      if (withCase !== undefined && withCase !== null) {
+        try { details = JSON.stringify(withCase).slice(0, 4000); } catch { details = null; }
+      }
+      const info = _auditInsert.run(actorId, actorUsername, action, targetType, targetId, targetName, details);
+      auditStream.publish(Number(info.lastInsertRowid));
+      auditEvents.post(Number(info.lastInsertRowid));
     } catch (err) {
       console.warn('[audit] log failed:', err.message);
     }
@@ -2429,6 +2479,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       nativeSignalGlobal: { max: 12000, windowMs: 10000 },
       screenLifecycle: { max: 12, windowMs: 10000 },
       screenRecovery: { max: 12, windowMs: 10000 },
+      linkState: { max: 57, windowMs: 10000 },
       // Search is far heavier than the typing/presence traffic the event
       // bucket was sized for (FTS MATCH + count(*) + joins across every
       // channel you're in), so it gets its own tighter per-account cap on
@@ -2534,6 +2585,10 @@ function setupSocketHandlers(io, db, opts = {}) {
         if (floodCheck('screenRecovery')) return;
         return next();
       }
+      if (eventName === 'voice-link-state') {
+        if (floodCheck('linkState')) return;
+        return next();
+      }
       if (FLOOD_EXEMPT.has(eventName)) return next();
       const bucket = BROWSE_EVENTS.has(eventName) ? 'browse' : KEY_READ_EVENTS.has(eventName) ? 'keys' : 'event';
       if (floodCheck(bucket)) {
@@ -2599,7 +2654,6 @@ function setupSocketHandlers(io, db, opts = {}) {
       });
 
       applyAutomodEscalation(outcome, verdict);
-      mirrorAutomodToLogChannel(verdict, outcome);
       return true;
     }
 
@@ -2641,6 +2695,7 @@ function setupSocketHandlers(io, db, opts = {}) {
             "INSERT INTO mutes (user_id, muted_by, reason, expires_at) VALUES (?, ?, ?, datetime('now', ?))"
           ).run(socket.user.id, actorId, reason, `+${outcome.muteMinutes} minutes`);
           socket.emit('muted', { duration: outcome.muteMinutes, reason });
+          require('../staffTimeoutNotice').notifyStaffOfTimeout(io, userHasPermission, { userId: socket.user.id, username: socket.user.displayName || socket.user.username, minutes: outcome.muteMinutes, reason, auto: true });
           logAudit({ actor: socket.user, action: 'automod_mute', target_type: 'user',
             target_id: socket.user.id, target_name: socket.user.displayName,
             details: { minutes: outcome.muteMinutes, strikes: outcome.count } });
@@ -2693,34 +2748,6 @@ function setupSocketHandlers(io, db, opts = {}) {
           console.log(`🛡️  Auto-mod banned "${socket.user.username}" after ${outcome.count} strikes`);
         } catch (err) { console.error('automod ban failed:', err); }
       }
-    }
-
-    // Optional mirror into a moderator channel so staff see automod activity
-    // without having to open the admin panel.
-    function mirrorAutomodToLogChannel(verdict, outcome) {
-      const code = (automod.settings().automod_log_channel || '').trim();
-      if (!code) return;
-      try {
-        const ch = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
-        if (!ch) return;
-        const summary = `🛡️ Blocked ${verdict.rule} from **${socket.user.displayName}**` +
-          (verdict.host ? `: \`${verdict.host}\`` : '') +
-          // Blocks that are not strikes (an older account's link) say so.
-          (outcome.count
-            ? ` (strike ${outcome.count}${outcome.action !== 'none' && outcome.action !== 'warn' ? `, ${outcome.action}` : ''})`
-            : ' (not counted as a strike)');
-        const result = db.prepare(
-          'INSERT INTO messages (channel_id, user_id, content) VALUES (?, NULL, ?)'
-        ).run(ch.id, summary);
-        io.to(`channel:${code}`).emit('new-message', {
-          channelCode: code,
-          message: {
-            id: result.lastInsertRowid, content: summary, created_at: new Date().toISOString(),
-            username: 'Auto-Mod', user_id: 0, reply_to: null, replyContext: null,
-            reactions: [], edited_at: null, system: true
-          }
-        });
-      } catch (err) { console.error('automod log mirror failed:', err); }
     }
 
     // ── Slash command processor (per-socket) ──────────────
@@ -2846,7 +2873,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       // Transfer admin mutex
       transferAdminRef,
       // Audit log
-      logAudit, revokeBotVoiceAccess,
+      logAudit, revokeBotVoiceAccess, auditStream, messageLog,
       // Auto-moderation (v3.42.0)
       automod,
       enforceAutomod,
@@ -2900,6 +2927,9 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerChannelMerge(socket, ctx);
     registerMessageNsfw(socket, ctx);
     registerBlockedNames(socket, ctx);
+    registerAuditStream(socket, ctx);
+    registerMessageLog(socket, ctx);
+    registerMessageStats(socket, ctx);
 
     // ── Disconnect handler ────────────────────────────────
     // Socket.IO hands us why the socket went away, and throwing that away made
@@ -3034,7 +3064,7 @@ function setupSocketHandlers(io, db, opts = {}) {
 
   // Handed back so server.js can mount the account-linking HTTP routes against
   // the same engine instance the socket layer is using.
-  return { activity, state, userHasPermission, getUserEffectiveLevel, rotatePrivateCodesAfterRemoval, broadcastChannelLists, syncRoleGateMemberships, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, sendPushNotifications };
+  return { activity, state, userHasPermission, getUserEffectiveLevel, rotatePrivateCodesAfterRemoval, broadcastChannelLists, syncRoleGateMemberships, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, sendPushNotifications, messageLog };
 }
 
 module.exports = { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext };

@@ -15,17 +15,7 @@ module.exports = function registerLinkPreview(deps) {
 
   // Decode common HTML entities in OG-scraped attribute values.
   // Without this, image URLs containing '&amp;' get double-encoded on the client.
-  function decodeHtmlEntities(str) {
-    if (!str) return str;
-    return str
-      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-      .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
-      .replace(/&quot;/gi, '"')
-      .replace(/&apos;/gi, "'")
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>')
-      .replace(/&amp;/gi, '&');
-  }
+  const { decodeHtmlEntities, decodePage, metaValues, pageTitle } = require('../linkPreviewText');
 
   // Engagement counts come from third-party JSON; keep only real
   // non-negative numbers so the card never renders anything else.
@@ -525,34 +515,13 @@ module.exports = function registerLinkPreview(deps) {
           return res.json({ title: null, description: null, image: null, siteName: null });
         }
 
-        const chunk = resp.body.toString('utf8');
-
-        // Regex helper: handles attributes spanning multiple lines and both
-        // orderings: property before content, and content before property.
-        // Decodes HTML entities so image URLs with &amp; etc. work correctly.
-        // Bounded quantifiers: a page full of unclosed tags would otherwise make
-        // these backtrack across the whole chunk, seconds of CPU per request.
-        const getMetaContent = (property) => {
-          const re1 = new RegExp(`<meta[^>]{0,1000}?(?:property|name)=["']${property}["'][^>]{0,1000}?content=["']([^"']{1,4000})["']`, 'is');
-          const re2 = new RegExp(`<meta[^>]{0,1000}?content=["']([^"']{1,4000})["'][^>]{0,1000}?(?:property|name)=["']${property}["']`, 'is');
-          const m = chunk.match(re1) || chunk.match(re2);
-          return m ? decodeHtmlEntities(m[1].trim()) : null;
-        };
-
-        // Returns ALL values for a given OG property (e.g. multiple og:image tags
-        // for tweet galleries or reddit image galleries). Deduped, max 4 results.
-        // Decodes HTML entities in each value.
-        const getAllMetaContent = (property) => {
-          const seen = new Set();
-          const re1 = new RegExp(`<meta[^>]{0,1000}?(?:property|name)=["']${property}["'][^>]{0,1000}?content=["']([^"']{1,4000})["']`, 'gi');
-          const re2 = new RegExp(`<meta[^>]{0,1000}?content=["']([^"']{1,4000})["'][^>]{0,1000}?(?:property|name)=["']${property}["']`, 'gi');
-          let m;
-          while ((m = re1.exec(chunk)) !== null) seen.add(decodeHtmlEntities(m[1].trim()));
-          while ((m = re2.exec(chunk)) !== null) seen.add(decodeHtmlEntities(m[1].trim()));
-          return [...seen].slice(0, 4);
-        };
-
-        const titleTag = chunk.match(/<title[^>]{0,200}>([^<]{1,1000})<\/title>/i);
+        // The page in its own encoding, and its meta values with entities
+        // decoded (src/linkPreviewText.js).
+        const chunk = decodePage(resp.body, contentType);
+        const getMetaContent = (property) => metaValues(chunk, property)[0] || null;
+        // ALL values of a property (several og:image tags for a gallery),
+        // without repeats, four at most.
+        const getAllMetaContent = (property) => [...new Set(metaValues(chunk, property))].slice(0, 4);
 
         const ogImages = getAllMetaContent('og:image');
 
@@ -566,7 +535,7 @@ module.exports = function registerLinkPreview(deps) {
         );
 
         data = {
-          title: getMetaContent('og:title') || getMetaContent('twitter:title') || (titleTag ? titleTag[1].trim() : null),
+          title: getMetaContent('og:title') || getMetaContent('twitter:title') || pageTitle(chunk),
           description: getMetaContent('og:description') || getMetaContent('twitter:description') || getMetaContent('description'),
           image: ogImages[0] || getMetaContent('twitter:image'),
           images: ogImages.length >= 2 ? ogImages : undefined,

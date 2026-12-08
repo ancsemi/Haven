@@ -44,6 +44,8 @@ test('a Discord-shaped payload is kept as sent', () => {
   assert.deepEqual(out.components[0].components[2].emoji, { name: '🛑' });
   assert.equal(out.components[1].components[0].max_values, 2);
   assert.deepEqual(parts.clean({}), { embeds: null, components: null }, 'left out is not the same as empty');
+  const gradient = parts.clean({ embeds: [{ title: 'x', color: 0xFF0000, color2: 0x0000FF }] }).embeds[0];
+  assert.deepEqual([gradient.color, gradient.color2], [0xFF0000, 0x0000FF]);
 });
 
 test('what Discord refuses is refused, with a reason', () => {
@@ -53,6 +55,9 @@ test('what Discord refuses is refused, with a reason', () => {
   bad({ embeds: [{ title: 'x'.repeat(257) }] }, /title is longer than 256/);
   bad({ embeds: [{ color: 0x1000000, title: 'x' }] }, /color/);
   bad({ embeds: [{ color: 5 }] }, /is empty/);
+  bad({ embeds: [{ color: 5, color2: 6 }] }, /is empty/);
+  bad({ embeds: [{ title: 'x', color2: 6 }] }, /needs a color to start from/);
+  bad({ embeds: [{ title: 'x', color: 5, color2: '#fff' }] }, /color2 must be a whole number/);
   bad({ embeds: [{ title: 'x', url: 'javascript:alert(1)' }] }, /http or https/);
   bad({ embeds: [{ title: 'x', image: { url: 'http://plain.example.com/a.png' } }] }, /https link or a \/uploads\//);
   bad({ embeds: [{ fields: [{ name: 'only a name' }] }] }, /needs a name and a value/);
@@ -78,6 +83,33 @@ test('a pick must come from the list, as many as it allows', () => {
   assert.ok(parts.checkValues(s, ['r', 'b', 'g']).error);
   assert.ok(parts.checkValues(s, 'r').error);
   assert.deepEqual(parts.checkValues({ type: 2 }, ['ignored']), { values: [] });
+});
+
+test('widgets sit in the text and are checked', () => {
+  const out = parts.clean({ embeds: [{ title: 'Draw in {{draw}}', description: 'Volume {{vol}} Sound {{snd}}', fields: [{ name: 'Energy', value: '{{en}}' }], widgets: [
+    { type: 'slider', custom_id: 'vol', min: 0, max: 100, step: 5, value: 40 },
+    { type: 'toggle', custom_id: 'snd', checked: true },
+    { type: 'countdown', custom_id: 'draw', ends_at: '2026-12-01T12:00:00Z' },
+    { type: 'progress', custom_id: 'en', value: 7, max: 10, color: 1, color2: 2 },
+  ] }] });
+  assert.equal(out.error, undefined);
+  assert.equal(out.embeds[0].widgets[2].ends_at, '2026-12-01T12:00:00.000Z');
+  const slider = parts.findControl(out.embeds, 'vol');
+  assert.deepEqual(parts.checkValues(slider, 45), { value: 45 });
+  for (const v of [43, 105, '45', null]) assert.ok(parts.checkValues(slider, v).error, String(v));
+  const toggle = parts.findControl(out.embeds, 'snd');
+  assert.equal(toggle.checked, true);
+  assert.deepEqual(parts.checkValues(toggle, false), { value: false });
+  for (const v of ['true', 1, undefined]) assert.ok(parts.checkValues(toggle, v).error, String(v));
+  assert.equal(parts.findControl(out.embeds, 'en'), null, 'a progress bar is not set by anyone');
+  const bad = (w, re, d = 'x {{a}}') => assert.match(parts.clean({ embeds: [{ description: d, widgets: [w] }] }).error || '', re);
+  bad({ type: 'slider', custom_id: 'a', min: 5, max: 5 }, /max must be more than min/);
+  bad({ type: 'slider', custom_id: 'a', step: 2, value: 3 }, /on a step/);
+  bad({ type: 'countdown', custom_id: 'a', ends_at: 'soon' }, /ISO 8601/);
+  bad({ type: 'progress', custom_id: 'a', value: 11, max: 10 }, /from 0 to max/);
+  bad({ type: 'progress', custom_id: 'b' }, /not placed/);
+  bad({ type: 'switch', custom_id: 'a' }, /type must be/);
+  bad({ type: 'progress', custom_id: 'a b' }, /letters, numbers/, 'x {{a b}}');
 });
 
 const box = (custom_id, extra = {}) => ({ type: 4, custom_id, label: custom_id, ...extra });
@@ -247,10 +279,38 @@ test('a click reaches the bot, signed, and the bot can change the message', asyn
   assert.equal(update.embeds[0].title, 'Lunch?', 'embeds left out stay');
   assert.ok((await h.ask(B, 'bot-interaction', { messageId: mid, customId: 'yes' })).error, 'a greyed-out button does nothing');
 
-  // A bad payload is refused with the reason; buttons cannot be ephemeral.
+  // A bad payload is refused with the reason.
   const refused = await api('', 'POST', { components: [row(button('a'), button('a'))] });
   assert.equal(refused.status, 400);
   assert.match((await refused.json()).error, /used twice/);
-  const eph = await api('', 'POST', { content: 'x', ephemeral: true, recipient_id: bob.id, components: [row(button('a'))] });
-  assert.equal(eph.status, 400);
+
+  // An ephemeral message's buttons work for the one person it was sent to,
+  // and nobody else sees it or its changes. It goes to Carol, whose clicks
+  // are not already near the limit like Bob's.
+  const carol = await h.register('carol');
+  const C = await h.connect(carol.token);
+  C.emit('join-channel', { code });
+  await wait(300);
+  const seen = [];
+  const spy = (d) => seen.push(d);
+  const events = ['new-message', 'message-bot-parts', 'message-edited'];
+  for (const s of [A, B]) for (const ev of events) s.on(ev, spy);
+  const privately = h.next(C, 'new-message', (d) => d.channelCode === code && d.message.ephemeral);
+  const eph = await api('', 'POST', { content: 'Only you', ephemeral: true, recipient_id: carol.id, components: [row(button('mine'))] });
+  assert.equal(eph.status, 200);
+  const { message_id: eid } = await eph.json();
+  assert.ok(eid < 0, 'never stored, so its id is negative');
+  assert.equal((await privately).message.components[0].components[0].custom_id, 'mine');
+  assert.equal((await h.ask(A, 'bot-interaction', { messageId: eid, customId: 'mine' })).error, 'Message not found', 'only the person it was sent to');
+  assert.deepEqual(await h.ask(C, 'bot-interaction', { messageId: eid, customId: 'mine' }), { ok: true });
+  assert.equal(JSON.parse(heard.at(-1).body).interaction.message_id, eid);
+  const greyed = h.next(C, 'message-bot-parts', (d) => d.messageId === eid);
+  assert.equal((await api(`/messages/${eid}`, 'PATCH', { components: [row(button('mine', { disabled: true }))] })).status, 200);
+  assert.equal((await greyed).components[0].components[0].disabled, true);
+  assert.ok((await h.ask(C, 'bot-interaction', { messageId: eid, customId: 'mine' })).error, 'a greyed-out button does nothing');
+  const retold = h.next(C, 'message-edited', (d) => d.messageId === eid);
+  assert.equal((await api(`/messages/${eid}`, 'PATCH', { content: 'Changed' })).status, 200);
+  assert.equal((await retold).content, 'Changed');
+  for (const s of [A, B]) for (const ev of events) s.off(ev, spy);
+  assert.ok(!seen.some((d) => d.message?.id === eid || d.messageId === eid));
 });

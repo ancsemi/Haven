@@ -591,6 +591,14 @@
     "pinned_by": "由 {{user}} 置顶"
   },
   "voice": {
+    "link_down": "无法连接到 {{name}}。你们之间的语音和屏幕共享可能无法使用。",
+    "link_details": "详情",
+    "link_local": "你的应用无法与对方建立直接连接。",
+    "link_remote": "{{name}} 报告无法连接到你。",
+    "link_state": "连接：{{connection}}，ICE：{{ice}}，信令：{{signaling}}",
+    "link_routes": "找到的网络路径。你的：{{mine}}。对方的：{{theirs}}。",
+    "link_hint_no_turn": "此服务器未设置中继 (TURN) 服务器。请让服务器管理员在 设置 → 语音与连接 中添加。",
+    "link_hint_turn": "已设置中继 (TURN) 服务器，但连接仍然失败。请让服务器管理员在 设置 → 语音与连接 中进行测试。任一端的严格防火墙或 VPN 也可能阻止连接。",
     "requesting_stream": "正在请求推流…",
     "join": "🎤 加入语音",
     "join_ctx": "加入语音",

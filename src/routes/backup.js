@@ -236,7 +236,7 @@ module.exports = function registerBackup(deps) {
       const hasLog = restored.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'audit_log'").get();
       if (!hasLog) return;
       restored.prepare('INSERT INTO audit_log (actor_id, actor_username, action, details) VALUES (?, ?, ?, ?)')
-        .run(null, user.displayName || user.username || null, 'backup_restore',
+        .run(null, user.username || user.displayName || null, 'backup_restore',
           JSON.stringify({ backupMadeAt: manifest && manifest.exportedAt ? manifest.exportedAt : null }));
     } finally {
       restored.close();

@@ -4,7 +4,7 @@
 
 //Shared permission list instead of declaring the same multiple times
 export const ALL_PERMS = [
-  'edit_own_messages', 'delete_own_messages', 'delete_message', 'delete_lower_messages',
+  'edit_own_messages', 'delete_own_messages', 'delete_message', 'delete_lower_messages', 'move_messages',
   // ban_ip was accepted by the server but missing from this list, so the role
   // editor never rendered a checkbox for it. That made it ungrantable: the
   // "also ban IP" option on the ban dialog could only ever appear for admins,
@@ -34,6 +34,7 @@ export const PERM_LABELS = {
   get delete_own_messages() { return t('permissions.delete_own_messages'); },
   get delete_message() { return t('permissions.delete_message'); },
   get delete_lower_messages() { return t('permissions.delete_lower_messages'); },
+  get move_messages() { return t('permissions.move_messages'); },
   get pin_message() { return t('permissions.pin_message'); },
   get archive_messages() { return t('permissions.archive_messages'); },
   get kick_user() { return t('permissions.kick_user'); },

@@ -426,6 +426,14 @@ module.exports = function register(socket, ctx) {
     }
   });
 
+  socket.on('voice-link-state', (data) => {
+    if (!data || typeof data !== 'object') return;
+    if (!isString(data.code, 8, 8) || !isInt(data.targetUserId) || typeof data.down !== 'boolean') return;
+    if (!voiceUsers.get(data.code)?.has(socket.user.id)) return;
+    const target = voiceUsers.get(data.code)?.get(data.targetUserId);
+    if (target) io.to(target.socketId).emit('voice-link-state', { from: { id: socket.user.id }, down: data.down, channelCode: data.code });
+  });
+
   // ── Voice leave ─────────────────────────────────────────
   socket.on('voice-leave', (data, callback) => {
     if (!data || typeof data !== 'object') return;

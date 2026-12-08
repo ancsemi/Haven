@@ -7,15 +7,42 @@ const { ipBanRefusal } = require('../ipBanGuard');
 const { deletableSql } = require('../protectedMessages');
 const { scrubUserMessages } = require('../scrubMessages');
 const { revokeSessions } = require('../auth');
+const { notifyStaffOfTimeout } = require('../staffTimeoutNotice');
 
 // A scrub or purge leaves protected messages, and thread heads holding one,
 // as they are (src/protectedMessages.js).
 const SCRUBBABLE = deletableSql('m');
 
+// A bulk cleanup's audit rows: the summary, then every removed account by id
+// and username. A row keeps 4000 characters of details and a cleanup can
+// remove 10,000 accounts, so the list runs over as many rows as it needs,
+// each marked part 1 of N; the first also carries the summary. Room is left
+// for the part keys. A piece is counted with its comma, which overcounts by
+// one per row.
+const BULK_ROW_ROOM = 3900;
+function bulkRemoveDetails(summary, accounts) {
+  const rows = [];
+  let row = { ...summary, accounts: [] };
+  let size = JSON.stringify(row).length;
+  for (const a of accounts) {
+    const piece = JSON.stringify(a).length + 1;
+    if (row.accounts.length && size + piece > BULK_ROW_ROOM) {
+      rows.push(row);
+      row = { accounts: [] };
+      size = JSON.stringify(row).length;
+    }
+    row.accounts.push(a);
+    size += piece;
+  }
+  rows.push(row);
+  if (rows.length > 1) rows.forEach((r, i) => { r.part = i + 1; r.parts = rows.length; });
+  return rows;
+}
+
 module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel,
           emitOnlineUsers, broadcastVoiceUsers, getEnrichedChannels, logAudit,
-          invalidateIpBanCache, sendChannelMembers, handleVoiceLeave } = ctx;
+          invalidateIpBanCache, sendChannelMembers, handleVoiceLeave, messageLog } = ctx;
   const { channelUsers, voiceUsers } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
   const _invalidateIpCache = (typeof invalidateIpBanCache === 'function') ? invalidateIpBanCache : () => {};
@@ -59,8 +86,11 @@ module.exports = function register(socket, ctx) {
   // Deletes a user and cleans up / reassigns all of their rows. Caller MUST
   // wrap this in a db.transaction. Shared by the single delete-user handler
   // and the bulk-remove-users cleanup tool so both stay in lockstep.
-  // `targetUser` needs { username, display_name }.
+  // `targetUser` needs { username, display_name }. Gives the message log's
+  // snapshot of the messages it scrubbed, for the caller to hand over once
+  // the transaction is done.
   function purgeUserCascade(uid, targetUser, actorId, scrubMessages, reason) {
+    let logged = null;
     db.prepare('DELETE FROM reactions WHERE user_id = ?').run(uid);
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(uid);
     db.prepare('DELETE FROM bans WHERE user_id = ?').run(uid);
@@ -85,6 +115,7 @@ module.exports = function register(socket, ctx) {
     db.prepare('UPDATE whitelist SET added_by = NULL WHERE added_by = ?').run(uid);
     db.prepare('UPDATE deleted_users SET deleted_by = NULL WHERE deleted_by = ?').run(uid);
     if (scrubMessages) {
+      logged = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid).map(r => r.id));
       db.prepare(`DELETE FROM pinned_messages WHERE message_id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`).run(uid);
       db.prepare(`DELETE FROM messages WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`).run(uid);
       db.prepare('UPDATE messages SET user_id = NULL WHERE user_id = ?').run(uid);
@@ -95,6 +126,7 @@ module.exports = function register(socket, ctx) {
     db.prepare('INSERT INTO deleted_users (username, display_name, reason, deleted_by) VALUES (?, ?, ?, ?)').run(
       targetUser.username, targetUser.display_name, reason || '', actorId
     );
+    return logged;
   }
 
   // Signs the account out everywhere, takes it out of every list and call,
@@ -114,7 +146,8 @@ module.exports = function register(socket, ctx) {
       }
     }
     removeUserFromVoice(uid);
-    db.transaction(() => purgeUserCascade(uid, targetUser, socket.user.id, scrubMessages, reason))();
+    const logged = db.transaction(() => purgeUserCascade(uid, targetUser, socket.user.id, scrubMessages, reason))();
+    messageLog?.deleted(logged, { id: socket.user.id, username: socket.user.username }, 'account_removed');
   }
   ctx.removeAccount = removeAccount;
 
@@ -230,7 +263,7 @@ module.exports = function register(socket, ctx) {
     let scrubbed = 0;
     if (scrubScope === 'server' || (scrubScope === 'channel' && kickCh)) {
       try {
-        scrubbed = (await scrubUserMessages({ db, io }, data.userId, { channelId: scrubScope === 'channel' ? kickCh.id : null })).deleted;
+        scrubbed = (await scrubUserMessages({ db, io, messageLog }, data.userId, { channelId: scrubScope === 'channel' ? kickCh.id : null, by: socket.user })).deleted;
       } catch (err) {
         console.error('Kick scrub failed:', err);
         socket.emit('error-msg', 'Kicked, but their messages could not all be removed');
@@ -268,7 +301,7 @@ module.exports = function register(socket, ctx) {
       return cb({ error: 'You can\'t do that to someone of equal or higher rank' });
     }
     try {
-      const r = await scrubUserMessages({ db, io }, target.id);
+      const r = await scrubUserMessages({ db, io, messageLog }, target.id, { by: socket.user });
       _audit({ actor: socket.user, action: 'user_scrub', target_type: 'user', target_id: target.id,
         target_name: target.username, details: { deleted: r.deleted, channels: r.channels } });
       cb({ ok: true, deleted: r.deleted });
@@ -304,33 +337,37 @@ module.exports = function register(socket, ctx) {
     cb({ ok: true, closed: open });
   });
   // ── Ban user ────────────────────────────────────────────
-  socket.on('ban-user', (data) => {
-    if (!data || typeof data !== 'object') return;
+  // The callback is optional: the app reads the error-msg toasts, and a bot
+  // gets { success, ipBanned, warning? } or { error } back.
+  socket.on('ban-user', (data, callback) => {
+    const cb = typeof callback === 'function' ? callback : () => {};
+    const refuse = (msg) => { socket.emit('error-msg', msg); cb({ error: msg }); };
+    if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
     if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) {
-      return socket.emit('error-msg', 'You don\'t have permission to ban users');
+      return refuse('You don\'t have permission to ban users');
     }
-    if (!isInt(data.userId)) return;
+    if (!isInt(data.userId)) return cb({ error: 'Invalid request' });
     if (data.userId === socket.user.id) {
-      return socket.emit('error-msg', 'You can\'t ban yourself');
+      return refuse('You can\'t ban yourself');
     }
 
     const targetRow = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(data.userId);
     if (targetRow && targetRow.is_admin && !socket.user.isAdmin) {
-      return socket.emit('error-msg', 'You cannot ban an admin');
+      return refuse('You cannot ban an admin');
     }
 
     if (!socket.user.isAdmin) {
       const myLevel = getUserEffectiveLevel(socket.user.id);
       const targetLevel = getUserEffectiveLevel(data.userId);
       if (targetLevel >= myLevel) {
-        return socket.emit('error-msg', 'You can\'t ban a user with equal or higher rank');
+        return refuse('You can\'t ban a user with equal or higher rank');
       }
     }
 
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
 
     const targetUser = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
-    if (!targetUser) return socket.emit('error-msg', 'User not found');
+    if (!targetUser) return refuse('User not found');
 
     try {
       db.prepare(
@@ -338,7 +375,7 @@ module.exports = function register(socket, ctx) {
       ).run(data.userId, socket.user.id, reason);
     } catch (err) {
       console.error('Ban error:', err);
-      return socket.emit('error-msg', 'Failed to ban user');
+      return refuse('Failed to ban user');
     }
 
     for (const [, s] of io.sockets.sockets) {
@@ -372,7 +409,7 @@ module.exports = function register(socket, ctx) {
     // group DMs belong to the people they talked with, and stay.
     if (data.scrubMessages) {
       // The rows go before this returns; the files and the notices follow.
-      scrubUserMessages({ db, io }, data.userId).catch((err) => {
+      scrubUserMessages({ db, io, messageLog }, data.userId, { by: socket.user }).catch((err) => {
         console.error('Ban scrub failed:', err);
         socket.emit('error-msg', 'Banned, but their messages could not all be removed');
       });
@@ -395,12 +432,15 @@ module.exports = function register(socket, ctx) {
         `DELETE FROM reactions WHERE message_id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE} AND m.channel_id IN (SELECT id FROM channels WHERE is_dm = 0))`
       ).run(data.userId);
       // Replace content + clear file metadata so attachments aren't shown.
-      // edited_at gets set so the "edited" tag conveys the change.
+      // edited_at gets set so the "edited" tag conveys the change. What
+      // they said is kept for moderators as if it had been deleted.
+      const logged = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(data.userId).map(r => r.id));
       db.prepare(
         `UPDATE messages
          SET content = ?, original_name = NULL, edited_at = datetime('now')
          WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE} AND m.channel_id IN (SELECT id FROM channels WHERE is_dm = 0))`
       ).run(placeholder, data.userId);
+      messageLog?.deleted(logged, socket.user, 'scrub');
       for (const ccode of affectedChannels) {
         io.to(`channel:${ccode}`).emit('user-messages-purged', {
           channelCode: ccode,
@@ -415,13 +455,16 @@ module.exports = function register(socket, ctx) {
       target_type: 'user', target_id: data.userId, target_name: targetUser.username,
       details: { reason, scrubMessages: !!data.scrubMessages, purgeMessages: !!data.purgeMessages, banIp: !!data.banIp } });
 
+    let ipBanned = 0;
+    let warning = null;
     // Optional: also ban the user's recently-observed IP addresses. Requires
     // the separate `ban_ip` permission (so a moderator can ban accounts but
     // not addresses unless explicitly granted). Admins always have it.
     if (data.banIp) {
       const canBanIp = socket.user.isAdmin || userHasPermission(socket.user.id, 'ban_ip');
       if (!canBanIp) {
-        socket.emit('error-msg', 'IP ban skipped: you don\'t have ban_ip permission');
+        warning = 'IP ban skipped: you don\'t have ban_ip permission';
+        socket.emit('error-msg', warning);
       } else {
         try {
           const ipRows = db.prepare('SELECT ip FROM user_ips WHERE user_id = ? ORDER BY last_seen DESC LIMIT 5').all(data.userId);
@@ -443,6 +486,7 @@ module.exports = function register(socket, ctx) {
             stmt.run(norm, socket.user.id, ipReason.slice(0, 200));
             count++;
           }
+          ipBanned = count;
           if (count > 0) {
             _invalidateIpCache();
             socket.emit('error-msg', `Also banned ${count} IP${count === 1 ? '' : 's'} linked to ${targetUser.username}`);
@@ -450,14 +494,17 @@ module.exports = function register(socket, ctx) {
               target_type: 'user', target_id: data.userId, target_name: targetUser.username,
               details: { count, reason: ipReason } });
           } else {
-            socket.emit('error-msg', `No recorded IPs to ban for ${targetUser.username}`);
+            warning = `No recorded IPs to ban for ${targetUser.username}`;
+            socket.emit('error-msg', warning);
           }
         } catch (err) {
           console.error('Bulk IP ban error:', err);
-          socket.emit('error-msg', 'Failed to ban linked IPs');
+          warning = 'Failed to ban linked IPs';
+          socket.emit('error-msg', warning);
         }
       }
     }
+    cb({ success: true, ipBanned, ...(warning && { warning }) });
   });
 
   // ── Unban user ──────────────────────────────────────────
@@ -569,7 +616,7 @@ module.exports = function register(socket, ctx) {
 
     _audit({ actor: socket.user, action: 'user_delete',
       target_type: 'user', target_id: targetUser.id, target_name: targetUser.displayName,
-      details: { reason: reason || null, scrubMessages: !!data.scrubMessages } });
+      details: { userId: targetUser.id, username: targetUser.username, reason: reason || null, scrubMessages: !!data.scrubMessages } });
     socket.emit('error-msg', `Deleted user "${targetUser.displayName}". Username is now available`);
 
     for (const [, s] of io.sockets.sockets) {
@@ -676,18 +723,23 @@ module.exports = function register(socket, ctx) {
       for (const uid of ids) removeUserFromVoice(uid);
 
       let removed = 0;
+      const logged = [];
       try {
         const purgeAll = db.transaction((list) => {
-          for (const t of list) { purgeUserCascade(t.id, { username: t.username, display_name: t.display_name }, socket.user.id, !!data.scrubMessages, reason); removed++; }
+          for (const t of list) { logged.push(purgeUserCascade(t.id, { username: t.username, display_name: t.display_name }, socket.user.id, !!data.scrubMessages, reason)); removed++; }
         });
         purgeAll(targets);
+        for (const snap of logged) messageLog?.deleted(snap, { id: socket.user.id, username: socket.user.username }, 'account_removed');
       } catch (err) {
         console.error('bulk-remove-users purge error:', err);
         return cb({ error: `Failed partway: removed ${removed} of ${targets.length}` });
       }
 
-      _audit({ actor: socket.user, action: 'user_bulk_remove', target_type: 'user', target_id: null, target_name: null,
-        details: { removed, requested: requested.length, ipBanned, scrubMessages: !!data.scrubMessages, reason } });
+      const summary = { removed, requested: requested.length, ipBanned, scrubMessages: !!data.scrubMessages, reason };
+      const accounts = targets.map(t => ({ id: t.id, username: t.username }));
+      for (const details of bulkRemoveDetails(summary, accounts)) {
+        _audit({ actor: socket.user, action: 'user_bulk_remove', target_type: 'user', target_id: null, target_name: null, details });
+      }
       for (const [, s] of io.sockets.sockets) { if (s.user && s.user.isAdmin) s.emit('users-bulk-removed', { removed, ids }); }
       console.log(`🧹 Admin ${socket.user.username} bulk-removed ${removed} user(s)${ipBanned ? ` and ${ipBanned} IP(s)` : ''}`);
       return cb({ ok: true, removed, total: requested.length, ipBanned });
@@ -838,6 +890,11 @@ module.exports = function register(socket, ctx) {
       db.prepare('DELETE FROM users WHERE id = ?').run(uid);
     });
 
+    // Their scrubbed messages stay with the moderators for the logging
+    // window; the account itself is gone at once.
+    const logged = scrubMessages
+      ? messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid).map(r => r.id))
+      : null;
     try {
       purge();
     } catch (err) {
@@ -855,6 +912,11 @@ module.exports = function register(socket, ctx) {
     }
 
     console.log(`🗑️  User self-deleted: "${userRow.username}" (id: ${uid}, scrub: ${scrubMessages})`);
+    // The account row is gone, but the log keeps its id and username, so it
+    // reads "bob deleted their own account" with both in the details too.
+    messageLog?.deleted(logged, { id: uid, username: socket.user.username }, 'account');
+    _audit({ actor: { id: uid, username: socket.user.username }, action: 'user_self_delete',
+      target_type: 'user', target_id: uid, details: { userId: uid, username: socket.user.username, scrubMessages } });
     cb({ success: true });
     socket.disconnect(true);
   });
@@ -906,6 +968,7 @@ module.exports = function register(socket, ctx) {
     }
 
     socket.emit('error-msg', `Gave ${targetUser.username} a ${durationMinutes} min timeout`);
+    notifyStaffOfTimeout(io, userHasPermission, { userId: data.userId, username: targetUser.username, minutes: durationMinutes, reason, by: socket.user });
     _audit({ actor: socket.user, action: 'user_mute',
       target_type: 'user', target_id: data.userId, target_name: targetUser.username,
       details: { durationMinutes, reason, channelCode: muteCode || null } });
@@ -1118,3 +1181,5 @@ module.exports = function register(socket, ctx) {
     socket.emit('ip-ban-list', rows);
   });
 };
+
+module.exports.bulkRemoveDetails = bulkRemoveDetails;

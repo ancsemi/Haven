@@ -1229,6 +1229,7 @@ _renderVoiceUsers(users, channelCode) {
     if (hasWebcam) {
       streamBadge += `<span class="voice-stream-badge webcam" title="${t('users.camera_on')}">📹</span>`;
     }
+    if (!isSelf && this.voice?.linkDown?.has(u.id)) streamBadge += `<button type="button" class="voice-link-badge" title="${this._escapeHtml(t('voice.link_down', { name: this._linkName(u.id) }))}">⚠️</button>`;
     if (isWatching) {
       const watchNames = watchingStreams.map(s => s.sharerName).join(', ');
       const watchCount = watchingStreams.length;
@@ -1297,6 +1298,11 @@ _renderVoiceUsers(users, channelCode) {
       this._showVoiceUserMenu(btn || item, userId, username);
     });
   });
+
+  el.querySelectorAll('.voice-link-badge').forEach(badge => badge.addEventListener('click', (e) => {
+    e.stopPropagation();
+    this._showVoiceLinkDetails(parseInt(badge.closest('.voice-user-item').dataset.userId));
+  }));
 
   // Bind LIVE badges: clicking restores a hidden stream tile
   el.querySelectorAll('.voice-stream-badge.live').forEach(badge => {

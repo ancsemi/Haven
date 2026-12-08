@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Haven</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.32.7123">
+  <link rel="stylesheet" href="/css/style.css?v=4.32.7801">
   <script src="/js/theme-compat.js?v=4.24.18"></script>
   <script src="/js/theme-init.js?v=4.27.771"></script>
 </head>
@@ -3588,7 +3588,6 @@
             <label class="select-row"><span data-i18n="settings.admin.automod_ban_at">Ban after</span><input type="number" class="settings-number-input" id="automod-ban-at" min="0" max="1000" step="1"></label>
             <label class="toggle-row" style="margin-top:6px"><span data-i18n="settings.admin.automod_ban_ip">Auto-bans also ban the IP</span><input type="checkbox" id="automod-ban-ip"></label>
             <small class="settings-hint" data-i18n="settings.admin.automod_ban_ip_hint">⚠️ Leave off unless you understand the risk. Shared and mobile-carrier addresses mean an IP ban can catch people who did nothing.</small>
-            <label class="select-row" style="margin-top:8px"><span data-i18n="settings.admin.automod_log_channel">Log to channel</span><input type="text" class="settings-text-input" id="automod-log-channel" data-i18n-placeholder="settings.admin.automod_log_channel_placeholder" placeholder="channel code (optional)" maxlength="8" style="max-width:9rem"></label>
 
             <small class="settings-group-label" style="margin-top:14px;display:block">📊 <span data-i18n="settings.admin.automod_activity_group">Recent activity</span></small>
             <div class="settings-btn-grid" style="margin-top:6px">
@@ -4070,11 +4069,13 @@
             <input type="number" id="deleted-retention-days" min="1" max="3650" value="7" class="settings-number-input">
           </label>
           <small class="settings-hint" data-i18n="settings.admin.deleted_retention_hint">Attachments from deleted messages and channels are held this long, then removed for good. This runs whether or not auto-cleanup is enabled (default 7).</small>
+          <small class="settings-hint" id="deleted-retention-logging-hint" style="display:none" data-i18n="settings.admin.logging.override_retention">Message logging overrides this option to match its setting</small>
           <label class="toggle-row">
             <span data-i18n="settings.admin.keep_self_destructed">Keep self-destructed attachments</span>
             <input type="checkbox" id="keep-self-destructed" checked>
           </label>
           <small class="settings-hint" data-i18n="settings.admin.keep_self_destructed_hint">On: when a self-destructing message expires, its files are held as long as other deleted files (set above), so a moderator can still recover something abusive. Off: they are deleted for good. Keep it on for community servers; small servers where everyone trusts each other may prefer off.</small>
+          <small class="settings-hint" id="keep-self-destructed-logging-hint" style="display:none" data-i18n="settings.admin.logging.override_keep">Message logging forces this option to be turned on</small>
           <button class="btn-sm btn-full btn-accent" id="run-cleanup-now-btn" style="margin-top:4px;">🧹 <span data-i18n="settings.admin.cleanup_run_btn">Run Cleanup Now</span></button>
         </div>
 
@@ -4091,6 +4092,35 @@
           <h5 class="settings-section-subtitle">📜 <span data-i18n="settings.admin.audit_log_title">Audit Log</span></h5>
           <small class="settings-hint" data-i18n="settings.admin.audit_log_hint">Track admin and moderator actions: channel changes, role updates, bans, kicks, server settings, and more.</small>
           <button class="btn-sm btn-full btn-accent" id="open-audit-log-btn" style="margin-top:6px;">📜 <span data-i18n="settings.admin.audit_log_btn">View Audit Log</span></button>
+        </div>
+
+        <!-- Logging: how long deleted and edited messages are kept (Admin only) -->
+        <div class="admin-settings" id="section-logging" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+          <h5 class="settings-section-subtitle">🗂️ <span data-i18n="settings.admin.logging.title">Logging</span></h5>
+          <small class="settings-hint" data-i18n="settings.admin.logging.hint">Haven can log additional information about certain events that occur. You may customize how long this additional information is kept before being automatically deleted.</small>
+          <label class="select-row" style="margin-top:8px">
+            <span data-i18n="settings.admin.logging.days">Deleted and edited messages (days)</span>
+            <input type="number" id="message-log-days" min="0" max="90" value="0" class="settings-number-input">
+          </label>
+          <small class="settings-hint" data-i18n="settings.admin.logging.days_hint">Any message sent by a user is logged when it is deleted or edited, including if the message is deleted by a moderator or in a bulk message delete. Every edit is kept, however many times the message is edited. When a user deletes their account, all their account info will be deleted with the exception of their messages, which will be retained by the duration configured above.</small>
+          <small class="settings-hint" data-i18n="settings.admin.logging.range_hint">0 turns logging off (the default), up to 90 days. DMs and group DMs are never logged.</small>
+        </div>
+
+        <!-- Message Logs: deleted and edited messages -->
+        <div class="admin-settings" id="section-message-logs" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+          <h5 class="settings-section-subtitle">💬 <span data-i18n="settings.admin.message_logs.title">Message Logs</span></h5>
+          <small class="settings-hint" data-i18n="settings.admin.message_logs.hint">Deleted and edited messages Haven is keeping under the Logging settings, with their attachments.</small>
+          <button class="btn-sm btn-full btn-accent" id="open-message-logs-btn" style="margin-top:6px;">💬 <span data-i18n="settings.admin.message_logs.open_btn">View Message Logs</span></button>
+        </div>
+
+        <!-- Events channel: every audit log entry posted as it happens (Admin only) -->
+        <div class="admin-settings" id="section-audit-events" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
+          <h5 class="settings-section-subtitle">📣 <span data-i18n="settings.admin.audit_events.title">Events channel</span></h5>
+          <small class="settings-hint" data-i18n="settings.admin.audit_events.hint">Post every audit log entry to a channel as it happens. Everyone who can read the channel sees every event, mod notes included, so pick a staff only channel.</small>
+          <label class="select-row" style="margin-top:8px">
+            <span data-i18n="settings.admin.audit_events.channel">Channel</span>
+            <select id="audit-events-channel"><option value="" data-i18n="settings.admin.audit_events.none">Off</option></select>
+          </label>
         </div>
       </div>
         </div><!-- /settings-body-admin -->
@@ -4606,8 +4636,11 @@
           <select id="audit-log-filter-action">
             <option value="" data-i18n="modals.audit_log.all_actions">All actions</option>
           </select>
-          <label class="organize-toolbar-label" data-i18n="modals.audit_log.filter_actor">Actor:</label>
-          <input type="text" id="audit-log-filter-actor" data-i18n-placeholder="settings.admin.whitelist_username_placeholder" placeholder="Username..." maxlength="40" style="width:140px">
+          <label class="organize-toolbar-label" data-i18n="modals.audit_log.filter_member">Member:</label>
+          <div class="member-lookup">
+            <input type="text" id="audit-log-filter-actor" data-i18n-placeholder="modals.audit_log.member_placeholder" placeholder="Name..." maxlength="40" autocomplete="off">
+          </div>
+          <label class="member-lookup-id"><input type="checkbox" id="audit-log-filter-id-only"> <span data-i18n="modals.audit_log.id_only">ID</span></label>
           <button class="btn-sm btn-accent" id="audit-log-refresh-btn">🔄 <span data-i18n="modals.audit_log.refresh">Refresh</span></button>
           <div class="organize-spacer"></div>
           <button class="btn-sm btn-accent" id="audit-log-export-btn">📥 <span data-i18n="modals.audit_log.export">Export JSON</span></button>
@@ -4618,6 +4651,39 @@
         <button class="btn-sm audit-log-load-more" id="audit-log-load-more" style="display:none" data-i18n="modals.audit_log.load_more">Load 50 More</button>
         <div class="modal-actions">
           <button class="btn-sm" id="close-audit-log-btn" data-i18n="modals.common.close">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="message-logs-modal" style="display:none">
+    <div class="modal modal-wide" style="width:860px">
+      <h3>💬 <span data-i18n="message_logs.title">Message Logs</span></h3>
+      <p class="modal-desc" data-i18n="message_logs.desc">Deleted and edited messages Haven is keeping for moderators.</p>
+      <div class="modal-flex-body">
+        <div class="audit-log-toolbar">
+          <select id="message-logs-kind">
+            <option value="all" data-i18n="message_logs.kind_all">Everything</option>
+            <option value="deleted" data-i18n="message_logs.kind_deleted">Message deletions</option>
+            <option value="edited" data-i18n="message_logs.kind_edited">Message edits</option>
+          </select>
+          <button class="btn-sm btn-accent" id="message-logs-refresh-btn">🔄 <span data-i18n="modals.audit_log.refresh">Refresh</span></button>
+          <div class="organize-spacer"></div>
+          <label class="organize-toolbar-label" data-i18n="modals.audit_log.filter_member">Member:</label>
+          <div class="member-lookup">
+            <input type="text" id="message-logs-member" data-i18n-placeholder="modals.audit_log.member_placeholder" placeholder="Name..." maxlength="40" autocomplete="off">
+          </div>
+          <label class="member-lookup-id"><input type="checkbox" id="message-logs-id-only"> <span data-i18n="modals.audit_log.id_only">ID</span></label>
+          <button class="btn-sm btn-danger" id="message-logs-wipe-btn" style="display:none">🧹 <span data-i18n="message_logs.wipe_btn">Wipe saved messages</span></button>
+        </div>
+        <div id="message-logs-linked" class="message-logs-linked" style="display:none">
+          <span data-i18n="message_logs.linked">Showing the messages from a link.</span>
+          <button class="btn-xs" id="message-logs-show-all" data-i18n="message_logs.show_all">Show everything</button>
+        </div>
+        <div id="message-logs-list" class="audit-log-list message-logs-list"></div>
+        <button class="btn-sm audit-log-load-more" id="message-logs-load-more" style="display:none" data-i18n="message_logs.load_more">Load more</button>
+        <div class="modal-actions">
+          <button class="btn-sm" id="close-message-logs-btn" data-i18n="modals.common.close">Close</button>
         </div>
       </div>
     </div>
@@ -5232,6 +5298,7 @@
         </svg>
       </div>
       <p class="modal-desc sd-desc" data-i18n="modals.self_destruct.hint">This message and all its attachments will automatically delete at the time listed below. Like any deleted message, its attachments stay recoverable by an admin for a short while.</p>
+      <p class="modal-desc sd-desc" id="sd-logging" style="display:none"></p>
       <div class="sd-row">
         <input type="text" id="sd-amount" class="settings-text-input sd-amount" inputmode="decimal" autocomplete="off" maxlength="7" data-i18n-aria-label="modals.self_destruct.amount_label" aria-label="How long until it deletes">
         <div class="tsm-meridiem" role="group" data-i18n-aria-label="modals.self_destruct.unit_label" aria-label="Unit">
@@ -5697,10 +5764,10 @@
   <script src="/js/theme.js?v=4.29.56"></script>
   <script src="/js/theme-gallery.js?v=4.26.1"></script>
   <script src="/js/notifications.js?v=4.23.7"></script>
-  <script src="/js/servers.js?v=4.31.7437"></script>
+  <script src="/js/servers.js?v=4.32.9"></script>
   <script src="/js/video-stall.js?v=4.31.0"></script>
   <script src="/js/voice-relay.js?v=4.31.0"></script>
-  <script src="/js/voice.js?v=4.31.0"></script>
+  <script src="/js/voice.js?v=4.32.12"></script>
   <script src="/js/modmode.js?v=4.21.0"></script>
   <script src="/js/e2e-group.js?v=4.21.0"></script>
   <script src="/js/e2e.js?v=4.21.0"></script>
@@ -5710,8 +5777,9 @@
   <!-- Shared with the server (push bodies use the same flattening). -->
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
-  <script type="module" src="/js/app.js?v=4.32.7122"></script>
-  <script src="/js/plugin-loader.js?v=4.31.2"></script>
+  <script src="/js/bot-parts.js?v=4.32.7800"></script>
+  <script type="module" src="/js/app.js?v=4.32.7801"></script>
+  <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>
 </body>

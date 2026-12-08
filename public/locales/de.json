@@ -506,6 +506,14 @@
     "pinned_by": "Angeheftet von {{user}}"
   },
   "voice": {
+    "link_down": "Keine Verbindung zu {{name}}. Sprache und Bildschirmfreigabe zwischen euch funktionieren eventuell nicht.",
+    "link_details": "Details",
+    "link_local": "Deine App konnte keine direkte Verbindung zu dieser Person aufbauen.",
+    "link_remote": "{{name}} meldet, dass keine Verbindung zu dir möglich ist.",
+    "link_state": "Verbindung: {{connection}}, ICE: {{ice}}, Signalisierung: {{signaling}}",
+    "link_routes": "Gefundene Netzwerkwege. Deine: {{mine}}. Gegenseite: {{theirs}}.",
+    "link_hint_no_turn": "Auf diesem Server ist kein Relay-Server (TURN) eingerichtet. Bitte eine Serveradministration, einen unter Einstellungen → Sprachchat und Verbindung hinzuzufügen.",
+    "link_hint_turn": "Ein Relay-Server (TURN) ist eingerichtet, die Verbindung ist trotzdem fehlgeschlagen. Bitte eine Serveradministration, ihn unter Einstellungen → Sprachchat und Verbindung zu testen. Auch eine strenge Firewall oder ein VPN auf einer Seite kann die Ursache sein.",
     "requesting_stream": "Stream wird angefordert…",
     "join": "🎤 Sprachchat beitreten",
     "join_ctx": "Sprachchat beitreten",
