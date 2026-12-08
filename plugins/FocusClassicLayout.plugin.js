@@ -2,7 +2,7 @@
  * @name Focus Classic Layout
  * @description The original desktop Focus view, picked in Settings, Layout: a rail with Server, DMs, Activity and You shows one list at a time beside the chat. Click the open tab again to hide the list. The pencil under the rail adds shortcuts such as Games, Search or Settings, and removes or reorders icons; dragging an icon also moves it. Alt+1 to Alt+9 open the icons in order.
  * @author Amni-Scient
- * @version 3.1.0
+ * @version 3.1.1
  */
 class FocusClassicLayout {
   start() {
@@ -326,7 +326,7 @@ FocusClassicLayout.YOU = Object.freeze([['#open-settings-btn', 'settings.title',
 FocusClassicLayout.CSS = `@font-face { font-family: 'Focus Archivo'; src: url('/fonts/archivo-var.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 html[data-focus-desktop="classic"] .focus-rail, html[data-focus-desktop="classic"] [data-haven-region="navigation-sidebar"], html[data-focus-desktop="classic"] [data-haven-region="channel-header"] { font-family: 'Focus Archivo', var(--font-main, system-ui), system-ui, sans-serif; }
 html[data-focus-desktop="classic"] .focus-rail { display: flex; flex-direction: column; flex: 0 0 77px; width: 77px; height: 100%; box-sizing: border-box; background: var(--bg-tertiary); border-inline-end: 1px solid var(--border); padding: 7px 0; z-index: 3; }
-html[data-focus-desktop="classic"] .fr-servers { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 0; scrollbar-width: none; }
+html[data-focus-desktop="classic"] .fr-servers { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 0; scrollbar-width: none; }
 html[data-focus-desktop="classic"] .fr-servers [data-haven-region="server-rail"] { display: flex !important; flex-direction: column !important; align-items: center !important; gap: 7px !important; width: 100% !important; height: auto !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; background: none !important; position: static !important; overflow: visible !important; }
 html[data-focus-desktop="classic"] .fr-servers [data-haven-region="server-list"] { display: flex !important; flex-direction: column !important; align-items: center; gap: 7px; width: 100%; height: auto !important; position: static !important; }
 html[data-focus-desktop="classic"] .fr-servers .server-separator { width: 32px !important; height: 2px !important; margin: 2px auto !important; }
