@@ -2879,6 +2879,14 @@
           </label>
           <p class="settings-hint" data-i18n="settings.debug_section.linux_x11_hint">Linux only. Runs Haven Desktop through X11 (XWayland) instead of native Wayland. Try it if the window flickers, which some Nvidia cards do on Wayland. In this mode screen sharing may only list some windows. Requires restart to take effect.</p>
         </div>
+
+        <div class="desktop-pref-row" id="pref-linux-software-draw-row" style="display:none">
+          <label class="toggle-row">
+            <input type="checkbox" id="pref-linux-software-draw">
+            <span class="toggle-label" data-i18n="settings.debug_section.linux_software_draw">Software drawing on Linux</span>
+          </label>
+          <p class="settings-hint" data-i18n="settings.debug_section.linux_software_draw_hint">Linux only. Draws the window without the graphics card while staying on native Wayland. Try it if the window flickers and you would rather not use X11 mode (turn X11 mode off first). Uses more processor, most of all during video and screen shares. Requires restart to take effect. (#5721)</p>
+        </div>
       </div>
 
         </div><!-- /settings-body-user -->
@@ -5778,7 +5786,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.32.7800"></script>
-  <script type="module" src="/js/app.js?v=4.32.7801"></script>
+  <script type="module" src="/js/app.js?v=4.32.7802"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

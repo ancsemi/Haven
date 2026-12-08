@@ -856,6 +856,7 @@ async _setupDesktopAppPrefs() {
   const unlimitFpsEl   = document.getElementById('pref-unlimit-frame-rate');
   const linuxVaapiEl   = document.getElementById('pref-linux-vaapi');
   const linuxX11El     = document.getElementById('pref-linux-x11');
+  const linuxSoftDrawEl = document.getElementById('pref-linux-software-draw');
   const versionEl = document.getElementById('desktop-version-info');
 
   if (startEl) { startEl.checked = !!prefs.startOnLogin; }
@@ -874,6 +875,7 @@ async _setupDesktopAppPrefs() {
   if (unlimitFpsEl) { unlimitFpsEl.checked = !!prefs.unlimitFrameRate; }
   if (linuxVaapiEl) { linuxVaapiEl.checked = !!prefs.linuxVaapiBypass; }
   if (linuxX11El)   { linuxX11El.checked   = !!prefs.linuxForceX11; }
+  if (linuxSoftDrawEl) { linuxSoftDrawEl.checked = !!prefs.linuxSoftwareDraw; }
 
   // Show desktop version
   if (versionEl && window.havenDesktop.getVersion) {
@@ -964,6 +966,18 @@ async _setupDesktopAppPrefs() {
     } catch (err) {
       console.warn('[Desktop] could not save the X11 setting', err);
       linuxX11El.checked = !linuxX11El.checked;
+    }
+  });
+
+  linuxSoftDrawEl?.addEventListener('change', async () => {
+    try {
+      const res = await window.havenDesktop.prefs.setLinuxSoftwareDraw(linuxSoftDrawEl.checked);
+      if (res?.requiresRestart) {
+        this._showToast?.(t('platform.desktop.software_draw_updated'), 'info');
+      }
+    } catch (err) {
+      console.warn('[Desktop] could not save the software drawing setting', err);
+      linuxSoftDrawEl.checked = !linuxSoftDrawEl.checked;
     }
   });
 },

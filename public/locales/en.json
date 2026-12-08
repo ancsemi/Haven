@@ -2321,6 +2321,8 @@
       "linux_vaapi": "Hardware video encoding on Linux (VA-API)",
       "linux_x11": "Run in X11 mode on Linux",
       "linux_x11_hint": "Linux only. Runs Haven Desktop through X11 (XWayland) instead of native Wayland. Try it if the window flickers, which some Nvidia cards do on Wayland. In this mode screen sharing may only list some windows. Requires restart to take effect.",
+      "linux_software_draw": "Software drawing on Linux",
+      "linux_software_draw_hint": "Linux only. Draws the window without the graphics card while staying on native Wayland. Try it if the window flickers and you would rather not use X11 mode (turn X11 mode off first). Uses more processor, most of all during video and screen shares. Requires restart to take effect. (#5721)",
       "linux_vaapi_hint": "Linux only. Lets Haven Desktop use your graphics card's VA-API video encoder for screen sharing even where Chromium's driver blocklist would not, including on Nvidia cards. It can lower CPU use while you share, but some drivers give black or broken video, so it is off by default. Requires restart to take effect."
     },
     "admin": {
@@ -4755,7 +4757,8 @@
       "vsync_updated": "GPU vsync setting updated. Restart Haven Desktop to apply.",
       "frame_cap_updated": "Frame-rate cap setting updated. Restart Haven Desktop to apply.",
       "vaapi_updated": "VA-API setting updated. Restart Haven Desktop to apply.",
-      "x11_updated": "X11 mode updated. Restart Haven Desktop to apply."
+      "x11_updated": "X11 mode updated. Restart Haven Desktop to apply.",
+      "software_draw_updated": "Software drawing updated. Restart Haven Desktop to apply."
     },
     "shortcuts": {
       "record": "Record",
