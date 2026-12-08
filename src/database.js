@@ -637,6 +637,15 @@ function initDatabase() {
   // reset back to their username. Without it the moderated user just renames
   // themselves again a minute later and the moderation action means nothing.
   addColumn('users', 'display_name_locked', "INTEGER DEFAULT 0");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS display_name_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      changed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_display_name_history_user ON display_name_history(user_id);
+  `);
 
   // ── Migration: avatar column ──────────────────────────────
   addColumn('users', 'avatar', "TEXT DEFAULT NULL");

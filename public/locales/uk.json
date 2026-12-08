@@ -1121,6 +1121,7 @@
     "message_btn": "Написати",
     "profile_roles_label": "Ролі",
     "member_since_label": "Учасник із",
+    "previously_known_as": "Раніше відомий як",
     "birthday_today": "{{date}} (сьогодні)",
     "birthday_in_days_one": "{{date}} (через {{count}} день)",
     "birthday_in_days_other": "{{date}} (через {{count}} дн.)",

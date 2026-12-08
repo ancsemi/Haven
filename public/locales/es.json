@@ -1121,6 +1121,7 @@
     "message_btn": "Mensaje",
     "profile_roles_label": "Roles",
     "member_since_label": "Miembro desde",
+    "previously_known_as": "Conocido anteriormente como",
     "birthday_today": "{{date}} (hoy)",
     "birthday_in_days_one": "{{date}} (en {{count}} día)",
     "birthday_in_days_other": "{{date}} (en {{count}} días)",

@@ -86,6 +86,7 @@ function createPostgresProfiles({ io, db, permissions, presence, channelMembers,
       const payload = {
         ...profile.profileCard(row, user.id, online),
         roles: profile.visibleProfileRoles(roles, seesHidden), badges, activity: null,
+        pastNames: await profile.pastNames(db, row.id),
       };
       socket.emit('user-profile', payload);
       cb(payload);

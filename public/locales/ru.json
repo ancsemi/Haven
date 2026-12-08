@@ -1121,6 +1121,7 @@
     "message_btn": "Сообщение",
     "profile_roles_label": "Роли",
     "member_since_label": "Участник с",
+    "previously_known_as": "Ранее известен как",
     "birthday_today": "{{date}} (сегодня)",
     "birthday_in_days_one": "{{date}} (через {{count}} дн.)",
     "birthday_in_days_other": "{{date}} (через {{count}} дн.)",

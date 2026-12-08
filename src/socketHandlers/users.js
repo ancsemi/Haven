@@ -321,6 +321,7 @@ module.exports = function register(socket, ctx) {
         ...card,
         roles: profile.visibleProfileRoles(roles, seesHidden),
         badges,
+        pastNames: await profile.pastNames(db, row.id),
         // Profile card shows game AND music on separate lines; the sidebar
         // collapses to one. Both read the same privacy-filtered object.
         activity: card.online && ctx.state?.activity
