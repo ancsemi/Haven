@@ -1686,9 +1686,20 @@ function initDatabase() {
     db.exec("CREATE INDEX IF NOT EXISTS idx_messages_channel_feed ON messages(channel_id, created_at, id) WHERE thread_id IS NULL");
     if (Date.now() - started > 2000) console.log(`[db] Built the message order index in ${Math.round((Date.now() - started) / 1000)}s (one time)`);
   }
+  // A first build reads every message once, before the server answers
+  // anyone. On a large server that is long enough to look like a hang, so it
+  // is announced before it starts.
+  const buildMessageIndex = (name, sql) => {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(name)) return;
+    const large = (db.prepare('SELECT MAX(id) AS top FROM messages').get().top || 0) > 250000;
+    if (large) console.log(`[db] Building a message index (${name}), one time. A large server can take a minute...`);
+    const started = Date.now();
+    db.exec(sql);
+    if (large) console.log(`[db] Built ${name} in ${Math.round((Date.now() - started) / 1000)}s`);
+  };
   // One member's messages: counting them (src/messageStats.js) and removing
   // or unlinking them when an account goes read this instead of every row.
-  db.exec("CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id) WHERE user_id IS NOT NULL");
+  buildMessageIndex('idx_messages_user', "CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id) WHERE user_id IS NOT NULL");
   // ── Migration: forum topics carry a title and tags ──────
   for (const col of [
     { name: 'title', sql: "ALTER TABLE messages ADD COLUMN title TEXT DEFAULT NULL" },
@@ -1709,7 +1720,7 @@ function initDatabase() {
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS idx_messages_destruct_at ON messages(destruct_at) WHERE destruct_at IS NOT NULL");
-  db.exec("CREATE INDEX IF NOT EXISTS idx_messages_burning ON messages(burning_started_at) WHERE burning_started_at IS NOT NULL");
+  buildMessageIndex('idx_messages_burning', "CREATE INDEX IF NOT EXISTS idx_messages_burning ON messages(burning_started_at) WHERE burning_started_at IS NOT NULL");
   // Silent messages: no sound, pop-up or push for anyone (src/silentMessages.js).
   addColumn('messages', 'silent', 'INTEGER NOT NULL DEFAULT 0');
   // Upload tags limited to a role (src/uploadTagRoles.js, #5751). No foreign
