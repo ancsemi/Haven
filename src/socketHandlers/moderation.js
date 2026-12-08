@@ -433,7 +433,13 @@ module.exports = function register(socket, ctx) {
       // Replace content + clear file metadata so attachments aren't shown.
       // edited_at gets set so the "edited" tag conveys the change. What
       // they said is kept for moderators as if it had been deleted.
-      const logged = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(data.userId).map(r => r.id));
+      // capture() also takes the replies under each message. Those belong to
+      // other members and stay as they are, so they are not logged as deleted.
+      const snapshot = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(data.userId).map(r => r.id));
+      const ownGroups = (snapshot?.groups || [])
+        .map(g => ({ ...g, rows: g.rows.filter(r => r.user_id === data.userId) }))
+        .filter(g => g.rows.length);
+      const logged = ownGroups.length ? { groups: ownGroups } : null;
       db.prepare(
         `UPDATE messages
          SET content = ?, original_name = NULL, edited_at = datetime('now')
