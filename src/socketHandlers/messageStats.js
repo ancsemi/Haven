@@ -67,6 +67,8 @@ module.exports = function register(socket, ctx) {
     const done = reply(callback);
     if (!socket.user) return;
     if (!isStaff()) return done({ error: 'You don\'t have permission to see this' });
+    // Counting up to a year of messages is heavy, so a bot cannot poll it hard.
+    if (ctx.floodCheck && ctx.floodCheck('message')) return done({ error: 'Slow down a moment' });
     const opts = data && typeof data === 'object' ? data : {};
     try {
       let channels = readableChannels();
