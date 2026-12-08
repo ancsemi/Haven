@@ -98,6 +98,13 @@ module.exports = function register(socket, ctx) {
 
   // Puts a form on the screen of the person who clicked. One at a time: a
   // new one replaces theirs. False when that connection is gone.
+  // A form's words are held to AutoMod like the bot's messages, whether a
+  // bot account or a webhook sent it. No AutoMod to ask means blocked.
+  function formBlocked(modal, channelId) {
+    const words = [modal.title, botComponents.plainText({ components: modal.components })].join('\n');
+    return !ctx.enforceAutomod || !!ctx.enforceAutomod(words, { surface: 'message', channelId, markdown: true });
+  }
+
   function showForm(click, modal) {
     const target = io.sockets.sockets.get(click.socketId);
     if (!target) return false;
@@ -171,6 +178,7 @@ module.exports = function register(socket, ctx) {
     if (answer && answer.type === 9) {
       const modal = botComponents.cleanModal(answer.data, maxChars());
       if (modal.error) return reply({ error: `The bot's form could not be shown: ${modal.error}` });
+      if (formBlocked(modal, click.channelId)) return reply({ error: 'That form was blocked' });
       showForm(click, modal);
     }
     reply({ ok: true });
@@ -194,11 +202,7 @@ module.exports = function register(socket, ctx) {
     } else {
       modal = botComponents.cleanModal(data, maxChars());
       if (modal.error) return reply({ error: modal.error });
-      // Held to AutoMod like the bot's messages.
-      const words = [modal.title, botComponents.plainText({ components: modal.components })].join('\n');
-      if (!ctx.enforceAutomod || ctx.enforceAutomod(words, { surface: 'message', channelId: click.channelId, markdown: true })) {
-        return reply({ error: 'That form was blocked' });
-      }
+      if (formBlocked(modal, click.channelId)) return reply({ error: 'That form was blocked' });
     }
     clicks.delete(data.interactionId);
     if (!showForm(click, modal)) return reply({ error: 'The person who clicked has left' });
