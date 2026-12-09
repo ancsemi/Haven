@@ -84,6 +84,7 @@ const modCases = require('../modCases');
 const { quietRecipients, pingedRecipients, defaultQuietRecipients } = require('../pushMutes');
 const registerForumUnread = require('./forumUnread');
 const registerThreadReadState = require('./threadReadState');
+const registerDmReceipts = require('./dmReceipts');
 const registerForumVotes = require('./forumVotes');
 const registerCalendar = require('./calendar');
 const registerForumPictureVotes = require('./forumPictureVotes');
@@ -2430,7 +2431,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       // official mode on, and what the server supports, for clients that talk
       // to servers of different versions.
       officialMode: highlights.officialMode(db, socket.user.id),
-      features: [...highlights.FEATURES, 'member_sessions', 'dm_storage', 'unicode_emoji_names']
+      features: [...highlights.FEATURES, 'member_sessions', 'dm_storage', 'unicode_emoji_names', 'dm_receipts', 'channel_read_receipts', 'seen_by_time']
     });
 
     // Send current voice counts for sidebar indicators.
@@ -2918,6 +2919,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerModCases(socket, ctx);
     registerForumUnread(socket, ctx);
     registerThreadReadState(socket, ctx);
+    registerDmReceipts(socket, ctx);
     registerForumVotes(socket, ctx);
     registerCalendar(socket, ctx);
     registerForumPictureVotes(socket, ctx);

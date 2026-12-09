@@ -1882,7 +1882,11 @@
       "official_style_off": "Wyłączone",
       "official_style_hint": "Jak dla Ciebie wyglądają wiadomości publikowane jako rola. Odznaka: nazwa roli obok wiadomości. Kolorowy tekst: tekst w kolorze roli, a ich seria wygląda jak jeden blok. Wyłączone: wyglądają jak każda inna wiadomość. Zapisywane na tym urządzeniu.",
       "official_mode": "Utrzymuj tryb oficjalny",
-      "official_mode_hint": "Każda wiadomość wysłana tam, gdzie możesz pisać jako Twoja rola, jest wysyłana jako oficjalna, dopóki tego nie wyłączysz. Megafon wysyła wtedy tylko następną wiadomość zwyczajnie. Zapisywane na Twoim koncie, więc działa na każdym urządzeniu."
+      "official_mode_hint": "Każda wiadomość wysłana tam, gdzie możesz pisać jako Twoja rola, jest wysyłana jako oficjalna, dopóki tego nie wyłączysz. Megafon wysyła wtedy tylko następną wiadomość zwyczajnie. Zapisywane na Twoim koncie, więc działa na każdym urządzeniu.",
+      "read_receipts": "Potwierdzenia odczytu w wiadomościach prywatnych i grupowych",
+      "read_receipts_hint": "Pokazuje Wysłano, Dostarczono i Wyświetlono pod ostatnią wiadomością w rozmowie prywatnej i pozwala członkom czatu grupowego zobaczyć, kto przeczytał Twoje wiadomości. Po wyłączeniu inni też nie zobaczą, kiedy przeczytasz ich wiadomości.",
+      "channel_receipts": "Potwierdzenia odczytu na kanałach",
+      "channel_receipts_hint": "Kliknij prawym przyciskiem własną wiadomość na kanale i wybierz Wyświetlili, aby zobaczyć, kto ją przeczytał i kiedy. Widać tylko osoby, które to włączyły, a włączenie tego pokaże także Ciebie przy ich wiadomościach."
     },
     "status_bar_section": {
       "title": "Pasek stanu",
@@ -4888,5 +4892,15 @@
     "title": "Co nowego w Haven {{version}}",
     "settings_hint": "W Ustawienia > Co nowego wybierasz, kiedy to się pokazuje.",
     "unavailable": "Informacje o wydaniu nie są dostępne na tym serwerze."
+  },
+  "dm_receipts": {
+    "sent": "Wysłano",
+    "delivered": "Dostarczono",
+    "seen": "Wyświetlono",
+    "seen_at": "Wyświetlono {{time}}",
+    "seen_by": "Wyświetlili",
+    "seen_by_none": "Nikt jeszcze tego nie widział",
+    "seen_by_more": "i inni",
+    "seen_by_failed": "Nie udało się wczytać, kto to widział"
   }
 }
