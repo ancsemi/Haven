@@ -21,6 +21,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ### Changed
 - Everything a bot sends in a DM or group chat is end to end encrypted, its embeds and components included, which now go inside the encrypted text instead of beside it, and its pictures, videos and files, which are refused at upload when they are not encrypted. Haven refuses anything else with an error telling the bot's author what to change. Clicks on a bot's buttons there, the forms it opens and the answers to them are encrypted between the person and the bot, and the app checks the embeds and forms with the same rules the server uses in a channel. Messages to a bot in a DM must be encrypted too, so a bot that has not published an encryption key cannot be messaged. A bot that sent plain DMs, or embeds beside its encrypted text, has to encrypt them now. See "Encryption for bots" in GUIDE.md.
 
+### Fixed
+- The voice relay's one-click install failed in Docker on a Synology NAS and other systems with an older Linux kernel ("npm error command sh -c node npm-scripts.mjs postinstall"). It now falls back to the ready-made build that runs there, as it already did on kernel 7 (#5997, reported by crptor).
+
 ## [4.32.0] - 2026-12-08
 
 ### Added
