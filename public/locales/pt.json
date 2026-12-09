@@ -1675,7 +1675,11 @@
       "dm_fullscreen": "Abrir DMs em tela cheia com um clique",
       "dm_fullscreen_hint": "Um clique abre a DM no painel inteiro em vez de uma janela flutuante. Um clique duplo abre a janela flutuante.",
       "hover_profile_card": "Mostrar cartão de perfil ao passar o mouse",
-      "hover_profile_card_hint": "Passar o mouse sobre um nome ou avatar mostra uma prévia rápida do perfil. Clicar abre o cartão completo de qualquer jeito."
+      "hover_profile_card_hint": "Passar o mouse sobre um nome ou avatar mostra uma prévia rápida do perfil. Clicar abre o cartão completo de qualquer jeito.",
+      "read_receipts": "Confirmações de leitura em DMs e grupos",
+      "read_receipts_hint": "Mostra Enviado, Entregue e Visto abaixo da sua última mensagem em uma DM e deixa os membros de um grupo verem quem leu suas mensagens. Se você desativar, os outros também deixam de ver quando você leu as deles.",
+      "channel_receipts": "Confirmações de leitura em canais",
+      "channel_receipts_hint": "Clique com o botão direito na sua própria mensagem em um canal e escolha Visto por para ver quem leu e quando. Só aparecem as pessoas que ativaram isso, e ao ativar você também aparece nas mensagens delas."
     },
     "status_bar_section": {
       "title": "Barra de status",
@@ -4377,5 +4381,15 @@
     "title": "Novidades do Haven {{version}}",
     "settings_hint": "Em Configurações > Novidades você escolhe quando isso aparece.",
     "unavailable": "As notas da versão não estão disponíveis neste servidor."
+  },
+  "dm_receipts": {
+    "sent": "Enviado",
+    "delivered": "Entregue",
+    "seen": "Visto",
+    "seen_at": "Visto {{time}}",
+    "seen_by": "Visto por",
+    "seen_by_none": "Ninguém viu ainda",
+    "seen_by_more": "e mais",
+    "seen_by_failed": "Não foi possível carregar quem viu"
   }
 }

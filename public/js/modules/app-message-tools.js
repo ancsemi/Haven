@@ -430,6 +430,7 @@ _showMessageContextMenu(e, msgEl) {
   const linkHref = link && /^https?:/i.test(link.href) ? link.href : null;
   const items = linkHref ? [`<button class="channel-ctx-item" data-action="copy-href">🔗 <span>${t('msg_toolbar.copy_link_address')}</span></button>`, '<hr class="channel-ctx-sep">'] : [];
   items.push(...(bar ? this._toolbarMenuItems(bar) : this._channelMenuItems(msgEl, msgId)));
+  items.push(...(this._seenByItem?.(msgEl) || []));
 
   const menu = document.createElement('div');
   menu.id = 'message-context-menu';
@@ -449,6 +450,7 @@ _showMessageContextMenu(e, msgEl) {
     if (!btn) return;
     const action = btn.dataset.action;
     this._hideMessageContextMenu();
+    if (action === 'seen-by') return void this._showSeenBy(msgId, e.clientX, e.clientY);
     if (bar && action !== 'copy-href') return void bar.querySelector(`[data-action="${action}"], [data-thread-action="${action}"]`)?.click();
     if (['reply', 'quote', 'thread'].includes(action) && this._channelBlocksPosting?.()) return this._showToast?.(t('thread_runtime.read_only_no_replies'), 'info');
     if (action === 'edit') {

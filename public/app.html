@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Haven</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.32.7803">
+  <link rel="stylesheet" href="/css/style.css?v=4.32.7804">
   <script src="/js/theme-compat.js?v=4.24.18"></script>
   <script src="/js/theme-init.js?v=4.27.771"></script>
 </head>
@@ -2116,6 +2116,16 @@
           <input type="checkbox" id="dm-fullscreen-default">
         </label>
         <small class="settings-hint" style="display:block;margin-bottom:6px" data-i18n="settings.chat_behavior.dm_fullscreen_hint">Single-click a DM to open it in the full pane instead of a floating PiP. Double-click opens the PiP.</small>
+        <label class="toggle-row">
+          <span data-i18n="settings.chat_behavior.read_receipts">Read receipts in DMs and group chats</span>
+          <input type="checkbox" id="read-receipts-toggle" checked>
+        </label>
+        <small class="settings-hint" style="display:block;margin-bottom:6px" data-i18n="settings.chat_behavior.read_receipts_hint">Shows Sent, Delivered and Seen under your last message in a DM, and lets group chat members see who has read your messages. Turning this off also stops others from seeing when you have read theirs.</small>
+        <label class="toggle-row">
+          <span data-i18n="settings.chat_behavior.channel_receipts">Read receipts in channels</span>
+          <input type="checkbox" id="channel-receipts-toggle">
+        </label>
+        <small class="settings-hint" style="display:block;margin-bottom:6px" data-i18n="settings.chat_behavior.channel_receipts_hint">Right-click your own channel message and pick Seen by to see who has read it, and when. Only people who turned this on are listed, and turning it on lists you for their messages too.</small>
         <label class="toggle-row">
           <span data-i18n="settings.chat_behavior.hover_profile_card">Show profile card on hover</span>
           <input type="checkbox" id="hover-profile-card" checked>

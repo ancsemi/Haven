@@ -2003,7 +2003,11 @@
       "official_style_off": "Off",
       "official_style_hint": "How messages posted as a role look to you. Badge: the role's name next to the message. Colored text: the text in the role's color, and a run of them reads as one block. Off: they look like any other message. Saved on this device.",
       "official_mode": "Keep official mode on",
-      "official_mode_hint": "Every message you send where you can post as your role goes out official, until you turn this off. The megaphone then sends just the next message plain. Saved to your account, so it follows you to every device."
+      "official_mode_hint": "Every message you send where you can post as your role goes out official, until you turn this off. The megaphone then sends just the next message plain. Saved to your account, so it follows you to every device.",
+      "read_receipts": "Read receipts in DMs and group chats",
+      "read_receipts_hint": "Shows Sent, Delivered and Seen under your last message in a DM, and lets group chat members see who has read your messages. Turning this off also stops others from seeing when you have read theirs.",
+      "channel_receipts": "Read receipts in channels",
+      "channel_receipts_hint": "Right-click your own channel message and pick Seen by to see who has read it, and when. Only people who turned this on are listed, and turning it on lists you for their messages too."
     },
     "status_bar_section": {
       "title": "Status Bar",
@@ -5496,5 +5500,15 @@
     "title": "What's new in Haven {{version}}",
     "settings_hint": "Settings > What's New picks which updates show this.",
     "unavailable": "The release notes aren't available on this server."
+  },
+  "dm_receipts": {
+    "sent": "Sent",
+    "delivered": "Delivered",
+    "seen": "Seen",
+    "seen_at": "Seen {{time}}",
+    "seen_by": "Seen by",
+    "seen_by_none": "Nobody has seen this yet",
+    "seen_by_more": "and more",
+    "seen_by_failed": "Could not load who saw this"
   }
 }

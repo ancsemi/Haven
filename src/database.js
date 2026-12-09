@@ -771,6 +771,24 @@ function initDatabase() {
     );
   `);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS dm_delivered (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      last_id INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (user_id, channel_id)
+    );
+    CREATE TABLE IF NOT EXISTS read_marks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      upto_id INTEGER NOT NULL,
+      read_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_read_marks_channel ON read_marks(channel_id, upto_id);
+    CREATE INDEX IF NOT EXISTS idx_read_marks_user ON read_marks(user_id, channel_id, id);
+  `);
+
   // ── Migration: per-thread read positions (#5641) ─────────
   // Which reply a person last saw in a thread, keyed by the parent message.
   // Forum topic cards use it for their unread dot, and because it lives on
