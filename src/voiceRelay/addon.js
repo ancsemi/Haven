@@ -56,7 +56,12 @@ function findNpmCli() {
   return candidates.find(p => p && /npm-cli\.js$/.test(p) && fs.existsSync(p)) || null;
 }
 
-const NEEDS_KERNEL6_RETRY = () => process.platform === 'linux' && Number(os.release().split('.')[0]) > 6;
+// mediasoup ships ready-made builds for Linux kernels 6 and 7 only. On any
+// other kernel (a Synology NAS runs 4.4 or 5.10) it tries to compile one, which
+// needs build tools Haven's Docker image does not have (#5997). On kernel 7 its
+// build can need newer system libraries than the image has (#5845). The kernel
+// 6 build runs on all of them, so that is the one to fall back to.
+const NEEDS_KERNEL6_RETRY = () => process.platform === 'linux' && Number(os.release().split('.')[0]) !== 6;
 
 const clean = (line) => String(line).replace(/\x1b\[[0-9;]*m/g, '').trim();
 
@@ -135,10 +140,10 @@ function install(onLine = () => {}) {
     const first = await runNpm(npmCli, {}, onLine);
     if (first.code === 0 && loadMediasoup()) return { ok: true };
 
-    // A kernel newer than 6 gets a build that may need newer system libraries
-    // than this system has. Try the kernel 6 one before giving up (#5845).
+    // No ready-made build that runs here: try the kernel 6 one before giving
+    // up (#5845, #5997).
     if (!NEEDS_KERNEL6_RETRY()) return { error: failureText(first) };
-    onLine('That build does not run on this system. Trying the one for older systems...');
+    onLine('That did not work here. Trying the ready-made build that runs on most systems...');
     const shim = path.join(__dirname, 'kernel6Shim.js').replace(/[\\"]/g, '\\$&');
     const options = [process.env.NODE_OPTIONS, `--require "${shim}"`].filter(Boolean).join(' ');
     const second = await runNpm(npmCli, { NODE_OPTIONS: options }, onLine);
