@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
-## [4.32.0] - Unreleased
+## [4.32.0] - 2026-12-08
 
 ### Added
 - Custom emojis uploaded from a browser with fingerprinting protection (LibreWolf, Mullvad, Firefox with resistFingerprinting) no longer come out as colored noise. The browser scrambles the cropped picture, so Haven now notices and uploads the picture whole instead (#5983).
@@ -52,6 +52,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The Threads list titles each thread with its topic, with the author and reply count underneath (thanks Amnibro).
 
 ### Fixed
+- Security: the Events channel shows text a member wrote (a ban appeal, a note, a display name) as plain text. A web address in it used to become a live link, and a picture address was loaded for everyone reading the channel.
+- Security: updated the websocket library again after a new advisory (a connection could be made to use up memory with a flood of pings).
+- Security: a form sent by a webhook is checked by AutoMod, as a bot account's form already was.
+- A ban that replaces someone's messages with a placeholder listed other members' replies to those messages as deleted in the Message Logs, although they were still there.
+- A channel the admin muted by default still lit the dot on its category or parent channel and the mentions button for members who had not changed it.
+- Turning a channel's Calendar switch on or off said "undefined enabled for this channel".
+- A member in a timeout could still answer a calendar event, which put their name in front of the channel.
+- On servers with more than ten million messages, message ids in the audit log could be mistaken for channel codes and hidden, which broke the Events channel post for that entry.
+- Updating a server with a great many messages builds two indexes on first start. The log now says so before it begins, so the wait does not look like a hang.
+- The message activity count for bots and staff is rate limited, so polling it cannot slow the server down.
+- Focus Classic layout: a long server list no longer squeezes the Server, DMs, Activity and You tabs under it.
 - Link previews show a page's title and description as written. An apostrophe inside a quoted description cut it short ("Don't stop" came out as "Don"), a page title showed `&amp;` or `&rsquo;` instead of the character, emoji written as codes came out wrong, and pages in Shift_JIS, EUC-KR or Windows-1252 came out garbled (thanks thegruber for the report, #5994).
 - An @ in the middle of a word no longer opens the mention list, so typing something like an email address and pressing Enter does not swap part of it for a member's name. Escape, or a click anywhere else, now closes the list for good until you type a new @; it used to come straight back on the next letter.
 - Security: updated the pattern-matching and live connection libraries to their latest patch releases after new advisories.
