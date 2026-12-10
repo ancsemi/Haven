@@ -9,16 +9,34 @@
 
 const ITEM_RE = /^([ \t]*)([-*+]|\d+\.)([ \t]+)(.*)$/;
 
-// Replaces text in the box the way typing would.
+// Keeps the caret's line in view. The boxes resize themselves on input, and
+// that leaves an edit made from a key handler scrolled to the top.
+function revealCaret(ta) {
+  const caret = ta.selectionEnd;
+  if (caret >= ta.value.length) { ta.scrollTop = ta.scrollHeight; return; }
+  const lineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  const lineTop = (ta.value.slice(0, caret).split('\n').length - 1) * lineHeight;
+  if (lineTop < ta.scrollTop) ta.scrollTop = lineTop;
+  else if (lineTop + lineHeight > ta.scrollTop + ta.clientHeight) ta.scrollTop = lineTop + lineHeight - ta.clientHeight;
+}
+
+// Replaces text in the box the way typing would, so Ctrl+Z undoes it. If the
+// browser's edit leaves anything other than exactly that change, the box is
+// set to what it should hold: a list key must never take other text with it.
 function replaceRange(ta, start, end, text) {
+  const expected = ta.value.slice(0, start) + text + ta.value.slice(end);
   ta.focus();
   ta.setSelectionRange(start, end);
   let done = false;
-  try { done = document.execCommand('insertText', false, text); } catch { done = false; } // older engines: fall back below
-  if (!done) {
-    ta.setRangeText(text, start, end, 'end');
+  try {
+    done = text ? document.execCommand('insertText', false, text) : document.execCommand('delete', false);
+  } catch { done = false; } // older engines: fall back below
+  if (!done || ta.value !== expected) {
+    ta.value = expected;
+    ta.setSelectionRange(start + text.length, start + text.length);
     ta.dispatchEvent(new Event('input', { bubbles: true }));
   }
+  revealCaret(ta);
 }
 
 function lineAround(ta) {
@@ -81,6 +99,7 @@ _composerListKey(e, ta) {
     replaceRange(ta, line.start, line.end, newLine);
     const pos = line.start + Math.max(newIndent.length + newMarker.length + gap.length, caretInBody + (newLine.length - line.text.length));
     ta.setSelectionRange(pos, pos);
+    revealCaret(ta);
     return true;
   }
   if (!indent) return true; // already at the top level; Shift+Tab stays put
@@ -90,6 +109,7 @@ _composerListKey(e, ta) {
   replaceRange(ta, line.start, line.end, newLine);
   const pos = line.start + Math.max(newIndent.length + newMarker.length + gap.length, caretInBody + (newLine.length - line.text.length));
   ta.setSelectionRange(pos, pos);
+  revealCaret(ta);
   return true;
 },
 
