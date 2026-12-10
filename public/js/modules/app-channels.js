@@ -775,7 +775,10 @@ _renderChannels() {
     // Organize Channels button (admin only)
     document.getElementById('organize-channels-btn')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this._openOrganizeModal(null, true); // server-level mode
+      // People who may change the layout get the Channel Manager, which links
+      // to sorting; everyone else keeps the Organize window.
+      if (this._canUseChannelManager()) this._openChannelManager();
+      else this._openOrganizeModal(null, true); // server-level mode
     });
     // Sub-channel subscriptions panel button
     document.getElementById('sub-channel-panel-btn')?.addEventListener('click', (e) => {

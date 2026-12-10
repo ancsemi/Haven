@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 
 ### Added
+- Manage channels: one window for moving, tagging and ordering channels. Tick as many channels as you like (Shift+click ticks a range), then move them under another channel or to the top level, give them a tag or remove it, and move them up or down. Nothing changes for anyone until you press Save, and then it all saves at once. Open it from a channel's ⋯ menu or the 📋 button above the channel list; its Sorting button opens the sorting options.
 - Settings pages list their sections in the menu. Picking a page such as Safety or People & roles opens a short list under it (Moderation, Security, Auto-Mod, Mod Mode); clicking one jumps to it, and the list marks the section you are reading. On a phone the list is a second row under the pages.
 - Settings > Debug has a "Software drawing on Linux" switch for Haven Desktop on Linux (#5721): it draws the window without the graphics card while staying on native Wayland, to try if the window flickers and you would rather not use X11 mode. Off by default, uses more processor, and needs the next Haven Desktop version.
 - Profile cards show a collapsed "Previously Known As" section with a member's last five display names, so someone who renames stays recognizable. A name a moderator replaced is not listed, and neither is one that matches the blocked names list (thanks Amnibro, #5974).
@@ -19,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - A bot account's buttons, dropdowns, widgets and forms work in DMs and group chats with it, as they do in a channel, end to end encrypted, and it can send ephemeral messages there too. Its embeds already showed in DMs, but nothing on them could be clicked. A bot that has published its encryption keys can be picked when starting a group or adding people to one. Bots can also send ephemeral replies in threads and forum topics now, a webhook with `thread_id` and a bot account with `send-thread-message`.
 
 ### Changed
+- The channel ⋯ menu is shorter. Organize, Move to and Promote to Channel are replaced by Manage channels, and Channel Type, Channel Functions, Roles, Webhooks and Merge into are grouped under Channel settings.
 - Everything a bot sends in a DM or group chat is end to end encrypted, its embeds and components included, which now go inside the encrypted text instead of beside it, and its pictures, videos and files, which are refused at upload when they are not encrypted. Haven refuses anything else with an error telling the bot's author what to change. Clicks on a bot's buttons there, the forms it opens and the answers to them are encrypted between the person and the bot, and the app checks the embeds and forms with the same rules the server uses in a channel. Messages to a bot in a DM must be encrypted too, so a bot that has not published an encryption key cannot be messaged. A bot that sent plain DMs, or embeds beside its encrypted text, has to encrypt them now. See "Encryption for bots" in GUIDE.md.
 
 ### Fixed

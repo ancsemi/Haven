@@ -13,7 +13,7 @@ import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
 import DraftMethods from './modules/app-drafts.js?v=4.29.94';
 import WhatsNewMethods from './modules/app-whats-new.js?v=4.27.25';
 import ComposerListMethods from './modules/app-composer-lists.js?v=4.33.7900';
-import ChannelMenuMethods from './modules/app-channel-menu.js?v=4.32.7';
+import ChannelMenuMethods from './modules/app-channel-menu.js?v=4.33.7901';
 import VoiceControlMethods from './modules/app-voice-controls.js?v=4.32.12';
 import MediaGalleryMethods from './modules/app-media-gallery.js?v=4.31.59';
 import MessageActionMethods from './modules/app-message-actions.js?v=4.32.7600';
@@ -40,11 +40,12 @@ import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.32.7313';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
 import ContextMethods  from './modules/app-context.js?v=4.32.7600';
-import ChannelMethods  from './modules/app-channels.js?v=4.32.7702';
-import ChannelContextMethods from './modules/app-channel-context.js?v=4.31.795';
+import ChannelMethods  from './modules/app-channels.js?v=4.33.7901';
+import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
-import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.29.66';
+import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
 import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
+import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.33.7901';
 import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.32.7804';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
@@ -525,6 +526,7 @@ class HavenApp {
     this._initMoveMessages();
     this._initMoveToThread();
     this._initChannelMerge();
+    this._initChannelManager();
     this._initUnthread();
 
     // CSP-safe image error handling (no inline onerror attributes)
@@ -660,6 +662,7 @@ Object.assign(HavenApp.prototype,
   ChannelContextMethods,
   ChannelOrganizeMethods,
   ChannelMergeMethods,
+  ChannelManagerMethods,
   ChannelUnreadMethods,
   MessageMethods,
   LinkPreviewMethods,

@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Haven</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.32.7803">
+  <link rel="stylesheet" href="/css/style.css?v=4.33.7901">
   <script src="/js/theme-compat.js?v=4.24.18"></script>
   <script src="/js/theme-init.js?v=4.27.771"></script>
 </head>
@@ -4910,10 +4910,9 @@
     <button class="channel-ctx-item mod-only" data-action="rename-channel">✏️ <span data-i18n="context_menu.channel.rename">Rename Channel</span></button>
     <button class="channel-ctx-item mod-only" data-action="create-sub-channel">📁 <span data-i18n="context_menu.channel.create_sub">Create Sub-channel</span></button>
     <hr class="channel-ctx-sep admin-only">
-    <button class="channel-ctx-item admin-only" data-action="organize" style="display:none">📋 <span data-i18n="context_menu.channel.organize">Organize</span></button>
-    <button class="channel-ctx-item admin-only" data-action="move-to-parent" style="display:none">📦 <span data-i18n="context_menu.channel.move_to">Move to…</span></button>
-    <button class="channel-ctx-item admin-only" data-action="merge-channel" style="display:none">🔀 <span data-i18n="context_menu.channel.merge">Merge into…</span></button>
-    <button class="channel-ctx-item admin-only" data-action="promote-channel" style="display:none">⬆️ <span data-i18n="context_menu.channel.promote">Promote to Channel</span></button>
+    <button class="channel-ctx-item" data-action="manage-channels" style="display:none">🗂️ <span data-i18n="context_menu.channel.manage_channels">Manage channels</span></button>
+    <button class="channel-ctx-item" data-action="channel-settings" style="display:none">🛠️ <span data-i18n="context_menu.channel.settings">Channel settings</span> <span class="cfn-arrow">▶</span></button>
+    <div id="channel-settings-group" class="channel-ctx-group" style="display:none">
     <button class="channel-ctx-item" data-action="channel-type" style="display:none">🏷️ <span data-i18n="context_menu.channel.type">Channel Type</span> <span class="ct-ctx-current"></span></button>
     <button class="channel-ctx-item admin-only" data-action="channel-functions">⚙️ <span data-i18n="context_menu.channel.functions">Channel Functions</span> <span class="cfn-arrow">▶</span></button>
     <div id="channel-functions-panel" class="channel-functions-panel" style="display:none">
@@ -5039,6 +5038,8 @@
     </div>
     <button class="channel-ctx-item admin-only" data-action="channel-roles">👑 <span data-i18n="context_menu.channel.roles">Roles</span></button>
     <button class="channel-ctx-item admin-only" data-action="webhooks">🤖 <span data-i18n="context_menu.channel.webhooks">Webhooks</span></button>
+    <button class="channel-ctx-item admin-only" data-action="merge-channel" style="display:none">🔀 <span data-i18n="context_menu.channel.merge">Merge into…</span></button>
+    </div>
     <hr class="channel-ctx-sep admin-only">
     <button class="channel-ctx-item admin-only danger" data-action="delete">🗑️ <span data-i18n="context_menu.channel.delete">Delete Channel</span></button>
   </div>
@@ -5065,6 +5066,41 @@
   </div>
 
   <!-- Organize Sub-channels Modal -->
+  <!-- Channel Manager (app-channel-manager.js): move, tag and order many channels, saved together -->
+  <div class="modal-overlay" id="channel-manager-modal" style="display:none">
+    <div class="modal cm-modal">
+      <h3 class="cm-title">🗂️ <span data-i18n="channel_manager.title">Manage channels</span></h3>
+      <p class="modal-desc" data-i18n="channel_manager.desc">Tick channels, then move, tag or reorder them. Nobody sees a change until you press Save.</p>
+      <div class="cm-toolbar">
+        <input type="search" id="cm-filter" class="cm-filter" autocomplete="off" data-i18n-placeholder="channel_manager.filter" placeholder="Find a channel or tag">
+        <button class="btn-sm" id="cm-select-shown" data-i18n="channel_manager.select_shown">Tick all shown</button>
+        <button class="btn-sm" id="cm-clear" data-i18n="channel_manager.clear">Untick all</button>
+      </div>
+      <p class="cm-hint" id="cm-sort-hint" style="display:none"></p>
+      <div id="cm-list" class="cm-list" role="listbox" aria-multiselectable="true"></div>
+      <div class="cm-actions" id="cm-actions">
+        <span class="cm-count" id="cm-count"></span>
+        <select id="cm-move" class="organize-select" data-i18n-title="channel_manager.move_title" title="Move the ticked channels"></select>
+        <span class="cm-tag-group">
+          <input type="text" id="cm-tag" class="organize-tag-input" maxlength="30" list="cm-tag-suggestions" autocomplete="off" data-i18n-placeholder="channel_manager.tag_placeholder" placeholder="Tag">
+          <datalist id="cm-tag-suggestions"></datalist>
+          <button class="btn-sm" id="cm-tag-apply" data-i18n="channel_manager.tag_apply">🏷️ Tag</button>
+          <button class="btn-sm" id="cm-tag-remove" data-i18n="channel_manager.tag_remove">Remove tag</button>
+        </span>
+        <span class="cm-order">
+          <button class="btn-sm" id="cm-up" data-i18n-title="channel_manager.up" title="Move up" aria-label="Move up">⬆</button>
+          <button class="btn-sm" id="cm-down" data-i18n-title="channel_manager.down" title="Move down" aria-label="Move down">⬇</button>
+        </span>
+      </div>
+      <div class="cm-footer">
+        <button class="btn-sm" id="cm-sorting" data-i18n="channel_manager.sorting">Sorting…</button>
+        <span class="cm-status" id="cm-status"></span>
+        <button class="btn-sm" id="cm-cancel" data-i18n="modals.common.cancel">Cancel</button>
+        <button class="btn-sm btn-accent" id="cm-save" data-i18n="channel_manager.save">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="organize-modal" style="display:none">
     <div class="modal" style="width:500px">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
@@ -5113,18 +5149,6 @@
         <button class="btn-sm btn-accent" id="organize-done-btn" data-i18n="modals.common.done">Done</button>
       </div>
       </div><!-- /modal-flex-body -->
-    </div>
-  </div>
-
-  <!-- Move Channel Picker Modal -->
-  <div class="modal-overlay" id="reparent-modal" style="display:none">
-    <div class="modal" style="max-width:380px">
-      <h3 id="reparent-modal-title">📦 <span data-i18n="modals.move_channel.title">Move Channel</span></h3>
-      <p class="modal-desc" id="reparent-modal-desc"></p>
-      <div id="reparent-channel-list" class="organize-list" style="max-height:300px;overflow-y:auto"></div>
-      <div class="modal-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
-        <button class="btn-sm" id="reparent-cancel-btn" data-i18n="modals.common.cancel">Cancel</button>
-      </div>
     </div>
   </div>
 
@@ -5786,7 +5810,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.32.7800"></script>
-  <script type="module" src="/js/app.js?v=4.33.7900"></script>
+  <script type="module" src="/js/app.js?v=4.33.7901"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>
