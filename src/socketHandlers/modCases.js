@@ -1,166 +1,106 @@
 'use strict';
 
-// Warnings, notes and the moderation history (src/modCases.js, #5759).
-
+// Warnings, notes and moderation history (src/modCases.js, #5759).
 const modCases = require('../modCases');
 const { isInt } = require('./helpers');
+const createModerationEvents = require('./moderationEvents');
 
-module.exports = function register(socket, ctx) {
-  const { io, db, userHasPermission, getUserEffectiveLevel, logAudit } = ctx;
-  const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
+const MODERATE = ['kick_user', 'mute_user', 'ban_user'];
 
-  // Anyone who can kick, mute or ban members can warn them and keep notes.
-  // Any error denies.
-  const can = (perms) => {
+module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
+  const { event, audit, notify } = createModerationEvents(socket, ctx, on);
+  const failure = error => done => done({ ok: false, error });
+
+  function* outranks(access, target) {
+    if (!target || target.is_admin) return false;
+    if (access.isAdmin) return true;
     try {
-      if (socket.user.isAdmin) return true;
-      return perms.some(p => userHasPermission(socket.user.id, p));
+      const myLevel = yield access.level(socket.user.id);
+      return myLevel > (yield access.level(target.id));
     } catch (err) {
-      console.warn('[mod-cases] permission check failed:', err.message);
-      return false;
-    }
-  };
-  const canModerate = () => can(['kick_user', 'mute_user', 'ban_user']);
-  const canView = () => can(['kick_user', 'mute_user', 'ban_user', 'view_audit_log']);
-  const canRevoke = () => can(['ban_user']);
-
-  // Nobody acts on someone at or above their own level; admins can act on
-  // anyone but another admin. Any error denies.
-  const outranks = (targetId) => {
-    try {
-      const target = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(targetId);
-      if (!target) return false;
-      if (target.is_admin) return false;
-      if (socket.user.isAdmin) return true;
-      return getUserEffectiveLevel(socket.user.id) > getUserEffectiveLevel(targetId);
-    } catch (err) {
+      if (ctx.db.kind === 'postgres') throw err;
       console.warn('[mod-cases] rank check failed:', err.message);
       return false;
     }
-  };
+  }
 
-  const targetOf = (data) => {
-    const userId = data && isInt(data.userId) ? data.userId : null;
-    if (!userId || userId === socket.user.id) return null;
-    return db.prepare('SELECT id, username, COALESCE(display_name, username) AS name FROM users WHERE id = ?').get(userId) || null;
-  };
-
-  socket.on('warn-user', (data, cb) => {
-    const done = reply(cb);
-    if (!socket.user) return;
-    if (!canModerate()) return done({ ok: false, error: 'You don\'t have permission to warn members' });
-    const target = targetOf(data);
-    if (!target) return done({ ok: false, error: 'Member not found' });
-    if (!outranks(target.id)) return done({ ok: false, error: 'You can\'t warn someone at or above your own rank' });
-    const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 500) : '';
-    if (!reason) return done({ ok: false, error: 'A warning needs a reason' });
-    const severity = isInt(data.severity) ? Math.max(0, Math.min(10, data.severity)) : 1;
-    try {
-      const id = modCases.add(db, { userId: target.id, actor: socket.user, type: 'warn', reason, severity });
-      logAudit?.({ actor: socket.user, action: 'user_warn', target_type: 'user', target_id: target.id,
-        target_name: target.username, details: { reason, severity, caseId: id } });
-      const created = modCases.get(db, id);
-      for (const [, s] of io.sockets.sockets) {
-        if (s.user && s.user.id === target.id) s.emit('mod-warning', { id, reason, createdAt: created && created.created_at });
-      }
-      done({ ok: true, id, points: modCases.points(db, target.id) });
-    } catch (err) {
-      console.warn('[mod-cases] warn failed:', err.message);
-      done({ ok: false, error: 'Could not save the warning' });
+  function* add(tx, access, data, reply, warning) {
+    const refuse = error => reply({ ok: false, error });
+    if (!(yield* access.can(...MODERATE))) {
+      return refuse(warning ? "You don't have permission to warn members" : "You don't have permission to add notes");
     }
-  });
-
-  socket.on('add-mod-note', (data, cb) => {
-    const done = reply(cb);
-    if (!socket.user) return;
-    if (!canModerate()) return done({ ok: false, error: 'You don\'t have permission to add notes' });
-    const target = targetOf(data);
-    if (!target) return done({ ok: false, error: 'Member not found' });
-    if (!outranks(target.id)) return done({ ok: false, error: 'You can\'t add notes on someone at or above your own rank' });
-    const text = typeof data.text === 'string' ? data.text.trim().slice(0, 500) : '';
-    if (!text) return done({ ok: false, error: 'The note is empty' });
-    try {
-      const id = modCases.add(db, { userId: target.id, actor: socket.user, type: 'note', reason: text });
-      // The log hides this row from the member it is about (get-audit-log).
-      logAudit?.({ actor: socket.user, action: 'user_note', target_type: 'user', target_id: target.id,
-        target_name: target.username, details: { note: text, caseId: id } });
-      done({ ok: true, id });
-    } catch (err) {
-      console.warn('[mod-cases] note failed:', err.message);
-      done({ ok: false, error: 'Could not save the note' });
+    const userId = data?.userId;
+    if (!isInt(userId) || !userId || userId === socket.user.id) return refuse('Member not found');
+    // Warnings for one member each return their new points total. Make a
+    // competing writer wait for the first commit before it needs to retry.
+    const lock = tx.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
+    const target = yield tx.prepare('SELECT id, username, is_admin FROM users WHERE id = ?' + lock).get(userId);
+    if (!target) return refuse('Member not found');
+    if (!(yield* outranks(access, target))) {
+      return refuse(warning ? "You can't warn someone at or above your own rank" : "You can't add notes on someone at or above your own rank");
     }
-  });
+    const input = warning ? data.reason : data.text;
+    const reason = typeof input === 'string' ? input.trim().slice(0, 500) : '';
+    if (!reason) return refuse(warning ? 'A warning needs a reason' : 'The note is empty');
+    const severity = warning ? (isInt(data.severity) ? Math.max(0, Math.min(10, data.severity)) : 1) : 0;
+    const id = yield modCases.add(tx, { userId, actor: socket.user, type: warning ? 'warn' : 'note', reason, severity });
+    yield audit(tx, { action: warning ? 'user_warn' : 'user_note', target_id: userId, target_name: target.username,
+      details: warning ? { reason, severity, caseId: id } : { note: reason, caseId: id } });
+    if (!warning) return reply({ ok: true, id });
 
-  // A member may ask for their own history (no notes, no names); otherwise
-  // it takes a moderator.
-  socket.on('get-mod-history', (data, cb) => {
-    const done = reply(cb);
-    if (!socket.user) return;
-    const userId = data && isInt(data.userId) ? data.userId : null;
-    if (!userId) return done({ ok: false, error: 'Member not found' });
+    const created = yield modCases.get(tx, id);
+    const points = yield modCases.points(tx, userId);
+    const done = reply({ ok: true, id, points });
+    return () => {
+      notify(userId, 'mod-warning', { id, reason, createdAt: created && created.created_at });
+      done();
+    };
+  }
+  event('warn-user', (tx, access, data, reply) => add(tx, access, data, reply, true),
+    { onError: failure('Could not save the warning') });
+  event('add-mod-note', (tx, access, data, reply) => add(tx, access, data, reply, false),
+    { onError: failure('Could not save the note') });
+
+  event('get-mod-history', function* (tx, access, data, reply) {
+    const userId = data?.userId;
+    if (!isInt(userId) || !userId) return reply({ ok: false, error: 'Member not found' });
     const self = userId === socket.user.id;
-    if (!self && !canView()) return done({ ok: false, error: 'You don\'t have permission to see this' });
-    try {
-      done({
-        ok: true,
-        cases: modCases.list(db, userId, { forSelf: self }),
-        points: modCases.points(db, userId),
-        pointsDays: modCases.POINTS_DAYS,
-        canAdd: !self && canModerate(),
-        canRevoke: !self && canRevoke(),
-      });
-    } catch (err) {
-      console.warn('[mod-cases] history failed:', err.message);
-      done({ ok: false, error: 'Could not load the history' });
+    if (!self && !(yield* access.can(...MODERATE, 'view_audit_log'))) {
+      return reply({ ok: false, error: "You don't have permission to see this" });
     }
-  });
+    return reply({
+      ok: true,
+      cases: yield modCases.list(tx, userId, { forSelf: self }),
+      points: yield modCases.points(tx, userId),
+      pointsDays: modCases.POINTS_DAYS,
+      canAdd: !self && (yield* access.can(...MODERATE)),
+      canRevoke: !self && (yield* access.can('ban_user')),
+    });
+  }, { readOnly: true, onError: failure('Could not load the history') });
 
-  socket.on('revoke-mod-case', (data, cb) => {
-    const done = reply(cb);
-    if (!socket.user) return;
-    if (!canRevoke()) return done({ ok: false, error: 'You don\'t have permission to revoke records' });
-    const id = data && isInt(data.id) ? data.id : null;
-    const row = id ? modCases.get(db, id) : null;
-    if (!row) return done({ ok: false, error: 'Record not found' });
-    if (row.user_id === socket.user.id) return done({ ok: false, error: 'You can\'t revoke your own record' });
-    // The same lines as giving one: not on someone at or above your rank, and
-    // not a record placed by the admin or by someone at or above your rank.
-    if (!outranks(row.user_id)) return done({ ok: false, error: 'You can\'t revoke records of someone at or above your own rank' });
-    if (!socket.user.isAdmin && row.actor_id && row.actor_id !== socket.user.id) {
-      const placer = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(row.actor_id);
-      if (placer && (placer.is_admin || getUserEffectiveLevel(row.actor_id) >= getUserEffectiveLevel(socket.user.id))) {
-        return done({ ok: false, error: 'You can\'t revoke a record placed by someone of equal or higher rank' });
+  event('revoke-mod-case', function* (tx, access, data, reply) {
+    const refuse = error => reply({ ok: false, error });
+    if (!(yield* access.can('ban_user'))) return refuse("You don't have permission to revoke records");
+    const row = isInt(data?.id) && data.id ? yield modCases.get(tx, data.id) : null;
+    if (!row) return refuse('Record not found');
+    if (row.user_id === socket.user.id) return refuse("You can't revoke your own record");
+    const target = yield tx.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(row.user_id);
+    if (!(yield* outranks(access, target))) return refuse("You can't revoke records of someone at or above your own rank");
+    if (!access.isAdmin && row.actor_id && row.actor_id !== socket.user.id) {
+      const placer = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(row.actor_id);
+      if (placer && (placer.is_admin || (yield access.level(row.actor_id)) >= (yield access.level(socket.user.id)))) {
+        return refuse("You can't revoke a record placed by someone of equal or higher rank");
       }
     }
-    try {
-      modCases.revoke(db, id, socket.user.displayName || socket.user.username);
-      logAudit?.({ actor: socket.user, action: 'mod_case_revoke', target_type: 'user', target_id: row.user_id,
-        details: { caseId: id, type: row.type } });
-      done({ ok: true });
-    } catch (err) {
-      console.warn('[mod-cases] revoke failed:', err.message);
-      done({ ok: false, error: 'Could not revoke the record' });
-    }
-  });
+    yield modCases.revoke(tx, row.id, socket.user.displayName || socket.user.username);
+    yield audit(tx, { action: 'mod_case_revoke', target_id: row.user_id, details: { caseId: row.id, type: row.type } });
+    return reply({ ok: true });
+  }, { onError: failure('Could not revoke the record') });
 
-  // Warnings given while the member was away are shown when they come back.
-  socket.on('get-pending-warnings', (_data, cb) => {
-    const done = reply(cb);
-    if (!socket.user) return;
-    try {
-      done({ ok: true, warnings: modCases.unseenWarnings(db, socket.user.id) });
-    } catch (err) {
-      console.warn('[mod-cases] pending warnings failed:', err.message);
-      done({ ok: false, warnings: [] });
-    }
-  });
-
-  socket.on('ack-mod-warning', (data) => {
-    if (!socket.user || !data || !isInt(data.id)) return;
-    try {
-      modCases.markSeen(db, socket.user.id, data.id);
-    } catch (err) {
-      console.warn('[mod-cases] acknowledging a warning failed:', err.message);
-    }
+  event('get-pending-warnings', function* (tx, _access, _data, reply) {
+    return reply({ ok: true, warnings: yield modCases.unseenWarnings(tx, socket.user.id) });
+  }, { readOnly: true, onError: done => done({ ok: false, warnings: [] }) });
+  event('ack-mod-warning', function* (tx, _access, data) {
+    if (isInt(data?.id)) yield modCases.markSeen(tx, socket.user.id, data.id);
   });
 };

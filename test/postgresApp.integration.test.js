@@ -218,7 +218,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     await emit(socket, 'get-preferences', 'preferences');
     assert.equal((await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(alice.user.id, room.id)).last_read_message_id, newer.id);
     const unsupported = packet(socket, 'error-msg');
-    socket.emit('create-channel', { name: 'unconverted' });
+    socket.emit('create-temp-channel', { name: 'unconverted' });
     assert.match(await unsupported, /not available/);
     assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'unconverted'").get(), undefined);
     socket.disconnect();
@@ -1276,6 +1276,753 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.equal(JSON.parse(page.rows[0].details).setting, 'notification_type');
     const older = await audit(moderator, { ...filter, beforeId: page.rows[0].id });
     assert.equal(JSON.parse(older.rows[0].details).setting, 'topic');
+  });
+  await t.test('role management views respect ranks, inherited room levels and per-person exceptions', async st => {
+    const editor = await fixtureAccount('RoleViewEditor');
+    const target = await fixtureAccount('RoleViewMember');
+    await db.prepare("UPDATE users SET display_name = 'Role view member', is_admin = NULL WHERE id = ?").run(target.id);
+    const addRole = db.prepare('INSERT INTO roles (name, level, scope) VALUES (?, ?, ?) RETURNING id');
+    const manager = await addRole.get('Role view manager', 30, 'server');
+    const guide = await addRole.get('Room guide', 5, 'channel');
+    const group = await addRole.get('Room group', 0, 'server');
+    const member = await db.prepare("SELECT id FROM roles WHERE name = 'Member'").get();
+    const allow = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    await allow.run(manager.id, 'manage_roles');
+    await allow.run(guide.id, 'view_channel_members');
+    await allow.run(guide.id, 'manage_tags');
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, custom_level) VALUES (?, ?, ?, ?)');
+    await assign.run(editor.id, manager.id, null, null);
+    await assign.run(target.id, member.id, null, null);
+    const ask = (socket, event, data = {}) => socket.timeout(10000).emitWithAck(event, data);
+    const moderator = (await connect(editor.token)).socket;
+    const visitor = (await connect(target.token)).socket;
+    st.after(() => { moderator.disconnect(); visitor.disconnect(); });
+    const empty = await ask(moderator, 'get-role-assignment-data');
+    assert.deepEqual(empty.users, []);
+    assert.deepEqual(empty.channels, []);
+    assert.equal(empty.callerLevel, 30);
+    assert.ok(empty.roles.some(r => r.id === guide.id));
+
+    const addRoom = db.prepare('INSERT INTO channels (name, code, parent_channel_id, is_private) VALUES (?, ?, ?, 1) RETURNING id, code');
+    const parent = await addRoom.get('Role view parent', 'e501ca01', null);
+    const child = await addRoom.get('Role view child', 'e501ca02', parent.id);
+    st.after(() => db.prepare('DELETE FROM channels WHERE id IN (?, ?)').run(child.id, parent.id));
+    const join = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)');
+    for (const id of [editor.id, target.id]) {
+      await join.run(room.id, id);
+      await join.run(child.id, id);
+    }
+    // A role in the parent outranks the editor in its child, even when
+    // neither person is a member of the parent.
+    await assign.run(target.id, guide.id, parent.id, 40);
+    await assign.run(target.id, guide.id, room.id, null);
+    const override = db.prepare('INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, ?, ?, ?, ?)');
+    await override.run(target.id, member.id, null, 'view_history', 0);
+    await override.run(target.id, guide.id, room.id, 'manage_tags', 0);
+    await override.run(target.id, guide.id, room.id, 'manage_soundboard', 1);
+
+    const panel = await ask(moderator, 'get-perm-panel');
+    assert.ok(!panel.roles.some(r => r.id === group.id));
+    const person = panel.users.find(u => u.id === target.id);
+    assert.equal(person.displayName, 'Role view member');
+    assert.deepEqual(person.roleIds, [member.id]);
+    assert.deepEqual(person.exceptions, { view_history: false });
+    assert.ok(!person.permissions.includes('view_history') && !person.permissions.includes('manage_soundboard'));
+    const roster = await ask(moderator, 'get-channel-member-roles', { code: room.code });
+    const entry = roster.members.find(u => u.id === target.id);
+    assert.equal(entry.loginName, target.username);
+    assert.equal(entry.displayName, person.displayName);
+    assert.deepEqual(entry.roles.filter(r => r.roleId === guide.id).map(r => r.scope), ['channel']);
+    assert.ok(entry.roles.some(r => r.roleId === member.id && r.scope === 'server'));
+
+    const assignment = await ask(moderator, 'get-role-assignment-data');
+    assert.equal(assignment.callerCanServerWide, false);
+    assert.deepEqual(assignment.userChannelMap[target.id], [room.id]);
+    assert.ok(!assignment.users.some(u => u.id === editor.id || u.id === adminAccount.user.id));
+    const held = assignment.users.find(u => u.id === target.id).currentRoles;
+    assert.deepEqual(held.find(r => r.channel_id === parent.id).effectivePerms, ['manage_tags', 'view_channel_members']);
+    assert.deepEqual(held.find(r => r.channel_id === room.id).effectivePerms, ['view_channel_members', 'manage_soundboard']);
+    for (const event of ['get-perm-panel', 'get-role-assignment-data', 'get-channel-member-roles']) {
+      assert.ok((await ask(visitor, event, { code: room.code })).error, event);
+    }
+
+    await db.prepare(`INSERT INTO role_channel_access (role_id, channel_id, grant_on_promote, revoke_on_demote)
+      VALUES (?, ?, 2, 0), (?, ?, 0, 1)`).run(group.id, child.id, group.id, parent.id);
+    const access = await ask(visitor, 'get-role-channel-access', { roleIds: [group.id, group.id] });
+    assert.deepEqual(access.channels.map(c => c.id), [child.id]);
+    assert.deepEqual(access.access.map(a => a.channel_id), [child.id]);
+    assert.ok((await ask(visitor, 'get-role-channel-access', { roleIds: [group.id, manager.id] })).error);
+    assert.equal((await ask(moderator, 'get-role-channel-access', { roleId: group.id })).access.length, 2);
+    assert.ok((await visitor.timeout(10000).emitWithAck('get-roles')).roles.some(r => r.id === group.id));
+  });
+  await t.test('encrypted group invitations, epochs and recovery use committed membership', async st => {
+    const people = await Promise.all(['groupowner', 'groupbob', 'groupcarol', 'groupdave'].map(fixtureAccount));
+    const [owner, bob, carol, dave] = people;
+    const clients = await Promise.all(people.map(async p => (await connect(p.token)).socket));
+    const [A, B, C, D] = clients;
+    const second = (await connect(owner.token)).socket;
+    const adminSock = (await connect(adminAccount.token)).socket;
+    const key = () => {
+      const jwk = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' });
+      return { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
+    };
+    const publicKeys = people.map(key), signingKeys = people.map(key);
+    await Promise.all(clients.map(async (sock, i) => {
+      await emit(sock, 'publish-public-key', 'public-key-published', { jwk: publicKeys[i] });
+      await emit(sock, 'publish-signing-key', 'signing-key-published', { jwk: signingKeys[i] });
+    }));
+    const participants = people.slice(0, 3);
+    const start = { userIds: [carol.id, bob.id], name: 'Group lifecycle' };
+    const opened = await Promise.all([A, second].map(sock => emit(sock, 'start-group-dm', 'group-dm-opened', start)));
+    const { id, code } = opened[0];
+    st.after(async () => {
+      for (const sock of [...clients, second, adminSock]) sock.disconnect();
+      await db.prepare('UPDATE messages SET is_archived = 0 WHERE channel_id = ?').run(id);
+      await db.prepare('DELETE FROM channels WHERE id = ?').run(id);
+    });
+    assert.equal(opened[1].code, code);
+    assert.equal(opened.filter(p => p.existing).length, 1);
+    assert.deepEqual(opened[0].members, [{ id: owner.id, username: owner.username }]);
+    const asks = await emit(B, 'get-group-invites', 'group-dm-invites');
+    assert.equal(asks.invites[0].invitedBy.id, owner.id);
+    assert.deepEqual(asks.invites[0].pending.map(p => p.id), [bob.id, carol.id].sort((a, b) => a - b));
+    const existing = await emit(B, 'start-group-dm', 'group-dm-invite', { userIds: [owner.id, carol.id] });
+    assert.equal(existing.existing, true);
+    assert.equal(existing.code, code);
+    await emit(C, 'decline-group-dm', 'group-dm-declined', { code });
+    const reinvited = packet(C, 'group-dm-invite');
+    await emit(A, 'invite-group-dm', 'group-dm-updated', { code, userIds: [carol.id] });
+    assert.equal((await reinvited).invitedBy.id, owner.id);
+    await Promise.all([B, C].map(sock => emit(sock, 'accept-group-dm', 'group-dm-opened', { code })));
+    assert.match(await emit(B, 'accept-group-dm', 'error-msg', { code }), /No outstanding invite/);
+    const roster = await emit(C, 'get-group-roster', 'group-roster', { code });
+    assert.deepEqual(roster.members.map(p => p.id), participants.map(p => p.id).sort((a, b) => a - b));
+    assert.deepEqual(roster.members.find(p => p.id === bob.id).publicKey, publicKeys[1]);
+    assert.match(await emit(D, 'get-group-keys', 'error-msg', { code }), /Not a member/);
+
+    const epoch = { code, epoch: 1, sig: 'signed',
+      roster: participants.map((p, i) => ({ id: p.id, ecdhJwk: publicKeys[i], signJwk: signingKeys[i] })),
+      keys: participants.map(p => ({ recipientId: p.id, wrappedKey: 'wrapped-' + p.id })) };
+    assert.match(await emit(A, 'publish-group-epoch', 'error-msg', { ...epoch, keys: epoch.keys.slice(1) }), /exactly one key/);
+    const duplicate = await emit(A, 'publish-group-epoch', 'group-epoch-conflict', { ...epoch, keys: [...epoch.keys, epoch.keys[0]] });
+    assert.equal(duplicate.currentEpoch, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_keys WHERE channel_id = ?').get(id)).n, 0);
+    const conflicts = [];
+    for (const sock of [A, C]) sock.on('group-epoch-conflict', p => conflicts.push(p));
+    A.emit('publish-group-epoch', epoch);
+    C.emit('publish-group-epoch', epoch);
+    await Promise.all([drain(A), drain(C)]);
+    assert.deepEqual(conflicts, [{ code, currentEpoch: 1 }]);
+    const ownKeys = await emit(B, 'get-group-keys', 'group-keys', { code });
+    assert.equal(ownKeys.needsRotation, false);
+    assert.deepEqual(ownKeys.keys.map(k => k.wrappedKey), ['wrapped-' + bob.id]);
+    assert.equal(ownKeys.keys[0].publishedBy, ownKeys.keys[0].wrappedBy);
+    assert.deepEqual(ownKeys.keys[0].roster, epoch.roster);
+    assert.deepEqual((await emit(B, 'get-group-keys', 'group-keys', { code, sinceEpoch: 1 })).keys, []);
+
+    const requested = packet(A, 'group-rewrap-requested');
+    B.emit('request-group-rewrap', { code });
+    assert.equal((await requested).userId, bob.id);
+    const rewrap = { code, epoch: 1, recipientId: bob.id, wrappedKey: 'new-wrap', recipientPublicKey: JSON.stringify(publicKeys[1]) };
+    assert.deepEqual((await emit(A, 'rewrap-group-key', 'public-key-conflict', { ...rewrap, recipientPublicKey: '{}' })).existing, publicKeys[1]);
+    const refusals = [];
+    for (const sock of [A, C]) sock.on('error-msg', msg => refusals.push(msg));
+    const delivered = packet(B, 'group-key-rewrapped');
+    A.emit('rewrap-group-key', rewrap);
+    C.emit('rewrap-group-key', rewrap);
+    await Promise.all([delivered, drain(A), drain(C)]);
+    assert.deepEqual(refusals, ['No outstanding rewrap request from that member']);
+    assert.equal((await emit(B, 'get-group-keys', 'group-keys', { code })).keys[0].wrappedKey, 'new-wrap');
+
+    assert.match(await emit(B, 'remove-group-member', 'error-msg', { code, userId: carol.id }), /Only the person/);
+    const kicked = packet(C, 'kicked');
+    await emit(A, 'remove-group-member', 'group-dm-member-removed', { code, userId: carol.id });
+    assert.equal((await kicked).channelCode, code);
+    assert.match(await emit(C, 'get-group-keys', 'error-msg', { code }), /Not a member/);
+    assert.equal((await emit(B, 'get-group-keys', 'group-keys', { code })).needsRotation, true);
+    await emit(B, 'delete-dm', 'group-dm-left', { code, confirmed: true });
+    await emit(A, 'invite-group-dm', 'group-dm-updated', { code, userIds: [dave.id] });
+    const history = await db.prepare("SELECT content FROM messages WHERE channel_id = ? AND type = 'notice' ORDER BY id").all(id);
+    assert.deepEqual(history.map(r => JSON.parse(r.content).event), ['invited', 'invited', 'joined', 'joined', 'removed', 'left', 'invited']);
+
+    const owned = 'group-owned.png', shared = 'group-shared.png', foreign = 'group-foreign.png';
+    for (const [name, user] of [[owned, owner], [shared, owner], [foreign, dave]]) {
+      fs.writeFileSync(path.join(data, 'uploads', name), 'fixture');
+      await db.prepare("INSERT INTO upload_ownership (rel_path, user_id, scope) VALUES (?, ?, 'dm')").run(name, user.id);
+      await db.prepare('INSERT INTO media_objects (rel_path, bytes) VALUES (?, 7)').run(name);
+    }
+    await db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run('/uploads/' + shared, owner.id);
+    await db.prepare("INSERT INTO messages (channel_id, user_id, content, is_archived) VALUES (?, ?, ?, 1)").run(id, owner.id, '/uploads/' + owned);
+    assert.match(await emit(A, 'delete-group-dm-for-everyone', 'error-msg', { code }), /Only the server admin/);
+    assert.match(await emit(adminSock, 'delete-group-dm-for-everyone', 'error-msg', { code }), /protected messages/);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', owned)), true);
+    await db.prepare('UPDATE messages SET is_archived = 0 WHERE channel_id = ?').run(id);
+    const pendingNotified = packet(D, 'group-dm-deleted');
+    await emit(adminSock, 'delete-dm', 'group-dm-deleted', { code, confirmed: true, attachments: ['/uploads/' + shared, '/uploads/' + foreign] });
+    await pendingNotified;
+    await drain(adminSock);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', 'deleted-attachments', owned)), true);
+    assert.equal((await db.prepare('SELECT state FROM media_objects WHERE rel_path = ?').get(owned)).state, 'deleted');
+    for (const file of [shared, foreign]) assert.equal(fs.existsSync(path.join(data, 'uploads', file)), true);
+    assert.equal(await db.prepare('SELECT id FROM channels WHERE id = ?').get(id), undefined);
+    for (const table of ['dm_group_keys', 'dm_group_epochs', 'dm_group_invites', 'dm_group_rewrap_requests']) {
+      assert.equal((await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`).get(id)).n, 0);
+    }
+  });
+  await t.test('group limits and last-member deletion hold across sockets', async st => {
+    const accounts = await Promise.all(['limitowner', 'limitone', 'limittwo', 'limitthree'].map(fixtureAccount));
+    const [owner, first, second, third] = accounts;
+    const adminSock = (await connect(adminAccount.token)).socket;
+    const a = (await connect(owner.token)).socket, otherTab = (await connect(owner.token)).socket;
+    const b = (await connect(first.token)).socket;
+    st.after(async () => {
+      for (const sock of [a, otherTab, b, adminSock]) sock.disconnect();
+      await db.prepare('DELETE FROM dm_group_invites WHERE channel_id IN (SELECT id FROM channels WHERE created_by = ?)').run(owner.id);
+      await db.prepare('DELETE FROM channels WHERE created_by = ?').run(owner.id);
+    });
+    // Published keys are only inspected for presence by the invitation flow.
+    for (const account of accounts) await db.prepare("UPDATE users SET public_key = '{}', signing_key = '{}' WHERE id = ?").run(account.id);
+    const create = { userIds: [first.id, second.id] };
+    const youngSettings = await db.prepare("SELECT key, value FROM server_settings WHERE key IN ('automod_enabled','automod_new_account_post_minutes')").all();
+    try {
+      await setting('automod_enabled', 'true');
+      await setting('automod_new_account_post_minutes', '120');
+      assert.ok((await emit(a, 'start-group-dm', 'new-account-wait', create)).minutes > 0);
+    } finally {
+      await db.prepare("DELETE FROM server_settings WHERE key IN ('automod_enabled','automod_new_account_post_minutes')").run();
+      for (const row of youngSettings) await setting(row.key, row.value);
+    }
+
+    const missed = [], opened = [];
+    for (const sock of [a, otherTab]) {
+      sock.on('error-msg', msg => missed.push(msg));
+      sock.on('group-dm-opened', body => opened.push(body));
+    }
+    await db.prepare(`INSERT INTO channels (name, code, created_by, is_dm, is_group)
+      SELECT 'quota fixture', 'q' || lpad(n::text, 7, '0'), ?, 1, 1 FROM generate_series(1,19) AS n`).run(owner.id);
+    a.emit('start-group-dm', create);
+    otherTab.emit('start-group-dm', { userIds: [first.id, third.id] });
+    await Promise.all([drain(a), drain(otherTab)]);
+    assert.equal(opened.length, 1);
+    assert.equal(missed.length, 1);
+    assert.match(missed[0], /new conversations in the last hour/);
+    const { id, code } = opened[0];
+    // Fill 49 places including the creator and two pending invitations.
+    const extras = await db.prepare(`INSERT INTO users (username, password_hash, signing_key, public_key)
+      SELECT 'groupfiller' || n::text, 'fixture', '{}', '{}' FROM generate_series(1,48) AS n RETURNING id`).all();
+    for (const { id: userId } of extras.slice(0, 46)) {
+      await db.prepare('INSERT INTO dm_group_invites (channel_id, user_id, invited_by) VALUES (?, ?, ?)').run(id, userId, owner.id);
+    }
+    missed.length = 0;
+    a.emit('invite-group-dm', { code, userIds: [extras[46].id] });
+    otherTab.emit('invite-group-dm', { code, userIds: [extras[47].id] });
+    await Promise.all([drain(a), drain(otherTab)]);
+    assert.deepEqual(missed, ['Group DMs are limited to 50 people']);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_invites WHERE channel_id = ?').get(id)).n, 49);
+
+    // If acceptance wins, the remaining member keeps the channel. If the
+    // last departure wins, both the channel and its invitations are gone.
+    const accepted = [], refused = [];
+    b.on('group-dm-opened', p => accepted.push(p));
+    b.on('error-msg', msg => refused.push(msg));
+    a.emit('leave-group-dm', { code });
+    b.emit('accept-group-dm', { code });
+    await Promise.all([drain(a), drain(b)]);
+    const exists = await db.prepare('SELECT id FROM channels WHERE id = ?').get(id);
+    if (exists) {
+      assert.equal(accepted.length, 1);
+      assert.deepEqual(await db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(id), [{ user_id: first.id }]);
+      await emit(b, 'leave-group-dm', 'group-dm-left', { code });
+      await drain(b);
+    } else {
+      assert.deepEqual(refused, ['Group not found']);
+    }
+    assert.equal(await db.prepare('SELECT id FROM channels WHERE id = ?').get(id), undefined);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_invites WHERE channel_id = ?').get(id)).n, 0);
+
+    const dm = await emit(a, 'start-dm', 'dm-opened', { targetUserId: first.id });
+    const ack = (sock, body) => sock.timeout(5000).emitWithAck('delete-dm', body);
+    assert.match((await ack(a, { code: dm.code })).error, /asks before deleting/);
+    assert.deepEqual(await ack(adminSock, { code: dm.code, confirmed: true }), { success: true });
+    assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE action = 'dm_delete' AND target_id = ?").get(dm.id));
+  });
+  await t.test('moderation records, timeouts and ban reviews use server-wide permissions', async st => {
+    const [staff, member, peer, banned] = await Promise.all(['CaseStaff', 'CaseMember', 'CasePeer', 'CaseBanned'].map(fixtureAccount));
+    const admin = (await connect(adminAccount.token)).socket;
+    const [mod, secondMod, target, secondTarget, scoped] = await Promise.all(
+      [staff, staff, member, member, peer].map(async u => (await connect(u.token)).socket));
+    st.after(() => { for (const s of [admin, mod, secondMod, target, secondTarget, scoped]) s.disconnect(); });
+    const ask = (s, event, data = {}) => s.timeout(10000).emitWithAck(event, data);
+    const { id: role } = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Case staff', 40, 'server') RETURNING id").get();
+    for (const perm of ['kick_user', 'ban_user', 'mute_user']) {
+      await db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)').run(role, perm);
+    }
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)');
+    await assign.run(staff.id, role, null);
+    await assign.run(peer.id, role, room.id);
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(room.id, member.id);
+    const who = { userId: member.id };
+
+    await st.test('warnings are delivered once per device and notes and actor names stay private', async () => {
+      assert.equal((await ask(scoped, 'warn-user', { ...who, reason: 'scoped' })).ok, false);
+      assert.equal((await ask(mod, 'warn-user', { userId: adminAccount.user.id, reason: 'rank' })).ok, false);
+      await db.prepare(`INSERT INTO mod_cases (user_id, type, reason, severity, created_at, seen_at)
+        VALUES (?, 'warn', 'expired points', 10, CURRENT_TIMESTAMP - INTERVAL '91 days', CURRENT_TIMESTAMP)`).run(member.id);
+      const reasons = ['first warning', 'second warning'];
+      const deliveries = [target, secondTarget].flatMap(s => reasons.map(reason => packet(s, 'mod-warning', w => w.reason === reason)));
+      const [first, second, ...arrived] = await Promise.all([
+        ...[mod, secondMod].map((s, i) => ask(s, 'warn-user', { ...who, reason: reasons[i], severity: 4 })),
+        ...deliveries,
+      ]);
+      assert.ok(first.ok && second.ok);
+      assert.deepEqual([first.points, second.points].sort((a, b) => a - b), [4, 8]);
+      assert.deepEqual(arrived.map(w => w.id), [first.id, second.id, first.id, second.id]);
+      assert.ok((await ask(mod, 'add-mod-note', { ...who, text: 'staff note' })).ok);
+      const own = await ask(target, 'get-mod-history', who);
+      assert.equal(own.points, 8);
+      assert.equal(own.pointsDays, 90);
+      assert.ok(own.cases.every(c => c.type === 'warn' && !('actor' in c) && !('revokedBy' in c)));
+      assert.deepEqual([own.canAdd, own.canRevoke], [false, false]);
+      const staffView = await ask(mod, 'get-mod-history', who);
+      assert.deepEqual([staffView.canAdd, staffView.canRevoke], [true, true]);
+      assert.equal(staffView.cases.find(c => c.type === 'note').actor, staff.username);
+      assert.equal((await ask(scoped, 'get-mod-history', who)).ok, false);
+      assert.equal((await ask(target, 'revoke-mod-case', { id: first.id })).ok, false);
+      mod.emit('ack-mod-warning', { id: first.id });
+      await drain(mod);
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings.map(w => w.id),
+        [first.id, second.id].sort((a, b) => a - b));
+      target.emit('ack-mod-warning', { id: first.id });
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings.map(w => w.id), [second.id]);
+      assert.ok((await ask(mod, 'revoke-mod-case', { id: second.id })).ok);
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings, []);
+      const remaining = await ask(mod, 'get-mod-history', who);
+      assert.equal(remaining.points, 4);
+      assert.equal(remaining.cases.find(c => c.id === second.id).revokedBy, staff.username);
+      const adminNote = await ask(admin, 'add-mod-note', { ...who, text: 'admin note' });
+      assert.match((await ask(mod, 'revoke-mod-case', { id: adminNote.id })).error, /equal or higher rank/);
+      const page = action => ask(admin, 'get-audit-log', { userId: member.id, action });
+      const warnings = (await page('user_warn')).rows.map(row => JSON.parse(row.details).caseId);
+      assert.deepEqual(warnings.sort((a, b) => a - b), [first.id, second.id].sort((a, b) => a - b));
+      const note = (await page('user_note')).rows.find(row => JSON.parse(row.details).caseId === adminNote.id);
+      assert.equal(JSON.parse(note.details).note, 'admin note');
+    });
+
+    await st.test('active timeouts block posts and concurrent lifts produce one reversal', async () => {
+      assert.match(await emit(scoped, 'mute-user', 'error-msg', who), /permission/);
+      await db.prepare("UPDATE users SET display_name = 'Case alias' WHERE id = ?").run(member.id);
+      const notice = packet(target, 'muted');
+      const staffNotice = packet(mod, 'member-timed-out');
+      const excluded = [admin, scoped, target];
+      const leaks = [];
+      const collect = event => leaks.push(event);
+      for (const s of excluded) s.on('member-timed-out', collect);
+      assert.match(await emit(admin, 'mute-user', 'error-msg', { ...who, reason: 'cool down', duration: 0 }), /10 min timeout/);
+      assert.deepEqual(await notice, { duration: 10, reason: 'cool down' });
+      const delivered = await staffNotice;
+      assert.deepEqual([delivered.userId, delivered.username, delivered.minutes, delivered.reason, delivered.by.id],
+        [member.id, 'Case alias', 10, 'cool down', adminAccount.user.id]);
+      await drain(admin);
+      for (const s of excluded) s.off('member-timed-out', collect);
+      assert.deepEqual(leaks, []);
+      const logged = (await ask(admin, 'get-audit-log', { action: 'user_mute', userId: member.id })).rows[0];
+      const mute = (await ask(target, 'get-mod-history', who)).cases.find(row => row.type === 'mute');
+      assert.equal(JSON.parse(logged.details).caseId, mute.id);
+      assert.equal(logged.target_name, member.username);
+      assert.equal(logged.target_display, 'Case alias');
+      assert.match(await emit(mod, 'unmute-user', 'error-msg', who), /placed by an admin/);
+      assert.match(await emit(target, 'send-message', 'error-msg', { code: room.code, content: 'timed out' }), /timeout/);
+      assert.equal((await emit(admin, 'unmute-user', 'toast', who)).type, 'success');
+      await emit(mod, 'mute-user', 'error-msg', { ...who, duration: 2 });
+      const replies = await Promise.all([mod, secondMod].map(s => emit(s, 'unmute-user', 'toast', who)));
+      assert.deepEqual(replies.map(r => r.type).sort(), ['info', 'success']);
+      const history = await ask(target, 'get-mod-history', who);
+      assert.deepEqual(history.cases.filter(c => c.type === 'mute').map(c => c.durationMinutes).sort((a, b) => a - b), [2, 10]);
+      assert.equal(history.cases.filter(c => c.type === 'unmute').length, 2);
+      const active = await db.prepare('SELECT COUNT(*) AS n FROM mutes WHERE user_id = ?').get(member.id);
+      assert.equal(active.n, 0);
+
+      // A moderator lifting their own timeout can race an admin imposing a
+      // new one. The admin timeout survives and the target's last event agrees.
+      await emit(mod, 'mute-user', 'error-msg', who);
+      const live = [];
+      target.on('muted', () => live.push('muted'));
+      target.on('unmuted', () => live.push('unmuted'));
+      admin.emit('mute-user', { ...who, reason: 'staff review' });
+      mod.emit('unmute-user', who);
+      await Promise.all([drain(admin), drain(mod)]);
+      await drain(target);
+      assert.equal(live.at(-1), 'muted');
+      assert.ok(await db.prepare("SELECT 1 FROM mutes WHERE user_id = ? AND muted_by = ? AND reason = 'staff review'")
+        .get(member.id, adminAccount.user.id));
+    });
+
+    await st.test('ban review retains appeals on refusal and removes them on dismissal or unban', async () => {
+      const id = banned.id;
+      const appeal = () => db.prepare("INSERT INTO ban_appeals (user_id, appeal) VALUES (?, 'please review')").run(id);
+      await db.prepare("INSERT INTO bans (user_id, banned_by, reason) VALUES (?, ?, 'case fixture')").run(id, adminAccount.user.id);
+      await appeal();
+      assert.deepEqual(await emit(scoped, 'get-bans', 'ban-list'), []);
+      const listed = (await emit(mod, 'get-bans', 'ban-list')).find(b => b.user_id === id);
+      assert.equal(listed.appeal, 'please review');
+      assert.match(listed.appeal_at, /Z$/);
+      assert.match(await emit(mod, 'unban-user', 'error-msg', { userId: id }), /placed by an admin/);
+      assert.ok(await db.prepare('SELECT 1 FROM ban_appeals WHERE user_id = ?').get(id));
+      const dismissed = await emit(mod, 'dismiss-ban-appeal', 'ban-list', { userId: id });
+      assert.equal(dismissed.find(b => b.user_id === id).appeal, null);
+      await appeal();
+      await db.prepare('UPDATE bans SET banned_by = ? WHERE user_id = ?').run(staff.id, id);
+      assert.equal(await emit(mod, 'unban-user', 'error-msg', { userId: id }), 'Unbanned ' + banned.username);
+      assert.ok(!(await emit(mod, 'get-bans', 'ban-list')).some(b => b.user_id === id));
+      assert.equal(await db.prepare('SELECT 1 FROM ban_appeals WHERE user_id = ?').get(id), undefined);
+      assert.ok((await ask(mod, 'get-mod-history', { userId: id })).cases.some(c => c.type === 'unban'));
+
+      // A member deleted since the panel opened has no history row to attach
+      // to. Its foreign-key failure must leave the unban audit committed.
+      const missing = -1;
+      assert.equal(await emit(admin, 'unban-user', 'error-msg', { userId: missing }), 'Unbanned user');
+      assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE action = 'user_unban' AND target_id = ?").get(missing));
+      assert.equal(await db.prepare('SELECT 1 FROM mod_cases WHERE user_id = ?').get(missing), undefined);
+      await db.prepare("INSERT INTO deleted_users (username, deleted_by) VALUES ('CaseFormer', ?)").run(adminAccount.user.id);
+      let exposed = false;
+      mod.once('deleted-users-list', () => { exposed = true; });
+      mod.emit('get-deleted-users');
+      await drain(mod);
+      assert.equal(exposed, false);
+      const deleted = (await emit(admin, 'get-deleted-users', 'deleted-users-list')).find(u => u.username === 'CaseFormer');
+      assert.ok(deleted.deleted_by_name);
+      assert.match(deleted.deleted_at, /Z$/);
+    });
+  });
+  await t.test('channel creation, placement and defaults work through PostgreSQL sockets', async st => {
+    const creator = await fixtureAccount('StructureCreator');
+    const holder = await fixtureAccount('StructureHolder');
+    const other = await fixtureAccount('StructureVisitor');
+    const admin = (await connect(adminAccount.token)).socket;
+    const secondAdmin = (await connect(adminAccount.token)).socket;
+    const maker = (await connect(creator.token)).socket;
+    const member = (await connect(holder.token)).socket;
+    const visitor = (await connect(other.token)).socket;
+    st.after(async () => {
+      for (const s of [admin, secondAdmin, maker, member, visitor]) s.disconnect();
+      await db.prepare("DELETE FROM channels WHERE name LIKE 'Structure %' OR name = 'Rolled back structure'").run();
+    });
+    const addRole = db.prepare('INSERT INTO roles (name, scope) VALUES (?, ?) RETURNING id');
+    const inviter = await addRole.get('Structure builder', 'server');
+    const manager = await addRole.get('Structure manager', 'channel');
+    const linked = await addRole.get('Structure subscriber', 'server');
+    const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    for (const perm of ['create_channel', 'invite_users']) await grant.run(inviter.id, perm);
+    for (const perm of ['manage_sub_channels', 'manage_channel_settings']) await grant.run(manager.id, perm);
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)');
+    await assign.run(creator.id, inviter.id);
+    await assign.run(holder.id, linked.id);
+    const was = await db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get();
+    await setting('channel_creator_role', String(manager.id));
+    st.after(() => was ? setting('channel_creator_role', was.value) : db.prepare("DELETE FROM server_settings WHERE key = 'channel_creator_role'").run());
+    const create = (sock, name, opts) => emit(sock, 'create-channel', 'channel-created', { name, ...opts });
+    async function act(sock, event, data) {
+      const errors = [];
+      const collect = text => errors.push(text);
+      sock.on('error-msg', collect);
+      try {
+        sock.emit(event, data);
+        await drain(sock);
+        assert.deepEqual(errors, [], event);
+      } finally { sock.off('error-msg', collect); }
+    }
+    const children = parent => db.prepare('SELECT id, code, name, position, category FROM channels WHERE parent_channel_id = ? ORDER BY position, id').all(parent.id);
+    const members = async id => (await db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY user_id').all(id)).map(r => r.user_id);
+
+    const invited = packet(member, 'channel-created');
+    const root = await create(maker, 'Structure root', { addAllMembers: true, readOnly: true, announcement: true,
+      mediaEnabled: false, voiceEnabled: false, topic: '  House rules  ', slowMode: 4000 });
+    assert.deepEqual(await invited, root);
+    assert.deepEqual(await db.prepare('SELECT topic, read_only, notification_type, media_enabled, voice_enabled, slow_mode_interval FROM channels WHERE id = ?').get(root.id),
+      { topic: 'House rules', read_only: 1, notification_type: 'announcement', media_enabled: 0, voice_enabled: 0, slow_mode_interval: 3600 });
+    assert.ok((await members(root.id)).includes(other.id));
+    assert.ok(await db.prepare('SELECT 1 FROM user_roles WHERE user_id = ? AND channel_id = ? AND role_id = ?').get(creator.id, root.id, manager.id));
+    const words = await db.prepare("SELECT value FROM server_settings WHERE key = 'automod_words'").get();
+    try {
+      await setting('automod_words', JSON.stringify([{ name: 'channel filter', words: ['structurefilter'], strikes: 1 }]));
+      const filtered = packet(maker, 'automod-refused');
+      const refusal = await emit(maker, 'create-channel', 'error-msg', { name: 'Structure filtered', topic: 'structurefilter' });
+      assert.match(refusal, /word this server does not allow/);
+      assert.deepEqual(await filtered, { surface: 'channel' });
+      assert.deepEqual(await db.prepare("SELECT topic FROM channels WHERE name = 'Structure filtered'").get(), { topic: '' });
+    } finally {
+      if (words) await setting('automod_words', words.value);
+      else await db.prepare("DELETE FROM server_settings WHERE key = 'automod_words'").run();
+    }
+    const privateRoom = await create(maker, 'Structure private', { isPrivate: true, addAllMembers: true });
+    assert.deepEqual(await members(privateRoom.id), [creator.id]);
+    assert.match(await emit(visitor, 'create-sub-channel', 'error-msg', { parentCode: privateRoom.code, name: 'Hidden' }), /Parent channel not found/);
+    assert.match(await emit(member, 'create-sub-channel', 'error-msg', { parentCode: root.code, name: 'Refused' }), /permission/);
+
+    await db.prepare('INSERT INTO role_channel_access (role_id, channel_id, grant_on_promote, revoke_on_demote) VALUES (?, ?, 1, 1)').run(linked.id, root.id);
+    const makeChild = (sock, name, opts) => act(sock, 'create-sub-channel', { parentCode: root.code, name, ...opts });
+    await Promise.all([makeChild(maker, 'Structure public child', { category: 'Notes' }),
+      makeChild(admin, 'Structure private child', { isPrivate: true, category: 'notes' })]);
+    const initial = await children(root);
+    assert.deepEqual(initial.map(c => c.position), [0, 1]);
+    const pub = initial.find(c => c.name === 'Structure public child');
+    const priv = initial.find(c => c.name === 'Structure private child');
+    assert.equal(pub.category, priv.category);
+    assert.deepEqual(await members(pub.id), await members(root.id));
+    assert.deepEqual(await members(priv.id), [adminAccount.user.id, holder.id].sort((a, b) => a - b));
+    assert.deepEqual(await db.prepare('SELECT grant_on_promote, revoke_on_demote FROM role_channel_access WHERE channel_id = ? AND role_id = ?').get(priv.id, linked.id),
+      { grant_on_promote: 1, revoke_on_demote: 1 });
+
+    assert.match(await emit(maker, 'set-channel-default-notify', 'error-msg', { code: root.code, mode: 'muted' }), /Only the server admin/);
+    await act(admin, 'set-channel-default-notify', { code: root.code, mode: 'mentions' });
+    assert.match((await emit(maker, 'set-channel-afk', 'toast', { code: root.code, subCode: pub.code, timeout: 15 })).message, /15min/);
+    assert.match(await emit(maker, 'set-channel-afk', 'error-msg', { code: root.code, subCode: privateRoom.code, timeout: 10 }), /does not belong/);
+    assert.deepEqual(await db.prepare('SELECT default_notify, afk_sub_code, afk_timeout_minutes FROM channels WHERE id = ?').get(root.id),
+      { default_notify: 'mentions', afk_sub_code: pub.code, afk_timeout_minutes: 15 });
+    await emit(maker, 'set-channel-afk', 'toast', { code: root.code, subCode: '__leave__', timeout: 6 });
+    assert.equal((await db.prepare('SELECT afk_sub_code FROM channels WHERE id = ?').get(root.id)).afk_sub_code, '__leave__');
+
+    const towardsPrivate = initial[0].id === pub.id ? 'down' : 'up';
+    assert.match(await emit(maker, 'move-channel', 'error-msg', { code: pub.code, direction: towardsPrivate }), /permission/);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: priv.code, newParentCode: privateRoom.code }), /not found/);
+    await act(admin, 'move-channel', { code: initial[0].code, direction: 'down' });
+    assert.deepEqual((await children(root)).map(c => c.id), [initial[1].id, initial[0].id]);
+    await db.prepare('UPDATE channels SET position = 4 WHERE parent_channel_id = ?').run(root.id);
+    const lowerId = pub.id < priv.id ? pub : priv;
+    await emit(admin, 'move-channel', 'get-channels', { code: lowerId.code, direction: 'down' });
+    assert.deepEqual((await children(root)).map(c => c.position), [0, 1]);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: privateRoom.code }), /moved under/);
+    assert.deepEqual((await children(privateRoom)).map(c => [c.id, c.category]), [[pub.id, null]]);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: null }), /promoted/);
+    const responses = await Promise.all([
+      emit(admin, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: privateRoom.code }),
+      emit(secondAdmin, 'reparent-channel', 'error-msg', { code: privateRoom.code, newParentCode: pub.code }),
+    ]);
+    assert.equal(responses.filter(s => s.includes('moved under')).length, 1);
+    const parents = await db.prepare('SELECT parent_channel_id FROM channels WHERE id IN (?, ?)').all(pub.id, privateRoom.id);
+    assert.equal(parents.filter(row => row.parent_channel_id === null).length, 1);
+
+    // Both ways to assign a category agree on its spelling, even when
+    // neither has seen that category before.
+    await Promise.all([
+      makeChild(maker, 'Structure category child', { category: 'Shared shelf' }),
+      emit(admin, 'set-channel-category', 'toast', { code: privateRoom.code, category: 'shared shelf' }),
+    ]);
+    const categories = await db.prepare("SELECT category FROM channels WHERE name IN ('Structure category child', 'Structure private')").all();
+    assert.equal(categories.length, 2);
+    assert.equal(categories[0].category, categories[1].category);
+
+    await db.exec(`CREATE FUNCTION reject_creator_role() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test creator role failure'; END $$;
+      CREATE TRIGGER reject_creator_role BEFORE INSERT ON user_roles FOR EACH ROW EXECUTE FUNCTION reject_creator_role()`);
+    try {
+      let created = false;
+      const seen = () => { created = true; };
+      maker.once('channel-created', seen);
+      assert.match(await emit(maker, 'create-channel', 'error-msg', { name: 'Rolled back structure', addAllMembers: true }), /Failed to create channel/);
+      await drain(maker);
+      maker.off('channel-created', seen);
+      assert.equal(created, false);
+      assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'Rolled back structure'").get(), undefined);
+      assert.equal(await db.prepare("SELECT id FROM audit_log WHERE target_name = 'Rolled back structure'").get(), undefined);
+    } finally {
+      await db.exec('DROP TRIGGER reject_creator_role ON user_roles; DROP FUNCTION reject_creator_role()');
+    }
+  });
+  await t.test('channel deletion, expiry and forum settings use the PostgreSQL server', async st => {
+    const owner = adminAccount.user.id;
+    const mod = await fixtureAccount('ExpiryMod');
+    const admin = (await connect(adminAccount.token)).socket;
+    const second = (await connect(adminAccount.token)).socket;
+    const editor = (await connect(mod.token)).socket;
+    const fixture = "SELECT id FROM channels WHERE name LIKE 'Lifecycle %'";
+    st.after(async () => {
+      for (const s of [admin, second, editor]) s.disconnect();
+      await db.prepare(`UPDATE messages SET is_archived = 0 WHERE channel_id IN (${fixture})`).run();
+      await db.prepare(`DELETE FROM channels WHERE id IN (${fixture})`).run();
+    });
+    const create = (name, extra) => emit(admin, 'create-channel', 'channel-created', { name: 'Lifecycle ' + name, isPrivate: true, ...extra });
+    const room = id => db.prepare('SELECT * FROM channels WHERE id = ?').get(id);
+    const addMember = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
+    const message = (ch, content, archived = 0, thread = null) => db.prepare(
+      'INSERT INTO messages (channel_id, user_id, content, is_archived, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id'
+    ).get(ch.id, owner, content, archived, thread);
+    async function sub(parent, suffix, extra) {
+      const name = 'Lifecycle ' + suffix;
+      admin.emit('create-sub-channel', { parentCode: parent.code, name, ...extra });
+      await drain(admin);
+      return db.prepare('SELECT * FROM channels WHERE name = ?').get(name);
+    }
+    const parent = await create('forum', { isForum: true, temporary: true, duration: 2 });
+    const child = await sub(parent, 'timed child', { temporary: true, duration: 1 });
+    assert.ok(child.expires_at);
+    const lists = packet(admin, 'channels-list', rows => rows.some(c => c.code === child.code));
+    admin.emit('get-channels');
+    const rows = await lists;
+    assert.equal(rows.find(c => c.id === parent.id).expires_at, parent.expires_at);
+    assert.match(rows.find(c => c.id === child.id).expires_at, /Z$/);
+
+    await addMember.run(parent.id, mod.id);
+    await addMember.run(child.id, mod.id);
+    const role = await db.prepare("INSERT INTO roles (name, scope) VALUES ('Lifecycle manager', 'channel') RETURNING id").get();
+    const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    for (const perm of ['manage_channel_settings', 'manage_sub_channels']) await grant.run(role.id, perm);
+    await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(mod.id, role.id, parent.id);
+    const timer = (s, ch, hours, mode, response = 'toast') => emit(s, 'set-channel-expiry', response, { code: ch.code, hours, mode });
+    assert.match(await timer(editor, parent, 1, 'delete', 'error-msg'), /permission to delete/);
+    assert.match(await emit(editor, 'toggle-cleanup-exempt', 'error-msg', { code: parent.code }), /Only admins/);
+    const toggle = s => emit(s, 'toggle-cleanup-exempt', 'toast', { code: parent.code });
+    await Promise.all([toggle(admin), toggle(second)]);
+    assert.equal((await room(parent.id)).cleanup_exempt, 0);
+    await toggle(admin);
+    await grant.run(role.id, 'delete_channel');
+    assert.match(await timer(editor, parent, 2, 'delete', 'error-msg'), /exempt from cleanup/);
+    assert.match((await timer(editor, parent, 999, 'clear')).message, /every 720h/);
+    assert.equal((await room(parent.id)).auto_delete_interval_hours, 720);
+    assert.match((await timer(editor, parent, 0, 'delete')).message, /removed/);
+    assert.equal((await room(parent.id)).expires_at, null);
+
+    await emit(editor, 'get-channels', 'channels-list');
+    const layout = data => editor.timeout(10000).emitWithAck('set-forum-layout', { code: parent.code, ...data });
+    const tags = await emit(editor, 'set-forum-tags', 'forum-tags-updated', {
+      code: parent.code, tags: [' Help ', { name: 'help' }, { name: 'Art', emoji: ' 🎨 ' }],
+    });
+    assert.deepEqual(tags.tags, [{ name: 'Help' }, { name: 'Art', emoji: '🎨' }]);
+    const saved = await layout({ view: 'gallery', shape: '3:4', tile: 20.3, locked: true });
+    assert.equal(saved.success, true);
+    assert.equal(saved.layout.tile, 20.5);
+    assert.deepEqual(JSON.parse((await room(parent.id)).forum_layout), saved.layout);
+    await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(parent.id, mod.id);
+    assert.match((await layout({})).error, /permission/);
+    let leaked = false;
+    editor.on('forum-tags-updated', () => { leaked = true; });
+    await emit(admin, 'set-forum-tags', 'forum-tags-updated', { code: parent.code, tags: [] });
+    await drain(editor);
+    assert.equal(leaked, false);
+    assert.equal((await room(parent.id)).forum_tags, null);
+
+    const elsewhere = await create('elsewhere');
+    const head = await message(child, 'head');
+    const reply = await message(elsewhere, 'saved reply', 1, head.id);
+    assert.match(await emit(editor, 'delete-sub-channel', 'error-msg', { code: child.code }), /protected messages/);
+    assert.match(await emit(admin, 'delete-channel', 'error-msg', { code: parent.code }), /protected messages/);
+    const dm = await db.prepare("INSERT INTO channels (code, name, is_dm) VALUES ('a12ed000', 'Lifecycle DM', 1) RETURNING id, code").get();
+    assert.match(await emit(admin, 'delete-channel', 'error-msg', { code: dm.code }), /Channel not found/);
+    assert.ok(await room(dm.id));
+    await db.prepare('UPDATE messages SET is_archived = 0 WHERE id = ?').run(reply.id);
+    assert.equal(await emit(editor, 'delete-sub-channel', 'error-msg', { code: child.code }), 'Sub-channel deleted');
+    assert.equal(await room(child.id), undefined);
+    const nested = await sub(parent, 'nested');
+    const files = ['lifecycle-owned.png', 'lifecycle-shared.png', 'lifecycle-foreign.png'];
+    for (const name of files) {
+      fs.writeFileSync(path.join(data, 'uploads', name), 'fixture');
+      await db.prepare("INSERT INTO upload_ownership (rel_path, user_id, scope) VALUES (?, ?, 'channel')").run(name, name === files[2] ? mod.id : owner);
+    }
+    await message(nested, files.map(f => '/uploads/' + f).join(' '));
+    await message(elsewhere, '/uploads/' + files[1]);
+    await db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) SELECT id, channel_id, user_id FROM messages WHERE channel_id = ?').run(nested.id);
+    await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) SELECT id, user_id, 'x' FROM messages WHERE channel_id = ?").run(nested.id);
+    // A late failure on the parent rolls back its children's rows as well.
+    await db.exec(`CREATE FUNCTION reject_lifecycle_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test delete failure'; END $$;
+      CREATE TRIGGER reject_lifecycle_delete BEFORE DELETE ON channels FOR EACH ROW
+      WHEN (OLD.id = ${parent.id}) EXECUTE FUNCTION reject_lifecycle_delete()`);
+    try {
+      assert.equal(await emit(admin, 'delete-channel', 'error-msg', { code: parent.code }), 'Failed to delete channel');
+      assert.ok(await room(nested.id));
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(nested.id)).n, 1);
+      assert.equal(await db.prepare("SELECT id FROM audit_log WHERE action = 'channel_delete' AND target_id = ?").get(nested.id), undefined);
+      assert.equal(fs.existsSync(path.join(data, 'uploads', files[0])), true);
+    } finally {
+      await db.exec('DROP TRIGGER reject_lifecycle_delete ON channels; DROP FUNCTION reject_lifecycle_delete()');
+    }
+    const deleted = packet(admin, 'channel-deleted', e => e.code === parent.code);
+    admin.emit('delete-channel', { code: parent.code });
+    await deleted;
+    assert.equal(await room(nested.id), undefined);
+    assert.equal(await room(parent.id), undefined);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', 'deleted-attachments', files[0])), true);
+    for (const name of files.slice(1)) assert.equal(fs.existsSync(path.join(data, 'uploads', name)), true);
+    const audits = await db.prepare("SELECT target_id, details FROM audit_log WHERE action = 'channel_delete' AND target_id IN (?, ?, ?) ORDER BY id").all(child.id, parent.id, nested.id);
+    assert.deepEqual(audits.map(x => x.target_id), [child.id, parent.id, nested.id]);
+    assert.equal(JSON.parse(audits[2].details).deleted_with_parent, parent.code);
+
+    const recurring = await create('recurring');
+    const permanent = await create('protected');
+    const expired = await create('expired', { temporary: true, duration: 1 });
+    const orphan = await sub(expired, 'surviving child');
+    const once = await create('old clear');
+    await timer(admin, recurring, 3, 'clear');
+    await timer(admin, permanent, 1, 'delete');
+    const keep = await message(recurring, 'keep', 1);
+    const drop = await message(recurring, 'discard');
+    const thread = await message(permanent, 'head');
+    await message(elsewhere, 'protected reply', 1, thread.id);
+    await message(permanent, 'discard');
+    await message(once, 'clear once');
+    for (const row of [keep, drop]) {
+      await db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)').run(row.id, recurring.id, owner);
+      await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, 'x')").run(row.id, owner);
+    }
+    await db.prepare("UPDATE channels SET auto_delete_mode = 'clear', auto_delete_interval_hours = NULL WHERE id = ?").run(once.id);
+    await db.prepare('UPDATE channels SET is_temp_voice = 1 WHERE id = ?').run(permanent.id);
+    const receipts = [];
+    admin.on('channel-deleted', e => receipts.push(e));
+    admin.on('channel-messages-cleared', e => receipts.push(e));
+    await db.prepare('UPDATE channels SET expires_at = ? WHERE id IN (?, ?, ?, ?)').run(new Date(Date.now() - 60000).toISOString(),
+      recurring.id, permanent.id, expired.id, once.id);
+    // The actual server's minute timer covers a recurring clear, an older
+    // row with no repeat interval, and deletion with and without protection.
+    for (let i = 0; i < 140 && receipts.length < 4; i++) await wait(500);
+    assert.deepEqual(receipts.map(e => [e.code, e.reason]).sort(), [
+      [recurring.code, 'auto-clear'], [permanent.code, 'auto-clear'], [expired.code, 'expired'], [once.code, 'auto-clear'],
+    ].sort());
+    assert.equal(await room(expired.id), undefined);
+    assert.equal((await room(orphan.id)).parent_channel_id, null);
+    assert.equal((await room(once.id)).expires_at, null);
+    assert.equal((await room(permanent.id)).is_temp_voice, 0);
+    assert.equal((await room(permanent.id)).expires_at, null);
+    const rearmed = (await room(recurring.id)).expires_at;
+    assert.ok(Math.abs(Date.parse(rearmed.replace(' ', 'T') + 'Z') - Date.now() - 3 * 3600000) < 60000);
+    const remaining = await db.prepare('SELECT id FROM messages WHERE channel_id IN (?, ?, ?) ORDER BY id').all(recurring.id, permanent.id, once.id);
+    assert.deepEqual(remaining.map(m => m.id), [keep.id, thread.id]);
+    for (const table of ['pinned_messages', 'reactions']) {
+      const refs = await db.prepare(`SELECT message_id FROM ${table} WHERE message_id IN (?, ?)`).all(keep.id, drop.id);
+      assert.deepEqual(refs, [{ message_id: keep.id }]);
+    }
+
+    const { sweepExpiredChannels } = require('../src/db/channelDeletion');
+    const raced = await create('racing timer');
+    const past = new Date(Date.now() - 60000).toISOString();
+    const arm = () => db.prepare("UPDATE channels SET expires_at = ?, auto_delete_mode = 'clear', auto_delete_interval_hours = 1 WHERE id = ?").run(past, raced.id);
+    const observed = [];
+    const sweep = () => sweepExpiredChannels(db, result => observed.push(result.channel.id));
+    await arm();
+    await Promise.all([sweep(), sweep()]);
+    assert.deepEqual(observed, [raced.id]);
+
+    await arm();
+    const sentinel = await message(raced, 'saved after cancelling');
+    let pending;
+    try {
+      await db.withTransaction(async tx => {
+        await tx.prepare('UPDATE channels SET expires_at = NULL WHERE id = ?').run(raced.id);
+        const { pid } = await tx.prepare('SELECT pg_backend_pid() AS pid').get();
+        pending = sweep();
+        // Wait until the sweep found the old expiry and is waiting on our
+        // update. On release it must recheck the timer and keep the message.
+        for (let i = 0; i < 150; i++) {
+          const waiting = await db.prepare('SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) LIMIT 1').get(pid);
+          if (waiting) return;
+          await wait(20);
+        }
+        assert.fail('expiry worker never waited for the timer update');
+      });
+    } finally {
+      await pending;
+    }
+    assert.deepEqual(observed, [raced.id]);
+    assert.ok(await db.prepare('SELECT id FROM messages WHERE id = ?').get(sentinel.id));
   });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');

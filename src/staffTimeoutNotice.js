@@ -4,7 +4,19 @@
 // who could have given it (admins and Timeout Users), except whoever did and
 // the member, who gets their own notice.
 
-function notifyStaffOfTimeout(io, userHasPermission, { userId, username, minutes, reason, by, auto }) {
+function* timeoutNotices(io, { userId, username, minutes, reason, by, auto }) {
+  const payload = {
+    userId, username, minutes,
+    reason: reason || '',
+    by: auto || !by ? null : { id: by.id, username: by.displayName || by.username },
+    auto: !!auto,
+  };
+  for (const s of io.sockets.sockets.values()) {
+    if (s.user && s.user.id !== userId && s.user.id !== by?.id) yield [s, payload];
+  }
+}
+
+function notifyStaffOfTimeout(io, userHasPermission, notice) {
   const mayHear = (user) => {
     if (user.isAdmin) return true;
     try {
@@ -15,15 +27,8 @@ function notifyStaffOfTimeout(io, userHasPermission, { userId, username, minutes
       return false;
     }
   };
-  const payload = {
-    userId, username, minutes,
-    reason: reason || '',
-    by: auto || !by ? null : { id: by.id, username: by.displayName || by.username },
-    auto: !!auto,
-  };
   let sent = 0;
-  for (const [, s] of io.sockets.sockets) {
-    if (!s.user || s.user.id === userId || (by && s.user.id === by.id)) continue;
+  for (const [s, payload] of timeoutNotices(io, notice)) {
     if (!mayHear(s.user)) continue;
     s.emit('member-timed-out', payload);
     sent++;
@@ -31,4 +36,4 @@ function notifyStaffOfTimeout(io, userHasPermission, { userId, username, minutes
   return sent;
 }
 
-module.exports = { notifyStaffOfTimeout };
+module.exports = { notifyStaffOfTimeout, timeoutNotices };

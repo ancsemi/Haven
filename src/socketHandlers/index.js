@@ -31,7 +31,6 @@ const {
   withDeadline
 } = require('../webhookCallback');
 const {
-  clearChannelRuntimeState,
   createTempChannelDeleteCallback,
   generateUniqueChannelCode,
   persistChannelCodeRotation,
@@ -47,6 +46,8 @@ const {
   registerBotVoiceSocket
 } = require('../botVoice');
 const { creatorCanReachChannel } = require('../botAccess');
+const { sweepExpiredChannels } = require('../db/channelDeletion');
+const { notifyExpiry } = require('./channelManagement');
 const protectedMessages = require('../protectedMessages');
 const { ipBanRefusal } = require('../ipBanGuard');
 
@@ -1898,63 +1899,9 @@ function setupSocketHandlers(io, db, opts = {}) {
     }
   }, 30 * 1000);
 
-  // Temporary channel cleanup (every 60s). expires_at is stored as an ISO
-  // time ("2026-10-25T03:44:00.000Z"), which compared as text with
-  // datetime('now') ("2026-10-25 02:44:00") only ran out once the date
-  // changed, so a 1 hour channel lived until the next day. datetime() reads
-  // both the same way.
   setInterval(() => {
     try {
-      const expired = db.prepare(
-        "SELECT id, code, auto_delete_mode, auto_delete_interval_hours FROM channels WHERE expires_at IS NOT NULL AND datetime(expires_at) <= datetime('now')"
-      ).all();
-      for (const ch of expired) {
-        if (ch.auto_delete_mode === 'clear') {
-          // (#5390) clear-messages mode: wipe message-related rows but keep
-          // the channel, its members, permissions, roles, and integrations
-          // intact. Then rearm the timer using the original interval so the
-          // sweep repeats (e.g. daily flood-channel reset) until an admin
-          // disables it. If for some reason the interval wasn't stored,
-          // fall back to disabling the timer to avoid getting stuck firing
-          // a zero-second loop. Protected messages stay, as with every other
-          // bulk delete: a timer is no way around a moderator saving them.
-          db.transaction(() => protectedMessages.clearUnprotected(db, ch.id))();
-          const interval = ch.auto_delete_interval_hours;
-          if (interval && interval > 0) {
-            const nextExpiry = new Date(Date.now() + interval * 3600000).toISOString();
-            db.prepare('UPDATE channels SET expires_at = ? WHERE id = ?').run(nextExpiry, ch.id);
-          } else {
-            db.prepare('UPDATE channels SET expires_at = NULL WHERE id = ?').run(ch.id);
-          }
-          io.to(`channel:${ch.code}`).emit('channel-messages-cleared', { code: ch.code, reason: 'auto-clear' });
-          // Refresh channel lists so the new expires_at propagates to clients.
-          broadcastChannelLists();
-          console.log(`[Temporary] Channel "${ch.code}" messages cleared (auto-clear mode)`);
-        } else if (protectedMessages.protectedCount(db, [ch.id])) {
-          // A timer does not delete protected messages, so the channel
-          // stays: the rest of its messages go and its timer is turned off.
-          protectedMessages.keepChannel(db, ch, 'expired');
-          io.to(`channel:${ch.code}`).emit('channel-messages-cleared', { code: ch.code, reason: 'auto-clear' });
-          broadcastChannelLists();
-        } else {
-          db.transaction(() => {
-            db.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)').run(ch.id);
-            db.prepare('DELETE FROM pinned_messages WHERE channel_id = ?').run(ch.id);
-            db.prepare('DELETE FROM messages WHERE channel_id = ?').run(ch.id);
-            db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(ch.id);
-            db.prepare('DELETE FROM channels WHERE id = ?').run(ch.id);
-          })();
-          if (pendingTempDelete.has(ch.code)) {
-            clearTimeout(pendingTempDelete.get(ch.code));
-            pendingTempDelete.delete(ch.code);
-          }
-          botAudioManager?.stopChannel(ch.code, 'channel-expired');
-          io.to(`channel:${ch.code}`).to(`voice:${ch.code}`).emit('channel-deleted', { code: ch.code, reason: 'expired' });
-          clearChannelRuntimeState(state, ch.code);
-          syncMusicActivity(ch.code);
-          console.log(`[Temporary] Channel "${ch.code}" expired and was deleted`);
-        }
-      }
+      sweepExpiredChannels(db, result => notifyExpiry({ io, state, botAudioManager, broadcastChannelLists, syncMusicActivity }, result));
     } catch (err) {
       console.error('Temporary channel cleanup error:', err);
     }

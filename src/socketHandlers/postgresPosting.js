@@ -22,13 +22,25 @@ async function postingSettings(db) {
   return { ...automod.DEFAULTS, ...Object.fromEntries(rows.map(row => [row.key, row.value])) };
 }
 
-async function checkText(db, text, user, saved, { surface, effectiveLevel, markdown = false }) {
+async function textRefusal(db, text, user, saved, { surface, effectiveLevel, markdown = false }) {
   if (!text || user.isAdmin || saved.automod_enabled !== 'true') return;
   const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
   const verdict = automod.checkTextWithSettings(text, {
     isAdmin: user.isAdmin, createdAt: user.createdAt, effectiveLevel, surface, markdown,
   }, saved, domains);
-  if (!verdict.ok) throw new Error(verdict.message);
+  return verdict.ok ? null : verdict.message;
+}
+
+async function checkText(...args) {
+  const refusal = await textRefusal(...args);
+  if (refusal) throw new Error(refusal);
+}
+
+async function creationTopicRefusal(tx, user, perms, channelId, topic) {
+  if (user.isAdmin) return;
+  const saved = await postingSettings(tx);
+  const effectiveLevel = saved.automod_enabled === 'true' ? await perms.getUserEffectiveLevel(user.id, channelId) : 0;
+  return textRefusal(tx, topic, user, saved, { surface: 'channel', effectiveLevel });
 }
 
 function refuseYoungAccount(socket, saved, effectiveLevel) {
@@ -44,21 +56,6 @@ function needsUnmigratedSend(data, content) {
     || data.burnSeconds > 0 || data.destructSeconds > 0 || Number.isInteger(data.quoteOf)
     || data.ferryDiscordUserId || data.files?.length || data.mediaTags?.length || data.attachmentTags?.length
     || content.startsWith('::') || /^=>\S/.test(content) || mediaGroup.hasMedia(content);
-}
-
-async function reserveDmCode(tx, userId, isSelfDm) {
-  for (let attempt = 0; attempt < 64; attempt++) {
-    const code = generateChannelCode();
-    const reserved = await tx.prepare(`
-      SELECT 1 FROM server_settings WHERE key IN ('server_code', 'vanity_code') AND value = ?
-      UNION ALL SELECT 1 FROM invite_codes WHERE code = ?
-      LIMIT 1
-    `).get(code, code);
-    if (reserved) continue;
-    const inserted = await directMessages.create(tx, code, userId, isSelfDm);
-    if (inserted) return { id: inserted.lastInsertRowid, code, name: 'DM' };
-  }
-  throw new Error('Unable to generate a unique channel code');
 }
 
 function dmPayload(channel, target, isSelfDm) {
@@ -108,6 +105,9 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   async function checkChannelPosting(tx, socket, channel, permissions, saved) {
     const user = socket.user;
     if (!channel.is_dm) {
+      // Timeout changes lock this account through commit. Once we hold the
+      // shared lock, the mute read and the room or thread insert stay together.
+      await tx.prepare('SELECT id FROM users WHERE id = ? FOR SHARE').get(user.id);
       const mute = muteNotice(await getActiveMute(tx, user.id));
       if (mute) throw new Error(mute);
     }
@@ -171,7 +171,8 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
           throw new Error('You have started a lot of new conversations in the last hour. Try again later.');
         }
       }
-      const channel = await reserveDmCode(tx, user.id, isSelfDm);
+      const reserved = await directMessages.reserveCode(tx, generateChannelCode, code => directMessages.create(tx, code, user.id, isSelfDm));
+      const channel = { ...reserved, name: 'DM' };
       await directMessages.join(tx, channel.id, user.id);
       if (!isSelfDm) await directMessages.join(tx, channel.id, targetId);
       return { channel, target, created: true };
@@ -293,4 +294,4 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   };
 }
 
-module.exports = { createPostgresPosting, postingSettings, checkText };
+module.exports = { createPostgresPosting, postingSettings, checkText, creationTopicRefusal };

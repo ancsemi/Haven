@@ -3700,6 +3700,7 @@ function gracefulShutdown(signal) {
   console.log(`\n${signal === 'admin' ? 'Shut down from Settings' : `${signal} received`}, shutting down`);
   botAudioManager?.shutdown();
   require('./src/mediaTools').stopExiftool();
+  const socketClose = socketRuntime?.close?.();
   io.close();
   let finishing = false;
   const finish = async () => {
@@ -3707,6 +3708,7 @@ function gracefulShutdown(signal) {
     finishing = true;
     // Closing the database writes out its journal, so the next start does
     // not have to replay it.
+    try { await socketClose; } catch (err) { console.warn('[shutdown] socket cleanup failed:', err.message); }
     try { await db.close(); } catch (err) { console.warn('[shutdown] database close failed:', err.message); }
     process.exit(0);
   };

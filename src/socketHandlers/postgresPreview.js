@@ -4,13 +4,13 @@
 // SQLite socket runtime keeps its existing atomic write paths and workers.
 const crypto = require('crypto');
 const path = require('path');
-const { verifyTokenAsync } = require('../auth');
+const { verifyTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
 const { parseBorderTransform, profileLinksFromRow, utcStamp, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
-const { createPostgresPosting } = require('./postgresPosting');
+const { createPostgresPosting, creationTopicRefusal } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, emitThreadRead, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
@@ -23,6 +23,14 @@ const { cleanEmojiFavorites } = require('../builtinEmojis');
 const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
+const { registerGroupDms } = require('./groupDms');
+const { sweepExpiredChannels } = require('../db/channelDeletion');
+const { notifyExpiry } = require('./channelManagement');
+const registerChannelStructure = require('./channelStructure');
+const registerModCases = require('./modCases');
+const registerModerationReview = require('./moderationReview');
+const { timeoutNotices } = require('../staffTimeoutNotice');
+const { registerRoleViews } = require('./roleViews');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
 const emitChannelRead = require('./channelReadEvents');
@@ -47,7 +55,49 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   let listBroadcastRunning = false;
   let listBroadcastAgain = false;
   const viewers = new Map();
+  // Snapshot recipients while the room and its grants still exist. A stale
+  // Socket.IO subscription alone does not grant access to forum or timer events.
+  async function roomAudience(tx, room) {
+    const sockets = [...(io.sockets.adapter.rooms.get('channel:' + room.code) || [])]
+      .map(id => io.sockets.sockets.get(id)).filter(s => s?.user);
+    const ids = [...new Set(sockets.map(s => s.user.id))];
+    if (!ids.length) return [];
+    const marks = ids.map(() => '?').join(',');
+    const rows = await tx.prepare(`SELECT u.id, u.is_admin, u.password_version FROM users u
+      WHERE u.id IN (${marks}) AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)
+        AND ((u.is_admin = 1 AND ? = 0) OR EXISTS
+          (SELECT 1 FROM channel_members cm WHERE cm.channel_id = ? AND cm.user_id = u.id))`)
+      .all(...ids, room.is_dm, room.id);
+    const allowed = new Map();
+    const perms = createPermissions(tx);
+    for (const row of rows) {
+      if (row.is_admin || await perms.roleGateAllows(row.id, room)) allowed.set(row.id, row.password_version || 1);
+    }
+    return sockets.filter(s => allowed.get(s.user.id) === s.user.pwv).map(s => s.id);
+  }
+
+  function forgetRoom(code) {
+    for (const [id, viewed] of viewers) {
+      if (viewed !== code) continue;
+      const socket = io.sockets.sockets.get(id);
+      if (socket?.currentChannel === code) socket.currentChannel = null;
+      viewers.delete(id);
+    }
+    io.in('channel:' + code).socketsLeave('channel:' + code);
+  }
+
+  let activeSweep;
+  const expiryTimer = setInterval(() => {
+    if (activeSweep) return;
+    activeSweep = sweepExpiredChannels(db, result => notifyExpiry({ io, forgetRoom, broadcastChannelLists }, result), roomAudience)
+      .catch(err => console.warn('[postgres-preview] channel expiry failed:', err.code || err.message))
+      .finally(() => { activeSweep = null; });
+  }, 60000);
+  expiryTimer.unref();
+
   const floods = new Map();
+  const groupState = { groupInviteLog: new Map() };
+  const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
@@ -81,6 +131,19 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     if (!account || account.username !== socket.user.username || !await verifyTokenAsync(socket.sessionToken) ||
         await db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(socket.user.id)) return null;
     return account;
+  }
+
+  async function notifyStaffOfTimeout(notice) {
+    for (const [peer, payload] of timeoutNotices(io, notice)) {
+      try {
+        const account = await currentAccount(peer);
+        if (account && (account.is_admin || await permissions.userHasPermission(peer.user.id, 'mute_user')) && peer.connected) {
+          peer.emit('member-timed-out', payload);
+        }
+      } catch (err) {
+        console.warn('[timeout-notice] permission check failed:', err.message);
+      }
+    }
   }
 
   async function sendChannelList(socket, isAdmin, shared) {
@@ -420,6 +483,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
 
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
+    registerChannelStructure(socket, { io, db, broadcastChannelLists, generateChannelCode, creationTopicRefusal, roomAudience, forgetRoom }, on);
+    registerRoleViews(socket, on, db, permissions);
+    registerModCases(socket, moderation, on);
+    registerModerationReview(socket, moderation, on);
+    registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
@@ -451,7 +519,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   return {
     state: { channelUsers: viewers }, activity: null,
     logAudit, broadcastChannelLists,
-    close: () => { viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close(); },
+    close: async () => {
+      clearInterval(expiryTimer);
+      await activeSweep;
+      viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close();
+    },
   };
 }
 
@@ -465,38 +537,10 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
   on('get-connections', async () => socket.emit('connections', {
     connections: [], available: { steam: false, spotify: false, lastfm: false },
   }));
-  on('get-roles', async (data, callback) => {
-    const roles = await db.prepare('SELECT * FROM roles ORDER BY level DESC').all();
-    const rows = await db.prepare('SELECT * FROM role_permissions').all();
-    for (const role of roles) role.permissions = rows.filter(row => row.role_id === role.id).map(row => row.permission);
-    if (typeof callback === 'function') callback({ roles });
-    else if (typeof data === 'function') data({ roles });
-    else socket.emit('roles-list', roles);
-  });
   on('get-recovery-notice-state', async () => {
     const codes = await db.prepare('SELECT COUNT(*) AS c FROM account_recovery_codes WHERE user_id = ? AND used = 0').get(socket.user.id);
     const pref = await db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'recovery_notice_seen'").get(socket.user.id);
     socket.emit('recovery-notice-state', { show: !codes.c && pref?.value !== 'true' });
-  });
-  on('get-pending-warnings', async (_data, callback) => {
-    if (typeof callback !== 'function') return;
-    const rows = await db.prepare(`SELECT id, reason, created_at FROM mod_cases
-      WHERE user_id = ? AND type = 'warn' AND seen_at IS NULL AND revoked_at IS NULL ORDER BY id`).all(socket.user.id);
-    callback({ ok: true, warnings: rows.map(row => ({ id: row.id, reason: row.reason, createdAt: row.created_at })) });
-  });
-  on('get-group-invites', async () => {
-    const rows = await db.prepare(`SELECT c.id, c.code, c.name, i.invited_by, COALESCE(u.display_name, u.username) AS inviter
-      FROM dm_group_invites i JOIN channels c ON c.id = i.channel_id
-      LEFT JOIN users u ON u.id = i.invited_by WHERE i.user_id = ? AND c.is_group = 1`).all(socket.user.id);
-    const invites = [];
-    for (const row of rows) {
-      const members = await db.prepare(`SELECT u.id, COALESCE(u.display_name, u.username) AS username
-        FROM users u JOIN channel_members cm ON cm.user_id = u.id WHERE cm.channel_id = ?`).all(row.id);
-      const pending = await db.prepare(`SELECT u.id, COALESCE(u.display_name, u.username) AS username
-        FROM users u JOIN dm_group_invites i ON i.user_id = u.id WHERE i.channel_id = ?`).all(row.id);
-      invites.push({ id: row.id, code: row.code, name: row.name, is_dm: 1, is_group: 1, members, pending, invitedBy: { id: row.invited_by, username: row.inviter } });
-    }
-    socket.emit('group-dm-invites', { invites });
   });
   on('get-invite-codes', async () => {
     const all = await canManage();
