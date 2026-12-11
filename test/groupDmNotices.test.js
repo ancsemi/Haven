@@ -124,7 +124,9 @@ test('invites, joins, leaves and removals leave a line in the group', async () =
   assert.ok(n.every((x) => x.by.id === x.actor), 'the row belongs to whoever acted');
   assert.strictEqual(n[1].actor, users.carol.user.id);
 
-  const live = next(socks.carol, 'group-notice', (d) => d.channelCode === code);
+  // Dave's join notice may still be in flight to Carol's socket.
+  const live = next(socks.carol, 'group-notice', (d) =>
+    d.channelCode === code && JSON.parse(d.message.content).event === 'invited');
   socks.bob.emit('invite-group-dm', { code, userIds: [users.admin.user.id, users.erin.user.id] });
   const got = await live;
   assert.ok(got, 'members are told live');

@@ -46,21 +46,6 @@ function needsUnmigratedSend(data, content) {
     || content.startsWith('::') || /^=>\S/.test(content) || mediaGroup.hasMedia(content);
 }
 
-async function reserveDmCode(tx, userId, isSelfDm) {
-  for (let attempt = 0; attempt < 64; attempt++) {
-    const code = generateChannelCode();
-    const reserved = await tx.prepare(`
-      SELECT 1 FROM server_settings WHERE key IN ('server_code', 'vanity_code') AND value = ?
-      UNION ALL SELECT 1 FROM invite_codes WHERE code = ?
-      LIMIT 1
-    `).get(code, code);
-    if (reserved) continue;
-    const inserted = await directMessages.create(tx, code, userId, isSelfDm);
-    if (inserted) return { id: inserted.lastInsertRowid, code, name: 'DM' };
-  }
-  throw new Error('Unable to generate a unique channel code');
-}
-
 function dmPayload(channel, target, isSelfDm) {
   return { ...channel, is_dm: 1, is_self_dm: isSelfDm ? 1 : 0, dm_target: target };
 }
@@ -171,7 +156,8 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
           throw new Error('You have started a lot of new conversations in the last hour. Try again later.');
         }
       }
-      const channel = await reserveDmCode(tx, user.id, isSelfDm);
+      const reserved = await directMessages.reserveCode(tx, generateChannelCode, code => directMessages.create(tx, code, user.id, isSelfDm));
+      const channel = { ...reserved, name: 'DM' };
       await directMessages.join(tx, channel.id, user.id);
       if (!isSelfDm) await directMessages.join(tx, channel.id, targetId);
       return { channel, target, created: true };
