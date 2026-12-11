@@ -5,7 +5,7 @@ const OTPAuth = require('otpauth');
 const { isString, isInt, VALID_ROLE_PERMS, roleMenuContent } = require('./helpers');
 const { seedDefaultRoles, createAdminRole, grantAdminRole } = require('../roleDefaults');
 const createRoleRefresh = require('./roleRefresh');
-const roleViews = require('./roleViews');
+const { registerRoleViews, rolesWithPermissions } = require('./roleViews');
 const { reachableChannel } = require('./channelAccess');
 const picks = require('../roleMenuPicks');
 const { isUsableEmoji } = require('../builtinEmojis');
@@ -539,7 +539,7 @@ module.exports = function register(socket, ctx) {
     cb({ success: true, held });
   });
 
-  roleViews.registerRoleList(socket, db);
+  registerRoleViews(socket, socket.on.bind(socket), db, ctx);
 
   // The app reads the user-roles event; a bot may pass a callback too and
   // gets the same answer back, or { error }.
@@ -558,8 +558,6 @@ module.exports = function register(socket, ctx) {
     socket.emit('user-roles', payload);
     cb(payload);
   });
-
-  roleViews.registerChannelMemberRoles(socket, ctx);
 
   // ── Create role ─────────────────────────────────────────
   socket.on('create-role', (data, callback) => {
@@ -776,14 +774,8 @@ module.exports = function register(socket, ctx) {
     });
     updateRoleTx();
 
-    const freshRoles = db.prepare('SELECT * FROM roles ORDER BY level DESC').all();
-    const perms = db.prepare('SELECT * FROM role_permissions').all();
-    const pm = {};
-    perms.forEach(p => { if (!pm[p.role_id]) pm[p.role_id] = []; pm[p.role_id].push(p.permission); });
-    freshRoles.forEach(r => { r.permissions = pm[r.id] || []; });
-
+    const freshRoles = rolesWithPermissions(db);
     refreshRoleHolders([roleId]);
-
 
     socket.broadcast.except('bot-sockets').emit('roles-updated');
     cb({ success: true, roles: freshRoles });
@@ -874,26 +866,6 @@ module.exports = function register(socket, ctx) {
     return !!(socket.user && (socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_roles')));
   }
 
-  // Every role with permissions, server-wide and channel roles alike: the
-  // grid used to leave channel roles out, so a role someone held (Channel
-  // Mod, given in a channel) was nowhere to be found in it. Level 0 groups
-  // carry no permissions and stay out.
-  function rolesWithPerms() {
-    const roles = db.prepare(`
-      SELECT * FROM roles
-      WHERE level > 0
-      ORDER BY level DESC
-    `).all();
-    const permissions = db.prepare('SELECT * FROM role_permissions').all();
-    const permMap = {};
-    permissions.forEach(p => {
-      if (!permMap[p.role_id]) permMap[p.role_id] = [];
-      permMap[p.role_id].push(p.permission);
-    });
-    roles.forEach(r => { r.permissions = permMap[r.id] || []; });
-    return roles;
-  }
-
   function primaryServerRole(userId) {
     return db.prepare(`
       SELECT r.* FROM user_roles ur
@@ -903,8 +875,6 @@ module.exports = function register(socket, ctx) {
       LIMIT 1
     `).get(userId);
   }
-
-  roleViews.registerPermissionPanel(socket, ctx, canManagePermPanel, rolesWithPerms);
 
   socket.on('set-user-server-perms', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
@@ -1034,8 +1004,6 @@ module.exports = function register(socket, ctx) {
       cb({ error: 'Failed to reset roles: ' + err.message });
     }
   });
-
-  roleViews.registerRoleAssignments(socket, ctx);
 
   // ── Assign role ─────────────────────────────────────────
   socket.on('assign-role', (data, callback) => {
@@ -1228,8 +1196,7 @@ module.exports = function register(socket, ctx) {
     syncSeeAllMemberships(userId);
   });
 
-  roleViews.registerRoleChannelAccess(socket, ctx);
-
+  // ── Role channel access ─────────────────────────────────
   socket.on('update-role-channel-access', (data, callback) => {
     if (!data || typeof data !== 'object') return;
     const cb = typeof callback === 'function' ? callback : () => {};
