@@ -8,6 +8,7 @@ const { clearChannelRuntimeState } = require('../channelRotation');
 const { CONVERSATION_REFUSAL } = require('../protectedMessages');
 const { purgeDm, releaseDmUploads, deleteDm } = require('./dmPurge');
 const createPostingWait = require('./postingWait');
+const { registerGroupKeys } = require('./groupKeys');
 
 function registerGroupDms(socket, on, ctx) {
   const { io, db, state } = ctx;
@@ -268,6 +269,7 @@ function registerGroupDms(socket, on, ctx) {
   });
   on('delete-dm', (data, callback) => perform(tx => deleteDm(tx, socket, ctx, data, callback, leave, deleteForEveryone)));
   on('delete-group-dm-for-everyone', data => data && typeof data === 'object' && ctx.deleteGroupDmForEveryone(data.code, data.attachments));
+  registerGroupKeys(socket, io, { event, reply, error, socketsOf });
 }
 
 module.exports = { registerGroupDms };

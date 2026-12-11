@@ -1149,7 +1149,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.deepEqual(await privateRequest(custom, 'PUT', { volume: 0 }), { status: 200, body: { ok: true, name: 'Profile sound', volume: 0 } });
     assert.equal((await sounds()).find(sound => sound.name === 'Profile sound').volume, 0);
   });
-  await t.test('group invitations and removal use committed membership', async st => {
+  await t.test('encrypted group invitations, epochs and recovery use committed membership', async st => {
     const people = await Promise.all(['groupowner', 'groupbob', 'groupcarol', 'groupdave'].map(fixtureAccount));
     const [owner, bob, carol, dave] = people;
     const clients = await Promise.all(people.map(async p => (await connect(p.token)).socket));
@@ -1192,11 +1192,48 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const roster = await emit(C, 'get-group-roster', 'group-roster', { code });
     assert.deepEqual(roster.members.map(p => p.id), participants.map(p => p.id).sort((a, b) => a - b));
     assert.deepEqual(roster.members.find(p => p.id === bob.id).publicKey, publicKeys[1]);
+    assert.match(await emit(D, 'get-group-keys', 'error-msg', { code }), /Not a member/);
+
+    const epoch = { code, epoch: 1, sig: 'signed',
+      roster: participants.map((p, i) => ({ id: p.id, ecdhJwk: publicKeys[i], signJwk: signingKeys[i] })),
+      keys: participants.map(p => ({ recipientId: p.id, wrappedKey: 'wrapped-' + p.id })) };
+    assert.match(await emit(A, 'publish-group-epoch', 'error-msg', { ...epoch, keys: epoch.keys.slice(1) }), /exactly one key/);
+    const duplicate = await emit(A, 'publish-group-epoch', 'group-epoch-conflict', { ...epoch, keys: [...epoch.keys, epoch.keys[0]] });
+    assert.equal(duplicate.currentEpoch, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM dm_group_keys WHERE channel_id = ?').get(id)).n, 0);
+    const conflicts = [];
+    for (const sock of [A, C]) sock.on('group-epoch-conflict', p => conflicts.push(p));
+    A.emit('publish-group-epoch', epoch);
+    C.emit('publish-group-epoch', epoch);
+    await Promise.all([drain(A), drain(C)]);
+    assert.deepEqual(conflicts, [{ code, currentEpoch: 1 }]);
+    const ownKeys = await emit(B, 'get-group-keys', 'group-keys', { code });
+    assert.equal(ownKeys.needsRotation, false);
+    assert.deepEqual(ownKeys.keys.map(k => k.wrappedKey), ['wrapped-' + bob.id]);
+    assert.equal(ownKeys.keys[0].publishedBy, ownKeys.keys[0].wrappedBy);
+    assert.deepEqual(ownKeys.keys[0].roster, epoch.roster);
+    assert.deepEqual((await emit(B, 'get-group-keys', 'group-keys', { code, sinceEpoch: 1 })).keys, []);
+
+    const requested = packet(A, 'group-rewrap-requested');
+    B.emit('request-group-rewrap', { code });
+    assert.equal((await requested).userId, bob.id);
+    const rewrap = { code, epoch: 1, recipientId: bob.id, wrappedKey: 'new-wrap', recipientPublicKey: JSON.stringify(publicKeys[1]) };
+    assert.deepEqual((await emit(A, 'rewrap-group-key', 'public-key-conflict', { ...rewrap, recipientPublicKey: '{}' })).existing, publicKeys[1]);
+    const refusals = [];
+    for (const sock of [A, C]) sock.on('error-msg', msg => refusals.push(msg));
+    const delivered = packet(B, 'group-key-rewrapped');
+    A.emit('rewrap-group-key', rewrap);
+    C.emit('rewrap-group-key', rewrap);
+    await Promise.all([delivered, drain(A), drain(C)]);
+    assert.deepEqual(refusals, ['No outstanding rewrap request from that member']);
+    assert.equal((await emit(B, 'get-group-keys', 'group-keys', { code })).keys[0].wrappedKey, 'new-wrap');
 
     assert.match(await emit(B, 'remove-group-member', 'error-msg', { code, userId: carol.id }), /Only the person/);
     const kicked = packet(C, 'kicked');
     await emit(A, 'remove-group-member', 'group-dm-member-removed', { code, userId: carol.id });
     assert.equal((await kicked).channelCode, code);
+    assert.match(await emit(C, 'get-group-keys', 'error-msg', { code }), /Not a member/);
+    assert.equal((await emit(B, 'get-group-keys', 'group-keys', { code })).needsRotation, true);
     await emit(B, 'delete-dm', 'group-dm-left', { code, confirmed: true });
     await emit(A, 'invite-group-dm', 'group-dm-updated', { code, userIds: [dave.id] });
     const history = await db.prepare("SELECT content FROM messages WHERE channel_id = ? AND type = 'notice' ORDER BY id").all(id);

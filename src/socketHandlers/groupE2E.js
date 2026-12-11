@@ -10,26 +10,18 @@
  *   - epochs are append-only and strictly sequential
  *   - a member reads only their own wrapped blob
  */
-const { isInt } = require('./helpers');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const { listInvites } = require('../db/groupDms');
+const { isInt } = require('./helpers');
 const { registerGroupDms } = require('./groupDms');
-const registerGroupKeys = require('./groupKeys');
 
 module.exports = function register(socket, ctx) {
   const { db } = ctx;
   const keyReads = createEncryptionKeyReads(db);
-
-  const memberIds = (channelId) =>
-    db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY user_id').all(channelId).map((r) => r.user_id);
-
-  const isMember = (channelId, userId) =>
-    !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, userId);
-
-  const groupChannel = (code) =>
-    db.prepare('SELECT id, code, key_epoch FROM channels WHERE code = ? AND is_dm = 1').get(code);
-
-  const sameIds = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  registerGroupDms(socket, socket.on.bind(socket), ctx);
+  socket.on('get-group-invites', () => {
+    socket.emit('group-dm-invites', { invites: listInvites(db, socket.user.id) });
+  });
 
   /* ── Signing identity ───────────────────────────────
      Pinned exactly like the ECDH key: an unpinned signing key would let an
@@ -92,11 +84,4 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to get signing key');
     }
   });
-
-  const groupReads = { memberIds, isMember, groupChannel, sameIds };
-  registerGroupDms(socket, socket.on.bind(socket), ctx);
-  socket.on('get-group-invites', () => {
-    socket.emit('group-dm-invites', { invites: listInvites(db, socket.user.id) });
-  });
-  registerGroupKeys(socket, ctx, groupReads);
 };
