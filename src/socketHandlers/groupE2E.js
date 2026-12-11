@@ -12,7 +12,8 @@
  */
 const { isInt } = require('./helpers');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
-const registerGroupDms = require('./groupDms');
+const { listInvites } = require('../db/groupDms');
+const { registerGroupDms } = require('./groupDms');
 const registerGroupKeys = require('./groupKeys');
 
 module.exports = function register(socket, ctx) {
@@ -93,6 +94,9 @@ module.exports = function register(socket, ctx) {
   });
 
   const groupReads = { memberIds, isMember, groupChannel, sameIds };
-  registerGroupDms(socket, ctx, groupReads);
+  registerGroupDms(socket, socket.on.bind(socket), ctx);
+  socket.on('get-group-invites', () => {
+    socket.emit('group-dm-invites', { invites: listInvites(db, socket.user.id) });
+  });
   registerGroupKeys(socket, ctx, groupReads);
 };

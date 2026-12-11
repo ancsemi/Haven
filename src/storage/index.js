@@ -54,11 +54,15 @@ function indexDb() {
 function index(fn) {
   const db = indexDb();
   if (!db) return;
-  try { fn(db); } catch (err) {
+  function failed(err) {
     // The index is rebuilt by reconcile; a failed write here must not fail the
     // move it describes.
     console.warn('[storage] media index write failed:', err.message);
   }
+  try {
+    const result = fn(db);
+    if (result && typeof result.catch === 'function') return result.catch(failed);
+  } catch (err) { failed(err); }
 }
 
 /** A cleaned local file becomes `rel` in storage. Throws when it cannot. */
@@ -98,7 +102,7 @@ async function softDelete(rel) {
   if (!isContainedRelPath(rel) || rel.startsWith(DELETED_PREFIX)) return false;
   try {
     const moved = await getStorage().softDelete(rel);
-    if (moved) index(db => db.prepare("UPDATE media_objects SET state = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE rel_path = ?").run(rel));
+    if (moved) await index(db => db.prepare("UPDATE media_objects SET state = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE rel_path = ?").run(rel));
     return moved;
   } catch (err) {
     // Anything here leaves the file live after its message was deleted, so say so.
