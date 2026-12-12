@@ -1364,6 +1364,7 @@
       "remove_failed": "Failed to remove avatar",
       "border_remove_failed": "Failed to remove border",
       "border_fit_failed": "Failed to save border fit",
+      "crop_blocked": "Your browser's fingerprinting protection blocks cropping here, so the picture stays as you picked it. A picture already the right shape works best.",
       "edit_failed": "Couldn't apply the crop to this image",
       "shape_failed": "Failed to save shape",
       "animation_failed": "Failed to save animation policy",
