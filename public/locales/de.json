@@ -2438,7 +2438,11 @@
       "dm_fullscreen": "Direktnachrichten mit einem Klick im Vollbild öffnen",
       "dm_fullscreen_hint": "Ein Klick auf eine Direktnachricht öffnet sie im Vollbildbereich statt in einem schwebenden PiP-Fenster. Ein Doppelklick öffnet das PiP-Fenster.",
       "hover_profile_card": "Profilkarte beim Darüberfahren anzeigen",
-      "hover_profile_card_hint": "Wenn du auf einen Namen oder ein Profilbild zeigst, wird eine kurze Profilvorschau angezeigt. Ein Klick öffnet in beiden Fällen die vollständige Profilkarte."
+      "hover_profile_card_hint": "Wenn du auf einen Namen oder ein Profilbild zeigst, wird eine kurze Profilvorschau angezeigt. Ein Klick öffnet in beiden Fällen die vollständige Profilkarte.",
+      "read_receipts": "Lesebestätigungen in DMs und Gruppenchats",
+      "read_receipts_hint": "Zeigt unter deiner letzten Nachricht in einer DM Gesendet, Zugestellt und Gesehen an und lässt Mitglieder von Gruppenchats sehen, wer deine Nachrichten gelesen hat. Wenn du das ausschaltest, sehen andere auch nicht mehr, wann du ihre gelesen hast.",
+      "channel_receipts": "Lesebestätigungen in Kanälen",
+      "channel_receipts_hint": "Klicke mit der rechten Maustaste auf deine eigene Kanalnachricht und wähle Gesehen von, um zu sehen, wer sie wann gelesen hat. Es werden nur Personen aufgelistet, die das eingeschaltet haben, und wenn du es einschaltest, erscheinst du auch bei deren Nachrichten."
     },
     "status_bar_section": {
       "title": "Statusleiste",
@@ -4300,5 +4304,15 @@
     "title": "Neu in Haven {{version}}",
     "settings_hint": "Unter Einstellungen > Neuigkeiten wählst du, wann das erscheint.",
     "unavailable": "Die Versionshinweise sind auf diesem Server nicht verfügbar."
+  },
+  "dm_receipts": {
+    "sent": "Gesendet",
+    "delivered": "Zugestellt",
+    "seen": "Gesehen",
+    "seen_at": "Gesehen {{time}}",
+    "seen_by": "Gesehen von",
+    "seen_by_none": "Noch niemand hat das gesehen",
+    "seen_by_more": "und weitere",
+    "seen_by_failed": "Konnte nicht laden, wer das gesehen hat"
   }
 }

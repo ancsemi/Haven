@@ -51,7 +51,7 @@ import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.32.7700';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7911';
-import MessageToolMethods from './modules/app-message-tools.js?v=4.32.7702';
+import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7913';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';
 import UnthreadMethods from './modules/app-unthread.js?v=4.32.7702';
 import UserMethods     from './modules/app-users.js?v=4.32.7801';
@@ -106,6 +106,7 @@ import BlockedNameMethods from './modules/app-blocked-names.js?v=4.29.15';
 import CallSettingsMethods from './modules/app-call-settings.js?v=4.29.77';
 import MasterVolumeMethods from './modules/app-master-volume.js?v=4.29.71';
 import ServerMuteMethods from './modules/app-server-mute.js?v=4.24.25';
+import DmReceiptMethods from './modules/app-dm-receipts.js?v=4.33.7913';
 import ForumUnreadMethods from './modules/app-forum-unread.js?v=4.21.3';
 import ThreadUnreadMethods from './modules/app-thread-unread.js?v=4.31.2';
 import ThreadDockMethods from './modules/app-thread-dock.js?v=4.25.7';
@@ -501,6 +502,7 @@ class HavenApp {
     this._setupModCases();
     this._setupBadges();
     this._setupServerMute();
+    this._setupDmReceipts();
     this._setupForumUnread();
     this._setupThreadUnread();
     this._setupThreadScroll();
@@ -721,6 +723,7 @@ Object.assign(HavenApp.prototype,
   AdminReauthMethods,
   MasterVolumeMethods,
   CallSettingsMethods,
+  DmReceiptMethods,
   ForumUnreadMethods,
   ThreadUnreadMethods,
   ThreadDockMethods,

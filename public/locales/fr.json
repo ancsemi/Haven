@@ -1893,7 +1893,11 @@
       "official_style_off": "Désactivé",
       "official_style_hint": "Comment les messages publiés au nom d'un rôle s'affichent pour vous. Badge : le nom du rôle à côté du message. Texte coloré : le texte dans la couleur du rôle, et une série de messages se lit comme un seul bloc. Désactivé : ils ressemblent à n'importe quel autre message. Enregistré sur cet appareil.",
       "official_mode": "Garder le mode officiel activé",
-      "official_mode_hint": "Chaque message que vous envoyez là où vous pouvez publier au nom de votre rôle part en officiel, jusqu'à ce que vous le désactiviez. Le mégaphone envoie alors uniquement le prochain message en normal. Enregistré sur votre compte, donc il vous suit sur tous vos appareils."
+      "official_mode_hint": "Chaque message que vous envoyez là où vous pouvez publier au nom de votre rôle part en officiel, jusqu'à ce que vous le désactiviez. Le mégaphone envoie alors uniquement le prochain message en normal. Enregistré sur votre compte, donc il vous suit sur tous vos appareils.",
+      "read_receipts": "Accusés de lecture dans les MP et les groupes",
+      "read_receipts_hint": "Affiche Envoyé, Remis et Vu sous ton dernier message dans un MP, et permet aux membres d’un groupe de voir qui a lu tes messages. Si tu le désactives, les autres ne voient plus non plus quand tu as lu les leurs.",
+      "channel_receipts": "Accusés de lecture dans les salons",
+      "channel_receipts_hint": "Fais un clic droit sur ton propre message dans un salon et choisis Vu par pour voir qui l’a lu et quand. Seules les personnes qui l’ont activé sont listées, et en l’activant tu apparais aussi sur leurs messages."
     },
     "status_bar_section": {
       "title": "Barre d'état",
@@ -4901,5 +4905,15 @@
     "title": "Nouveautés de Haven {{version}}",
     "settings_hint": "Paramètres > Nouveautés choisit quand cela s’affiche.",
     "unavailable": "Les notes de version ne sont pas disponibles sur ce serveur."
+  },
+  "dm_receipts": {
+    "sent": "Envoyé",
+    "delivered": "Remis",
+    "seen": "Vu",
+    "seen_at": "Vu {{time}}",
+    "seen_by": "Vu par",
+    "seen_by_none": "Personne ne l’a encore vu",
+    "seen_by_more": "et plus",
+    "seen_by_failed": "Impossible de charger qui l’a vu"
   }
 }
