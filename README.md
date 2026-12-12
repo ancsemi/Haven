@@ -32,7 +32,7 @@ Then open `https://localhost:3000`, register with the username `admin`, make a
 channel, share the code. The certificate warning on first load is expected, click
 **Advanced** then **Proceed**.
 
-[One-click cloud deploy on Zeabur](https://zeabur.com/templates?repoURL=https://github.com/ancsemi/Haven) · [on RepoCloud](https://repocloud.io/details/Haven/) · [Full setup guide](GUIDE.md)
+[One-click cloud deploy on Zeabur](https://zeabur.com/templates?repoURL=https://github.com/ancsemi/Haven) · [on RepoCloud](https://repocloud.io/details/Haven/) · [on ZopDay](https://zop.dev/zopday/app/deploy?image=ghcr.io/ancsemi/haven:latest&port=3000&name=haven&env=FORCE_HTTP%3Dtrue&utm_source=github&utm_medium=one_click&utm_content=haven) · [Full setup guide](GUIDE.md)
 
 **What does it need?** About 100 MB of memory and almost no processor time for a group of
 friends. In testing, 1,000 people online at once in a very busy channel used about an eighth
