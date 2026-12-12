@@ -746,9 +746,10 @@ module.exports = function register(socket, ctx) {
       // 'recent', 'alpha' or 'manual', and the order you arranged it in.
       'dm_sort',
       'dm_order',
+      // Read receipts in DMs and in channels (src/dmReceipts.js).
+      'read_receipts', 'channel_read_receipts',
       // DMs pinned to the top of your own DM list (src/pinnedDms.js).
       'pinned_dms',
-      'read_receipts', 'channel_read_receipts',
     ];
     // 'effects' is a JSON array of effect ids, longer than the other values.
     // A theme is saved as file:<file name>, and a community theme's file name
