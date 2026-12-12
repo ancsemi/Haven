@@ -1182,16 +1182,46 @@ html.reduce-motion .pa-marquee-track { animation: none; }
 }
 
 /* ── Sub-channel styling ─────────────────────────────── */
+/* The tree is part of the layout, not of a theme: every row has an arrow slot,
+   and sub-channels and tag headings have an indent element, so a theme's own
+   padding or font size cannot flatten the hierarchy. A tag heading sits one
+   step in from its parent and the sub-channels under it two steps. */
+.channel-tree-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  flex-shrink: 0;
+}
+.channel-tree-indent { flex-shrink: 0; }
+.channel-tree-indent.tree-depth-1 { width: 0.75rem; }
+.channel-tree-indent.tree-depth-2 { width: 2rem; }
 .sub-channel-item {
-  padding: 0.1875rem 1rem 0.1875rem 2.375rem !important;
+  padding-top: 0.1875rem !important;
+  padding-bottom: 0.1875rem !important;
 }
 .sub-channel-item .channel-hash {
   font-size: 0.75rem;
   opacity: 0.55;
 }
-.sub-channel-item .channel-name {
-  font-size: 0.75rem;
-  opacity: 0.8;
+/* One step smaller than a channel, whatever size the theme gives channels. */
+#channel-list .sub-channel-item .channel-name {
+  font-size: 0.8125rem !important;
+  font-weight: 400 !important;
+  opacity: 0.85;
+}
+.sub-tag-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem 0.125rem 1rem;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 600;
+  opacity: 0.5;
+  cursor: pointer;
+  user-select: none;
 }
 
 /* ── Private sub-channel styling ─────────────────────── */
@@ -1424,22 +1454,20 @@ html.reduce-motion .pa-marquee-track { animation: none; }
   justify-content: center;
   width: 1rem;
   height: 1rem;
-  font-size: 0.625rem;
-  color: var(--text-muted);
+  font-size: 0.875rem;
+  color: var(--text-secondary, var(--text-muted));
+  border-radius: 0.1875rem;
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
   transition: transform 0.15s ease, color 0.15s;
-  position: absolute;
-  left: 2px;
-  top: 50%;
-  transform: translateY(-50%);
 }
 .channel-collapse-arrow:hover {
   color: var(--accent);
+  background: var(--bg-hover);
 }
 .channel-collapse-arrow.collapsed {
-  transform: translateY(-50%) rotate(-90deg);
+  transform: rotate(-90deg);
 }
 
 /* ── Category collapse arrow ──── */

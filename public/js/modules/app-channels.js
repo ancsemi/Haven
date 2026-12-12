@@ -606,7 +606,9 @@ _renderChannels() {
   const _personal = this._applyPersonalChannelOrder(parentChannels);
   parentChannels.splice(0, parentChannels.length, ..._personal);
 
-  const renderChannelItem = (ch, isSub) => {
+  // depth: how many steps a sub-channel sits in, 1 under its parent, 2 under
+  // one of the parent's tag headings.
+  const renderChannelItem = (ch, isSub, depth = 1) => {
     const el = document.createElement('div');
     el.className = 'channel-item' + (isSub ? ' sub-channel-item' : '') + (ch.is_private ? ' private-channel' : '') + (ch.code === this.currentChannel ? ' active' : '');
     el.dataset.code = ch.code;
@@ -643,8 +645,12 @@ _renderChannels() {
     const indicators = _badges.length ? `<span class="channel-indicators" style="margin-left:auto;display:flex;gap:2px;align-items:center;flex-shrink:0">${_badges.join('')}</span>` : '';
 
     const expiryTitle = isTemporary ? ` title="${t('channels.temporary_expires', { date: this._fmtDateTime(ch.expires_at) })}"` : '';
+    // The tree is drawn with real elements, an arrow slot on every row and an
+    // indent for sub-channels, so a theme's padding cannot flatten it. A
+    // parent with sub-channels always shows its arrow.
     el.innerHTML = `
-      ${hasSubs ? `<span class="channel-collapse-arrow${isCollapsed ? ' collapsed' : ''}" title="${t('channels.expand_collapse')}">▾</span>` : ''}
+      <span class="channel-tree-slot">${hasSubs ? `<span class="channel-collapse-arrow${isCollapsed ? ' collapsed' : ''}" title="${t('channels.expand_collapse')}">▾</span>` : ''}</span>
+      ${isSub ? `<span class="channel-tree-indent tree-depth-${depth === 2 ? 2 : 1}"></span>` : ''}
       <span class="channel-hash"${expiryTitle}>${hashIcon}</span>
       <span class="channel-name">${this._escapeHtml(ch.name)}</span>
       ${indicators}
@@ -903,7 +909,12 @@ _renderChannels() {
           tagLabel.dataset.parentCode = ch.code;
           tagLabel.dataset.tagName = tagName;
           if (cat) tagLabel.dataset.catSubGroup = cat;
-          tagLabel.style.cssText = 'padding:4px 12px 2px 28px;font-size:0.65rem;text-transform:uppercase;letter-spacing:0.05em;opacity:0.35;user-select:none;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:4px';
+          // One step in from its parent, with the same slot and indent as a row,
+          // and the row's own left padding, which differs between themes.
+          const rowPad = getComputedStyle(chEl).paddingLeft;
+          if (rowPad && rowPad !== '0px') tagLabel.style.paddingLeft = rowPad;
+          tagLabel.appendChild(Object.assign(document.createElement('span'), { className: 'channel-tree-slot' }));
+          tagLabel.appendChild(Object.assign(document.createElement('span'), { className: 'channel-tree-indent tree-depth-1' }));
           const tagArrow = document.createElement('span');
           tagArrow.className = 'cat-collapse-arrow' + (isTagCollapsed ? ' collapsed' : '');
           tagArrow.textContent = '▾';
@@ -924,7 +935,7 @@ _renderChannels() {
           list.appendChild(tagLabel);
           lastSubTag = sub.category;
         }
-        const subEl = renderChannelItem(sub, true);
+        const subEl = renderChannelItem(sub, true, subHasTags ? 2 : 1);
         if (cat) subEl.dataset.catSubGroup = cat;
         if (subHasTags) {
           subEl.dataset.parentCode = ch.code;
