@@ -16,6 +16,7 @@ const { createPostgresThreads, emitThreadRead, historyThreads } = require('./pos
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
 const { createPostgresProfiles } = require('./postgresProfiles');
 const { createPostgresChannelSettings } = require('./postgresChannelSettings');
+const { createPostgresForum } = require('./postgresForum');
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault, themePreferenceAllowed } = require('../themeMetadata');
 const { cleanChannelOrder, deletableKeys } = require('./users');
@@ -42,6 +43,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
   });
   const registerChannelSettings = createPostgresChannelSettings({ io, db, permissions, broadcastChannelLists, logAudit });
+  const registerForum = createPostgresForum({ io, db, permissions, broadcastChannelLists });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -420,6 +422,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
 
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
+    registerForum(socket, on);
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
