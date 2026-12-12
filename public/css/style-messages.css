@@ -1568,3 +1568,9 @@ html[lang="fa"] :is(input:not([type]), input[type="text"], input[type="search"],
   background: var(--accent);
   color: var(--accent-text);
 }
+.dm-receipt{font-size:.7rem;opacity:.7;text-align:right;padding:2px 8px 0;color:var(--text-muted)}
+#seen-by-menu{max-height:50vh;overflow-y:auto}
+#seen-by-menu .seen-by-head,#seen-by-menu .seen-by-name{pointer-events:none}
+#seen-by-menu .seen-by-head{opacity:.7}
+#seen-by-menu .seen-by-name{display:flex;justify-content:space-between;gap:16px}
+#seen-by-menu .seen-by-time{opacity:.7;font-size:.8em;white-space:nowrap}

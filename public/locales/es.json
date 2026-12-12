@@ -1882,7 +1882,11 @@
       "official_style_off": "Desactivado",
       "official_style_hint": "Cómo ves los mensajes publicados como un rol. Insignia: el nombre del rol junto al mensaje. Texto de color: el texto con el color del rol, y una serie de ellos se lee como un solo bloque. Desactivado: se ven como cualquier otro mensaje. Se guarda en este dispositivo.",
       "official_mode": "Mantener activado el modo oficial",
-      "official_mode_hint": "Cada mensaje que envíes donde puedas publicar como tu rol saldrá como oficial, hasta que lo desactives. El megáfono entonces envía solo el siguiente mensaje de forma normal. Se guarda en tu cuenta, así que te acompaña en todos tus dispositivos."
+      "official_mode_hint": "Cada mensaje que envíes donde puedas publicar como tu rol saldrá como oficial, hasta que lo desactives. El megáfono entonces envía solo el siguiente mensaje de forma normal. Se guarda en tu cuenta, así que te acompaña en todos tus dispositivos.",
+      "read_receipts": "Confirmaciones de lectura en mensajes directos y grupos",
+      "read_receipts_hint": "Muestra Enviado, Entregado y Visto bajo tu último mensaje en un mensaje directo, y deja que los miembros de un grupo vean quién ha leído tus mensajes. Si lo desactivas, los demás tampoco verán cuándo has leído los suyos.",
+      "channel_receipts": "Confirmaciones de lectura en canales",
+      "channel_receipts_hint": "Haz clic derecho en tu propio mensaje de un canal y elige Visto por para ver quién lo ha leído y cuándo. Solo aparecen las personas que lo activaron, y al activarlo tú apareces en sus mensajes."
     },
     "status_bar_section": {
       "title": "Barra de estado",
@@ -4888,5 +4892,15 @@
     "title": "Novedades de Haven {{version}}",
     "settings_hint": "En Ajustes > Novedades eliges cuándo aparece.",
     "unavailable": "Las notas de la versión no están disponibles en este servidor."
+  },
+  "dm_receipts": {
+    "sent": "Enviado",
+    "delivered": "Entregado",
+    "seen": "Visto",
+    "seen_at": "Visto {{time}}",
+    "seen_by": "Visto por",
+    "seen_by_none": "Nadie lo ha visto todavía",
+    "seen_by_more": "y más",
+    "seen_by_failed": "No se pudo cargar quién lo vio"
   }
 }

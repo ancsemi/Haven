@@ -30,17 +30,17 @@ import ImageZoomMethods from './modules/app-image-zoom.js?v=4.25.20';
 import MediaGridMethods from './modules/app-media-grid.js?v=4.32.7003';
 import FeedAnchorMethods from './modules/app-feed-anchor.js?v=4.25.26';
 import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
-import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.29.773';
-import BannerEditorMethods from './modules/app-banner-editor.js?v=4.29.77';
+import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
+import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.29.71';
-import AppearanceMethods from './modules/app-appearance.js?v=4.31.790';
+import AppearanceMethods from './modules/app-appearance.js?v=4.33.7910';
 import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
 import SoundMethods from './modules/app-sounds.js?v=4.25.23';
-import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.32.7313';
+import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
 import ContextMethods  from './modules/app-context.js?v=4.32.7600';
-import ChannelMethods  from './modules/app-channels.js?v=4.33.7901';
+import ChannelMethods  from './modules/app-channels.js?v=4.33.7912';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
 import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
@@ -50,8 +50,8 @@ import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.32.7804';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.32.7700';
-import LinkPreviewMethods from './modules/app-link-previews.js?v=4.31.790';
-import MessageToolMethods from './modules/app-message-tools.js?v=4.32.7702';
+import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7911';
+import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7913';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';
 import UnthreadMethods from './modules/app-unthread.js?v=4.32.7702';
 import UserMethods     from './modules/app-users.js?v=4.32.7801';
@@ -64,7 +64,7 @@ import StreamTileMethods from './modules/app-stream-tiles.js?v=4.27.56';
 import MusicMethods from './modules/app-music.js?v=4.27.17';
 import MusicFileMethods from './modules/app-music-file.js?v=4.27.49';
 import MusicKeyMethods from './modules/app-music-keys.js?v=4.24.19';
-import UtilityMethods  from './modules/app-utilities.js?v=4.31.7314';
+import UtilityMethods  from './modules/app-utilities.js?v=4.33.7910';
 import MessageContentMethods from './modules/app-message-content.js?v=4.32.7704';
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
@@ -106,6 +106,7 @@ import BlockedNameMethods from './modules/app-blocked-names.js?v=4.29.15';
 import CallSettingsMethods from './modules/app-call-settings.js?v=4.29.77';
 import MasterVolumeMethods from './modules/app-master-volume.js?v=4.29.71';
 import ServerMuteMethods from './modules/app-server-mute.js?v=4.24.25';
+import DmReceiptMethods from './modules/app-dm-receipts.js?v=4.33.7913';
 import ForumUnreadMethods from './modules/app-forum-unread.js?v=4.21.3';
 import ThreadUnreadMethods from './modules/app-thread-unread.js?v=4.31.2';
 import ThreadDockMethods from './modules/app-thread-dock.js?v=4.25.7';
@@ -501,6 +502,7 @@ class HavenApp {
     this._setupModCases();
     this._setupBadges();
     this._setupServerMute();
+    this._setupDmReceipts();
     this._setupForumUnread();
     this._setupThreadUnread();
     this._setupThreadScroll();
@@ -721,6 +723,7 @@ Object.assign(HavenApp.prototype,
   AdminReauthMethods,
   MasterVolumeMethods,
   CallSettingsMethods,
+  DmReceiptMethods,
   ForumUnreadMethods,
   ThreadUnreadMethods,
   ThreadDockMethods,
