@@ -196,6 +196,9 @@ _frozenFrame(url) {
     const im = new Image();
     im.decoding = 'async';
     im.onload = () => {
+      // Scrambled read back (fingerprinting protection, #6006): no still frame,
+      // so callers keep the picture as it is.
+      if (!this._canvasReadsBack()) return resolve(null);
       try {
         const c = document.createElement('canvas');
         c.width = im.naturalWidth || 1;

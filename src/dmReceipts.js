@@ -4,7 +4,8 @@ const READERS_MAX = 100;
 const MARKS_KEPT = 100;
 const utc = (v) => v instanceof Date ? v.toISOString() : v ? (/Z$|[+-]\d\d:?\d\d$/i.test(String(v)) ? String(v) : String(v).replace(' ', 'T') + 'Z') : null;
 const pref = async (db, uid, key) => (await drv(db).prepare('SELECT value FROM user_preferences WHERE user_id = ? AND key = ?').get(uid, key))?.value;
-const enabled = async (db, uid) => ((await pref(db, uid, 'read_receipts')) || 'on') !== 'off';
+// Off until the member turns it on, the same as in channels.
+const enabled = async (db, uid) => (await pref(db, uid, 'read_receipts')) === 'on';
 const channelOn = async (db, uid) => (await pref(db, uid, 'channel_read_receipts')) === 'on';
 const latest = async (db, cid) => Number((await drv(db).prepare('SELECT MAX(id) AS m FROM messages WHERE channel_id = ? AND thread_id IS NULL').get(cid))?.m || 0);
 async function peerOf(db, code, uid) {
@@ -55,7 +56,7 @@ async function readers(db, messageId, uid) {
     FROM read_marks rm JOIN users u ON u.id = rm.user_id
     JOIN channel_members cm ON cm.channel_id = rm.channel_id AND cm.user_id = rm.user_id
     LEFT JOIN user_preferences p ON p.user_id = u.id AND p.key = ?
-    WHERE rm.channel_id = ? AND rm.upto_id >= ? AND rm.user_id != ? AND ${dm ? "COALESCE(p.value, 'on') != 'off'" : "p.value = 'on'"}
+    WHERE rm.channel_id = ? AND rm.upto_id >= ? AND rm.user_id != ? AND p.value = 'on'
     GROUP BY u.id, u.username, u.display_name
     ORDER BY MIN(rm.read_at), LOWER(u.username) LIMIT ?`).all(dm ? 'read_receipts' : 'channel_read_receipts', m.channel_id, m.id, uid, READERS_MAX + 1);
   return { messageId: m.id, readers: rows.slice(0, READERS_MAX).map(r => ({ id: r.id, username: r.username, displayName: r.displayName, readAt: utc(r.readAt) })), more: rows.length > READERS_MAX };

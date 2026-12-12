@@ -221,8 +221,13 @@ _applyAvatarEdits() {
     preview.innerHTML = '';
     preview.appendChild(img);
   };
-  if (!this._avatarCrop) {
-    if (!this._avatarEditBaked) return;
+  // A browser that scrambles pictures read back from a canvas (LibreWolf,
+  // Mullvad, Firefox with resistFingerprinting) would turn the crop into noise
+  // (#6006), so the picture is kept whole there, as with emoji (#5983).
+  const blocked = !!this._avatarCrop && !this._canvasReadsBack();
+  if (blocked) this._showToast(t('media_runtime.avatar.crop_blocked'), 'info', null, 9000);
+  if (!this._avatarCrop || blocked) {
+    if (!this._avatarEditBaked && !blocked) return;
     this._avatarEditBaked = false;
     this._pendingAvatarFile = this._avatarEditFile;
     this._pendingAvatarPreviewUrl = this._avatarEditFile ? this._avatarEditSource : null;

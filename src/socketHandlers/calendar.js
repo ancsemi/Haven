@@ -177,6 +177,10 @@ module.exports = function register(socket, ctx) {
       if (status !== null && !cal.STATUSES.includes(status)) return cb({ error: 'Invalid answer' });
       const found = eventById(idOf(data));
       if (!found) return cb({ error: 'Event not found' });
+      // An answer puts their name in front of the channel, as a reaction
+      // does, so a timeout holds it back too.
+      const muted = socket.user.isAdmin ? null : mutedNotice();
+      if (muted) return cb({ error: muted });
       cal.setRsvp(db, found.row.id, uid(), status);
       announce(found.ch, found.row.id);
       cb({ ok: true, event: cal.getEvent(db, found.row.id, uid()) });

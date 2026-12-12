@@ -18,6 +18,10 @@ test('DM receipts: sent, delivered, seen with its time, and the off switch', asy
   const dm = await new Promise((res) => { A.once('dm-opened', (d) => res(d.code)); A.emit('start-dm', { targetUserId: bob.id }); });
   A.emit('get-channels');
   await wait(400);
+  assert.deepStrictEqual(await h.ask(A, 'get-dm-receipt', { code: dm }), { code: dm, off: true }, 'off until both turn it on');
+  await setPref(A, 'read_receipts', 'on');
+  assert.deepStrictEqual(await h.ask(A, 'get-dm-receipt', { code: dm }), { code: dm, off: true }, 'bob has not turned it on');
+  writeDb((db) => db.prepare("INSERT OR REPLACE INTO user_preferences (user_id, key, value) VALUES (?, 'read_receipts', 'on')").run(bob.id));
   const sent = h.next(A, 'new-message', (d) => d?.message?.content === 'hi bob');
   A.emit('send-message', { code: dm, content: 'hi bob' });
   const id = (await sent).message.id;
@@ -99,7 +103,7 @@ test('channel Seen by lists who read a message and when, only for people who opt
   assert.deepStrictEqual(await h.ask(S.host, 'get-message-readers', { messageId: id }), { messageId: id, off: true });
   for (const s of [AD, ...Object.values(S)]) s.disconnect();
 });
-test('group chat Seen by follows the DM receipts setting, which is on unless turned off', async () => {
+test('group chat Seen by follows the DM receipts setting, which is off until turned on', async () => {
   const U = {};
   for (const n of ['gina', 'hal', 'ivy']) U[n] = await h.register(n);
   const S = {};
@@ -107,10 +111,15 @@ test('group chat Seen by follows the DM receipts setting, which is on unless tur
   const { code, mid } = writeDb((db) => {
     const cid = db.prepare("INSERT INTO channels (name, code, is_dm, is_group) VALUES ('Group', 'abcd1234', 1, 1)").run().lastInsertRowid;
     for (const n of Object.keys(U)) db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(cid, U[n].id);
+    for (const n of ['gina', 'hal']) db.prepare("INSERT INTO user_preferences (user_id, key, value) VALUES (?, 'read_receipts', 'on')").run(U[n].id);
     return { code: 'abcd1234', mid: db.prepare("INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, 'group hello')").run(cid, U.gina.id).lastInsertRowid };
   });
   assert.deepStrictEqual((await h.ask(S.gina, 'get-message-readers', { messageId: mid })).readers, []);
   S.hal.emit('mark-read', { code, messageId: mid });
+  S.ivy.emit('mark-read', { code, messageId: mid });
+  await wait(400);
+  assert.deepStrictEqual((await h.ask(S.gina, 'get-message-readers', { messageId: mid })).readers.map((u) => u.username), ['hal'], 'ivy has it off by default');
+  await setPref(S.ivy, 'read_receipts', 'on');
   S.ivy.emit('mark-read', { code, messageId: mid });
   await wait(400);
   const r = await h.ask(S.gina, 'get-message-readers', { messageId: mid });

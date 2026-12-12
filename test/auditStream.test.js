@@ -149,3 +149,10 @@ test('the note check and code hiding match get-audit-log', () => {
   assert.equal(hideChannelCodes(row).target_name, 'code (code hidden)');
   assert.equal(row.target_name, 'code deadbeef', 'the row itself is left alone');
 });
+
+test('code hiding leaves numbers in the details alone, so the JSON stays valid', () => {
+  const details = JSON.stringify({ channel: 'lobby deadbeef', messageId: 12345678, messageIds: [12345678, 87654321], code: '12345678' });
+  const hidden = JSON.parse(hideChannelCodes({ id: 1, target_name: null, details }).details);
+  assert.deepEqual(hidden, { channel: 'lobby (code hidden)', messageId: 12345678, messageIds: [12345678, 87654321], code: '(code hidden)' });
+  assert.equal(hideChannelCodes({ id: 2, details: 'joined with deadbeef' }).details, 'joined with (code hidden)');
+});

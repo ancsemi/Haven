@@ -965,6 +965,7 @@ _cleanProfileLinks(list) {
 // color rather than a muddy mean. Transparent pixels are skipped. Resolves
 // null when the image can't be read; the banner then uses the name color.
 async _sampleAvatarColor(file) {
+  if (!this._canvasReadsBack()) return null; // scrambled pixels give a random color (#6006)
   try {
     const bmp = await createImageBitmap(file);
     const D = 32;

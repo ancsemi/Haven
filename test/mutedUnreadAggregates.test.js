@@ -38,7 +38,7 @@ function load(muted, counts, channels) {
     window: {},
   });
   const app = { unreadCounts: counts, channels, user: { id: 1 }, currentChannel: 'gen' };
-  for (const file of ['app-channel-unread.js', 'app-mentions.js']) {
+  for (const file of ['app-server-mute.js', 'app-channel-unread.js', 'app-mentions.js']) {
     vm.runInContext(read(`public/js/modules/${file}`).replace(/^export default/m, 'module.exports ='), context);
     Object.assign(app, context.module.exports);
   }

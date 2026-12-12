@@ -135,6 +135,12 @@ test('calendar channels: events, answers, live updates and who may change what',
   assert.ok((await h.ask(B, 'calendar-rsvp', { id: fest.event.id, status: 'maybe' })).ok);
   assert.ok((await h.ask(A, 'calendar-create', { code, title: 'Admin post', startsAt: at(4) })).ok);
 
+  // A timeout holds an answer back, as it does a reaction.
+  const timeout = db.prepare("INSERT INTO mutes (user_id, muted_by, reason, expires_at) VALUES (?, ?, 'test', datetime('now', '+10 minutes'))").run(ben.id, admin.id);
+  assert.match((await h.ask(B, 'calendar-rsvp', { id: fest.event.id, status: 'going' })).error, /muted|timed out|timeout/i);
+  db.prepare('DELETE FROM mutes WHERE id = ?').run(timeout.lastInsertRowid);
+  assert.ok((await h.ask(B, 'calendar-rsvp', { id: fest.event.id, status: 'going' })).ok);
+
   // Someone outside the channel reaches nothing.
   A.emit('create-channel', { name: 'staff-cal', isCalendar: true, isPrivate: true });
   let staff;

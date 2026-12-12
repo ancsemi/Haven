@@ -234,11 +234,23 @@ _fetchLinkPreviews(containerEl) {
   // preview card was ever drawn there (#5620).
   const links = containerEl.querySelectorAll('.message-content a[href], .thread-msg-content a[href]');
   const seen = new Set();
+  const sameMessage = new Map();
   const slots = new Map();
   links.forEach(link => {
     const url = link.href;
     if (seen.has(url)) return;
     seen.add(url);
+    // Within one message, two links to the same video or post (youtu.be and
+    // youtube.com, x.com and twitter.com, as a Discord import writes them)
+    // get one card (#6007).
+    const msgEl = link.closest('.message-content, .thread-msg-content');
+    if (msgEl) {
+      const keys = sameMessage.get(msgEl) || new Set();
+      const key = this._embedKey(url);
+      if (keys.has(key)) return;
+      keys.add(key);
+      sameMessage.set(msgEl, keys);
+    }
     // Search results defer embeds behind a per-link Load button so a page of
     // 25 results never fires 25 preview fetches. The button clears this flag on
     // the one link it owns, then re-runs this pass. Channel/DM views never set
@@ -551,6 +563,16 @@ _cnt(raw) {
  *   youtube.com/shorts/ID, youtube.com/live/ID, youtube.com/v/ID,
  *   music.youtube.com/watch?v=ID
  */
+// What makes two links the same embed: the video for YouTube, the post for
+// X and Twitter, otherwise the address itself.
+_embedKey(url) {
+  const yt = this._extractYouTubeVideoId(url);
+  if (yt) return 'yt:' + yt;
+  const tw = /^https?:\/\/(?:www\.|mobile\.)?(?:twitter|x|fxtwitter|vxtwitter|fixupx)\.com\/[^/]+\/status(?:es)?\/(\d+)/i.exec(url);
+  if (tw) return 'tw:' + tw[1];
+  return url;
+},
+
 _extractYouTubeVideoId(url) {
   try {
     const u = new URL(url);

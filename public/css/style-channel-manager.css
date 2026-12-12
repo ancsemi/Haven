@@ -1,0 +1,50 @@
+/* Channel Manager window (app-channel-manager.js) and the grouped channel
+   settings in the channel menu. */
+
+.cm-modal { width: 600px; max-width: 95vw; display: flex; flex-direction: column; max-height: 90vh; }
+.cm-title { margin: 0 0 4px; }
+.cm-toolbar { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+.cm-filter {
+  flex: 1; min-width: 0; height: 1.875rem; padding: 0.25rem 0.625rem; font-size: 0.85rem;
+  border-radius: var(--radius-sm, 0.375rem); border: 1px solid var(--border, rgba(255,255,255,0.12));
+  background: var(--bg-input, rgba(255,255,255,0.06)); color: var(--text-primary, #eee);
+}
+.cm-hint { margin: 0 0 6px; font-size: 0.78rem; color: var(--text-muted); }
+
+.cm-list {
+  flex: 1; min-height: 8rem; max-height: 50vh; overflow-y: auto;
+  border: 1px solid var(--border, rgba(255,255,255,0.1)); border-radius: 0.5rem;
+}
+.cm-row {
+  display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid rgba(255,255,255,0.04); cursor: pointer; user-select: none;
+}
+.cm-row:hover { background: rgba(255,255,255,0.04); }
+.cm-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cm-row.cm-selected { background: rgba(107,79,219,0.22); }
+.cm-row.cm-sub { padding-left: 2.25rem; font-size: 0.85rem; }
+.cm-row.cm-top { font-weight: 600; }
+.cm-row.cm-locked { cursor: default; opacity: 0.5; }
+.cm-row input[type="checkbox"] { margin: 0; pointer-events: none; accent-color: var(--accent); }
+.cm-lock { font-size: 0.7rem; width: 13px; text-align: center; }
+.cm-hash { opacity: 0.45; }
+.cm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-tag {
+  font-size: 0.72rem; font-weight: 400; background: rgba(255,255,255,0.08);
+  padding: 0.0625rem 0.4375rem; border-radius: 0.25rem; white-space: nowrap; opacity: 0.75;
+}
+/* A change not saved yet gets a bar on its left edge. */
+.cm-row.cm-changed { box-shadow: inset 3px 0 0 var(--accent); }
+.cm-empty { text-align: center; opacity: 0.5; padding: 16px; font-size: 0.85rem; margin: 0; }
+
+.cm-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.cm-actions.cm-disabled .cm-tag-group, .cm-actions.cm-disabled .cm-order, .cm-actions.cm-disabled #cm-move { opacity: 0.45; }
+.cm-count { font-size: 0.8rem; color: var(--text-muted); flex-basis: 100%; }
+.cm-tag-group, .cm-order { display: flex; gap: 4px; align-items: center; }
+
+.cm-footer { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.cm-status { flex: 1; font-size: 0.8rem; color: var(--text-muted); text-align: right; }
+.cm-status.cm-status-error { color: var(--danger, #e05555); }
+
+/* Channel settings group in the channel menu: its items sit under its entry. */
+.channel-ctx-group .channel-ctx-item { padding-left: 1.5rem; }

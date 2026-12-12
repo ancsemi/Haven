@@ -34,15 +34,24 @@ function ensureTable(db) {
   `);
 }
 
+// Keep synchronous values for SQLite's moderation and auto-mod callers.
+function mapResult(db, result, project) {
+  return db.kind === 'postgres' ? result.then(project) : project(result);
+}
+
+function utcNow(db) {
+  return db.kind === 'postgres' ? "date_trunc('second', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" : "datetime('now')";
+}
+
 function add(db, { userId, actor, type, reason = null, severity = 0, durationMinutes = null }) {
   if (!Number.isInteger(userId) || !TYPES.includes(type)) return null;
   const actorId = actor && Number.isInteger(actor.id) ? actor.id : null;
   const actorName = actor ? String(actor.name || actor.displayName || actor.username || '').slice(0, 64) || null : null;
-  const r = db.prepare(`INSERT INTO mod_cases (user_id, actor_id, actor_name, type, reason, severity, duration_minutes)
-    VALUES (?, ?, ?, ?, ?, ?, ?)`).run(userId, actorId, actorName, type,
+  const inserted = db.prepare(`INSERT INTO mod_cases (user_id, actor_id, actor_name, type, reason, severity, duration_minutes)
+    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`).get(userId, actorId, actorName, type,
     reason ? String(reason).slice(0, 500) : null, Math.max(0, Math.min(10, severity | 0)),
     Number.isInteger(durationMinutes) ? durationMinutes : null);
-  return r.lastInsertRowid;
+  return mapResult(db, inserted, row => row.id);
 }
 
 // The audit log already hears about every kick, mute and ban, from people
@@ -53,19 +62,24 @@ const FROM_AUDIT = {
   automod_mute: 'mute', automod_ban: 'ban',
 };
 
-function fromAudit(db, { action, actorId, actorName, targetId, details }) {
+function caseFromAudit({ action, actorId, actorName, targetId, details }) {
+  if (!Object.hasOwn(FROM_AUDIT, action) || !Number.isInteger(targetId)) return null;
   const type = FROM_AUDIT[action];
-  if (!type || !Number.isInteger(targetId)) return null;
   const auto = action.startsWith('automod_');
   const d = details && typeof details === 'object' ? details : {};
-  return add(db, {
+  return {
     userId: targetId,
     // Auto-mod logs the member as the actor; the record says auto-mod.
     actor: auto ? { name: 'Auto-mod' } : { id: actorId, name: actorName },
     type,
     reason: d.reason || (auto ? `Auto-mod (${d.strikes || 0} strikes)` : null),
     durationMinutes: Number.isInteger(d.durationMinutes) ? d.durationMinutes : (Number.isInteger(d.minutes) ? d.minutes : null),
-  });
+  };
+}
+
+function fromAudit(db, entry) {
+  const record = caseFromAudit(entry);
+  return record ? add(db, record) : null;
 }
 
 // Records for one member, newest first. forSelf leaves out notes and who
@@ -73,7 +87,7 @@ function fromAudit(db, { action, actorId, actorName, targetId, details }) {
 function list(db, userId, { forSelf = false } = {}) {
   const rows = db.prepare(`SELECT id, actor_name, type, reason, severity, duration_minutes, created_at, revoked_at, revoked_by
     FROM mod_cases WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 500`).all(userId);
-  return rows
+  return mapResult(db, rows, records => records
     .filter(r => !(forSelf && r.type === 'note'))
     .map(r => ({
       id: r.id,
@@ -84,33 +98,35 @@ function list(db, userId, { forSelf = false } = {}) {
       createdAt: r.created_at,
       revoked: !!r.revoked_at,
       ...(forSelf ? {} : { actor: r.actor_name, revokedBy: r.revoked_by }),
-    }));
+    })));
 }
 
 function points(db, userId) {
+  const cutoff = db.kind === 'postgres' ? `${utcNow(db)} - INTERVAL '${POINTS_DAYS} days'` : `datetime('now', '-${POINTS_DAYS} days')`;
   const row = db.prepare(`SELECT COALESCE(SUM(severity), 0) AS n FROM mod_cases
-    WHERE user_id = ? AND revoked_at IS NULL AND created_at > datetime('now', ?)`).get(userId, `-${POINTS_DAYS} days`);
-  return row ? row.n : 0;
+    WHERE user_id = ? AND revoked_at IS NULL AND created_at > ${cutoff}`).get(userId);
+  return mapResult(db, row, r => Number(r?.n || 0));
 }
 
 function get(db, id) {
-  return db.prepare('SELECT * FROM mod_cases WHERE id = ?').get(id) || null;
+  return mapResult(db, db.prepare('SELECT * FROM mod_cases WHERE id = ?').get(id), row => row || null);
 }
 
 function revoke(db, id, byName) {
-  return db.prepare("UPDATE mod_cases SET revoked_at = datetime('now'), revoked_by = ? WHERE id = ? AND revoked_at IS NULL")
-    .run(String(byName || '').slice(0, 64) || null, id).changes > 0;
+  const result = db.prepare(`UPDATE mod_cases SET revoked_at = ${utcNow(db)}, revoked_by = ? WHERE id = ? AND revoked_at IS NULL`)
+    .run(String(byName || '').slice(0, 64) || null, id);
+  return mapResult(db, result, r => r.changes > 0);
 }
 
 // Warnings the member has not acknowledged yet, oldest first.
 function unseenWarnings(db, userId) {
-  return db.prepare(`SELECT id, reason, created_at FROM mod_cases
-    WHERE user_id = ? AND type = 'warn' AND seen_at IS NULL AND revoked_at IS NULL ORDER BY id`).all(userId)
-    .map(r => ({ id: r.id, reason: r.reason, createdAt: r.created_at }));
+  return db.prepare(`SELECT id, reason, created_at AS "createdAt" FROM mod_cases
+    WHERE user_id = ? AND type = 'warn' AND seen_at IS NULL AND revoked_at IS NULL ORDER BY id`).all(userId);
 }
 
 function markSeen(db, userId, id) {
-  db.prepare("UPDATE mod_cases SET seen_at = datetime('now') WHERE id = ? AND user_id = ? AND seen_at IS NULL").run(id, userId);
+  const updated = db.prepare(`UPDATE mod_cases SET seen_at = ${utcNow(db)} WHERE id = ? AND user_id = ? AND seen_at IS NULL`).run(id, userId);
+  if (db.kind === 'postgres') return updated;
 }
 
-module.exports = { ensureTable, add, fromAudit, list, points, get, revoke, unseenWarnings, markSeen, POINTS_DAYS };
+module.exports = { ensureTable, add, caseFromAudit, fromAudit, list, points, get, revoke, unseenWarnings, markSeen, POINTS_DAYS, utcNow };

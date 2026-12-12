@@ -20,7 +20,7 @@ _setupDmReceipts() {
 },
 _syncReceiptToggles() {
   const a = document.getElementById('read-receipts-toggle'), b = document.getElementById('channel-receipts-toggle');
-  if (a) a.checked = this._userPrefs?.read_receipts !== 'off';
+  if (a) a.checked = this._userPrefs?.read_receipts === 'on';
   if (b) b.checked = this._userPrefs?.channel_read_receipts === 'on';
 },
 _receiptTime(iso) {
@@ -50,7 +50,7 @@ _paintDmReceipts() {
 _seenByItem(msgEl) {
   const ch = this.channels?.find(c => c.code === this.currentChannel);
   const own = String(msgEl.dataset.userId) === String(this.user?.id);
-  const on = ch && (ch.is_dm ? ch.is_group && this._userPrefs?.read_receipts !== 'off' : this._userPrefs?.channel_read_receipts === 'on');
+  const on = ch && (ch.is_dm ? ch.is_group && this._userPrefs?.read_receipts === 'on' : this._userPrefs?.channel_read_receipts === 'on');
   return own && on && !msgEl.closest('#thread-messages, #dm-pip-messages') ? [`<button class="channel-ctx-item" data-action="seen-by">👁 <span>${this._escapeHtml(t('dm_receipts.seen_by'))}</span></button>`] : [];
 },
 _showSeenBy(msgId, x, y) {

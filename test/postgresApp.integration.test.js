@@ -1277,6 +1277,68 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const older = await audit(moderator, { ...filter, beforeId: page.rows[0].id });
     assert.equal(JSON.parse(older.rows[0].details).setting, 'topic');
   });
+  await t.test('moderation records use server-wide permissions', async st => {
+    const [staff, member, peer] = await Promise.all(['CaseStaff', 'CaseMember', 'CasePeer'].map(fixtureAccount));
+    const admin = (await connect(adminAccount.token)).socket;
+    const [mod, secondMod, target, secondTarget, scoped] = await Promise.all(
+      [staff, staff, member, member, peer].map(async u => (await connect(u.token)).socket));
+    st.after(() => { for (const s of [admin, mod, secondMod, target, secondTarget, scoped]) s.disconnect(); });
+    const ask = (s, event, data = {}) => s.timeout(10000).emitWithAck(event, data);
+    const { id: role } = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Case staff', 40, 'server') RETURNING id").get();
+    for (const perm of ['kick_user', 'ban_user', 'mute_user']) {
+      await db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)').run(role, perm);
+    }
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)');
+    await assign.run(staff.id, role, null);
+    await assign.run(peer.id, role, room.id);
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(room.id, member.id);
+    const who = { userId: member.id };
+
+    await st.test('warnings are delivered once per device and notes and actor names stay private', async () => {
+      assert.equal((await ask(scoped, 'warn-user', { ...who, reason: 'scoped' })).ok, false);
+      assert.equal((await ask(mod, 'warn-user', { userId: adminAccount.user.id, reason: 'rank' })).ok, false);
+      await db.prepare(`INSERT INTO mod_cases (user_id, type, reason, severity, created_at, seen_at)
+        VALUES (?, 'warn', 'expired points', 10, CURRENT_TIMESTAMP - INTERVAL '91 days', CURRENT_TIMESTAMP)`).run(member.id);
+      const reasons = ['first warning', 'second warning'];
+      const deliveries = [target, secondTarget].flatMap(s => reasons.map(reason => packet(s, 'mod-warning', w => w.reason === reason)));
+      const [first, second, ...arrived] = await Promise.all([
+        ...[mod, secondMod].map((s, i) => ask(s, 'warn-user', { ...who, reason: reasons[i], severity: 4 })),
+        ...deliveries,
+      ]);
+      assert.ok(first.ok && second.ok);
+      assert.deepEqual([first.points, second.points].sort((a, b) => a - b), [4, 8]);
+      assert.deepEqual(arrived.map(w => w.id), [first.id, second.id, first.id, second.id]);
+      assert.ok((await ask(mod, 'add-mod-note', { ...who, text: 'staff note' })).ok);
+      const own = await ask(target, 'get-mod-history', who);
+      assert.equal(own.points, 8);
+      assert.equal(own.pointsDays, 90);
+      assert.ok(own.cases.every(c => c.type === 'warn' && !('actor' in c) && !('revokedBy' in c)));
+      assert.deepEqual([own.canAdd, own.canRevoke], [false, false]);
+      const staffView = await ask(mod, 'get-mod-history', who);
+      assert.deepEqual([staffView.canAdd, staffView.canRevoke], [true, true]);
+      assert.equal(staffView.cases.find(c => c.type === 'note').actor, staff.username);
+      assert.equal((await ask(scoped, 'get-mod-history', who)).ok, false);
+      assert.equal((await ask(target, 'revoke-mod-case', { id: first.id })).ok, false);
+      mod.emit('ack-mod-warning', { id: first.id });
+      await drain(mod);
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings.map(w => w.id),
+        [first.id, second.id].sort((a, b) => a - b));
+      target.emit('ack-mod-warning', { id: first.id });
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings.map(w => w.id), [second.id]);
+      assert.ok((await ask(mod, 'revoke-mod-case', { id: second.id })).ok);
+      assert.deepEqual((await ask(target, 'get-pending-warnings')).warnings, []);
+      const remaining = await ask(mod, 'get-mod-history', who);
+      assert.equal(remaining.points, 4);
+      assert.equal(remaining.cases.find(c => c.id === second.id).revokedBy, staff.username);
+      const adminNote = await ask(admin, 'add-mod-note', { ...who, text: 'admin note' });
+      assert.match((await ask(mod, 'revoke-mod-case', { id: adminNote.id })).error, /equal or higher rank/);
+      const page = action => ask(admin, 'get-audit-log', { userId: member.id, action });
+      const warnings = (await page('user_warn')).rows.map(row => JSON.parse(row.details).caseId);
+      assert.deepEqual(warnings.sort((a, b) => a - b), [first.id, second.id].sort((a, b) => a - b));
+      const note = (await page('user_note')).rows.find(row => JSON.parse(row.details).caseId === adminNote.id);
+      assert.equal(JSON.parse(note.details).note, 'admin note');
+    });
+  });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');
     await stop();

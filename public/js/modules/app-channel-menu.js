@@ -1,5 +1,5 @@
 // Channel controls in the sidebar: join and create, the "..." context menu,
-// the Channel Functions panel, moving and reparenting, the Organize modals,
+// the Channel Functions panel, the Organize modals,
 // sub-channels, renaming, and copying a channel link.
 
 export default {
@@ -609,40 +609,6 @@ _bindChannelMenu() {
       };
       input.addEventListener('keydown', e2 => { if (e2.key === 'Enter') { commitAfkTimeout(); input.blur(); } });
       input.addEventListener('blur', commitAfkTimeout);
-    }
-  });
-  // Move channel up/down
-  document.querySelector('[data-action="organize"]')?.addEventListener('click', () => {
-    const code = this._ctxMenuChannel;
-    if (!code) return;
-    this._closeChannelCtxMenu();
-    this._openOrganizeModal(code);
-  });
-  // Move to parent (reparent)
-  document.querySelector('[data-action="move-to-parent"]')?.addEventListener('click', () => {
-    const code = this._ctxMenuChannel;
-    if (!code) return;
-    this._closeChannelCtxMenu();
-    this._openReparentModal(code);
-  });
-  // Promote sub-channel to top-level
-  document.querySelector('[data-action="promote-channel"]')?.addEventListener('click', async () => {
-    const code = this._ctxMenuChannel;
-    if (!code) return;
-    this._closeChannelCtxMenu();
-    const ch = this.channels.find(c => c.code === code);
-    if (!ch || !ch.parent_channel_id) return;
-    if (await this._confirm(t('confirm.promote_channel', { name: ch.name }))) {
-      this.socket.emit('reparent-channel', { code, newParentCode: null });
-    }
-  });
-  // Reparent modal cancel
-  document.getElementById('reparent-cancel-btn')?.addEventListener('click', () => {
-    document.getElementById('reparent-modal').style.display = 'none';
-  });
-  document.getElementById('reparent-modal')?.addEventListener('click', (e) => {
-    if (e.target.classList.contains('modal-overlay')) {
-      document.getElementById('reparent-modal').style.display = 'none';
     }
   });
   // Organize modal controls

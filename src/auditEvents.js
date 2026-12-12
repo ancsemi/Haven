@@ -60,6 +60,21 @@ function valueText(v) {
   return String(v);
 }
 
+// Details can hold text a member wrote: an appeal, a note, a display name.
+// It is shown as text. A web address is put in a code span, which the
+// message formatter leaves alone, so it is neither a link nor a picture.
+const TICK = String.fromCharCode(96);
+const TICKS = new RegExp(TICK, 'g');
+function asText(v, max = 1024) {
+  let text = String(v).replace(TICKS, "'").replace(/https?:\/\/\S+/gi, (url) => TICK + url + TICK);
+  if (text.length > max) {
+    text = text.slice(0, max);
+    // A cut inside a code span would leave the address after it live.
+    if ((text.match(TICKS) || []).length % 2) text = text.slice(0, text.lastIndexOf(TICK));
+  }
+  return text;
+}
+
 // Actions that delete all of one member's messages, when they say so.
 const MEMBER_SCRUBS = new Set(['self_purge_messages', 'user_scrub', 'user_kick', 'user_ban', 'user_delete', 'user_self_delete']);
 
@@ -111,17 +126,17 @@ function createAuditEvents({ db, io, getUserHighestRole }) {
         if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length) || k === 'caseId' || k === 'messageIds') continue;
         if (k === 'key' && row.action === 'server_setting_update') continue;
         if (fields.length === 24) break;
-        fields.push({ name: keyLabel(k).slice(0, 256), value: valueText(v).slice(0, 1024) || '-', inline: String(valueText(v)).length <= 40 });
+        fields.push({ name: keyLabel(k).slice(0, 256), value: asText(valueText(v)) || '-', inline: String(valueText(v)).length <= 40 });
       }
     } else if (typeof details === 'string' && details) {
-      fields.push({ name: 'details', value: details.slice(0, 1024) });
+      fields.push({ name: 'details', value: asText(details) || '-' });
     }
     const jumps = [messageLink(row, details), `[Audit log entry #${row.id}](/#audit-log/${row.id})`].filter(Boolean);
     fields.push({ name: 'Jump to', value: jumps.join(' · '), inline: false });
     return {
       author: { name: actor, icon_url: person && /^(https:\/\/|\/uploads\/)/.test(person.avatar || '') ? person.avatar : undefined },
       title: title(row.action),
-      description: `**${automod ? 'Auto-mod' : actor}** ${phrase}${target ? ` **${target}**` : ''}`,
+      description: `**${automod ? 'Auto-mod' : asText(actor, 200)}** ${phrase}${target ? ` **${asText(target, 200)}**` : ''}`,
       color,
       fields,
       footer: { text: `Audit log #${row.id}` },
@@ -166,4 +181,4 @@ function createAuditEvents({ db, io, getUserHighestRole }) {
   };
 }
 
-module.exports = { createAuditEvents, title, SETTING };
+module.exports = { createAuditEvents, title, asText, SETTING };

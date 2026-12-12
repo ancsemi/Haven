@@ -166,3 +166,31 @@ test('moderators find deletes and edits in the Message Logs, and preserve and wi
   const audit = (await h.ask(A, 'get-audit-log', { userId: carl.id })).rows.map((r) => r.action);
   assert.ok(audit.includes('message_log_preserve') && audit.includes('message_log_wipe'), audit.join());
 });
+
+test('a ban that leaves a placeholder logs only the banned member\'s messages as deleted', async () => {
+  const admin = await asAdmin();
+  const dana = await h.register('danaeleven');
+  const erin = await h.register('erintwelve');
+  const A = await h.connect(admin.token);
+  const D = await h.connect(dana.token);
+  const E = await h.connect(erin.token);
+  A.emit('update-server-setting', { key: 'message_log_days', value: '7' });
+  const room = await makeChannel(A, 'banroom');
+  for (const sock of [D, E]) sock.emit('join-channel', { code: room.code });
+  await wait(300);
+  for (const sock of [A, D, E]) sock.emit('enter-channel', { code: room.code });
+  await wait(200);
+
+  const parent = await say(D, room.code, 'soon to be banned');
+  const replied = h.next(A, 'new-thread-message', (d) => d && d.message && d.message.content === 'a reply that stays');
+  E.emit('send-thread-message', { parentId: parent, content: 'a reply that stays' });
+  const reply = (await replied).message.id;
+
+  const purged = h.next(A, 'user-messages-purged', (d) => d && d.userId === dana.id);
+  A.emit('ban-user', { userId: dana.id, purgeMessages: true });
+  await purged;
+  await wait(200);
+
+  const gone = await h.ask(A, 'get-message-logs', { kind: 'deleted', messageIds: [parent, reply] });
+  assert.deepStrictEqual(gone.entries.map((e) => e.messageId), [parent], JSON.stringify(gone.entries));
+});

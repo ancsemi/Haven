@@ -58,6 +58,15 @@ test('a failed install on kernel 7 tries again asking for the kernel 6 build', (
   assert.match(JSON.parse(out).error, /command failed/, 'the admin still hears why when both fail');
 });
 
+test('a failed install on an older kernel, as on a Synology NAS, also tries the kernel 6 build (#5997)', (t) => {
+  for (const release of ['5.10.55+', '4.4.302+']) {
+    const { out, runs } = installWith({ platform: 'linux', release });
+    if (out === 'SKIP') return t.skip('mediasoup is installed in this checkout');
+    assert.equal(runs.length, 2, release);
+    assert.match(runs[1], /kernel6Shim\.js/);
+  }
+});
+
 test('kernel 6 and other systems get one try, as before', (t) => {
   for (const system of [{ platform: 'linux', release: '6.12.0' }, { platform: 'win32', release: '10.0.26200' }]) {
     const { out, runs } = installWith(system);

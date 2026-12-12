@@ -127,28 +127,6 @@ _openChannelCtxMenu(code, btnEl) {
   // give them a local-only "Hide Channel" to declutter their sidebar instead.
   const hideBtn = menu.querySelector('[data-action="hide-channel"]');
   if (hideBtn) hideBtn.style.display = isAdmin ? '' : 'none';
-  // Show "Organize" only for parent channels that have sub-channels
-  const organizeBtn = menu.querySelector('[data-action="organize"]');
-  if (organizeBtn) {
-    const hasSubs = ch && !ch.parent_channel_id && this.channels.some(c => c.parent_channel_id === ch.id);
-    // (#5424) Sub-channel managers can organize a parent's sub-channels, not
-    // just users with the server-wide create_channel permission.
-    const canOrganize = canManageChannels || this._hasPerm('manage_sub_channels');
-    organizeBtn.style.display = (canOrganize && hasSubs) ? '' : 'none';
-  }
-  // Show "Move to…" for channels that can become sub-channels (no children of their own)
-  const moveToBtn = menu.querySelector('[data-action="move-to-parent"]');
-  if (moveToBtn && ch) {
-    const hasChildren = this.channels.some(c => c.parent_channel_id === ch.id);
-    // (#5492) Mirror the server's rule instead of approximating it: you need
-    // the current parent if there is one, plus at least one destination you
-    // actually manage. A top-level channel has no parent to answer to, so
-    // managing a destination is enough to pull it in, otherwise the entry
-    // hid an action the server would have allowed.
-    const sourceOk = !ch.parent_channel_id || canManageSubs;
-    const hasTarget = this._reparentTargets(ch).length > 0;
-    moveToBtn.style.display = (sourceOk && hasTarget && !ch.is_dm && !hasChildren) ? '' : 'none';
-  }
   // "Merge into…": the admin folds a duplicate into another channel
   // (app-channel-merge.js). One with sub-channels has them moved first.
   const mergeBtn = menu.querySelector('[data-action="merge-channel"]');
@@ -159,11 +137,11 @@ _openChannelCtxMenu(code, btnEl) {
   // "Manage members": add or remove people, roles or everyone (app-channel-add-members.js).
   const addMembersBtn = menu.querySelector('[data-action="add-members"]');
   if (addMembersBtn) addMembersBtn.style.display = this._canAddChannelMembers(ch) ? '' : 'none';
-  // Show "Promote to Channel" only for sub-channels
-  const promoteBtn = menu.querySelector('[data-action="promote-channel"]');
-  if (promoteBtn && ch) {
-    promoteBtn.style.display = (canManageSubs && ch.parent_channel_id) ? '' : 'none';
-  }
+  // One entry for moving, tagging and ordering channels (app-channel-manager.js),
+  // and one that opens the channel's own settings, shown when any is allowed.
+  const manageBtn = menu.querySelector('[data-action="manage-channels"]');
+  if (manageBtn) manageBtn.style.display = this._canUseChannelManager() ? '' : 'none';
+  this._closeChannelSettingsGroup(menu);
   // Update Channel Functions panel with current channel values
   if (canManageSettings) this._updateChannelFunctionsPanel(ch);
   // Update mute label

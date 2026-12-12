@@ -30,9 +30,27 @@ const ROW_SELECT = `SELECT a.id, a.created_at, a.actor_id, a.actor_username, a.a
 
 // Channel codes are invites (a code is enough to join), so only the admin
 // sees them in the log. Gives a copy; the row itself is left as it is.
+const hideCodes = (v) => (typeof v === 'string' ? v.replace(/\b[a-f0-9]{8}\b/gi, '(code hidden)') : v);
+
+// The details are JSON, and a code can only be in its text. A number eight
+// digits long (a message id on a busy server) is left as it is, so the JSON
+// stays valid for whoever parses it next.
+function hideCodesInDetails(details) {
+  if (typeof details !== 'string') return details;
+  let parsed;
+  try { parsed = JSON.parse(details); } catch { return hideCodes(details); } // not JSON: plain text
+  if (parsed === null || typeof parsed !== 'object') return hideCodes(details);
+  const walk = (v) => {
+    if (typeof v === 'string') return hideCodes(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return JSON.stringify(walk(parsed));
+}
+
 function hideChannelCodes(row) {
-  const hide = (v) => (typeof v === 'string' ? v.replace(/\b[a-f0-9]{8}\b/gi, '(code hidden)') : v);
-  return { ...row, target_name: hide(row.target_name), target_display: hide(row.target_display), details: hide(row.details) };
+  return { ...row, target_name: hideCodes(row.target_name), target_display: hideCodes(row.target_display), details: hideCodesInDetails(row.details) };
 }
 
 // A note, or taking one back, about this member: never shown to them, even
