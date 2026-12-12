@@ -24,6 +24,7 @@ const { cleanEmojiFavorites } = require('../builtinEmojis');
 const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
+const registerModCases = require('./modCases');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
 const emitChannelRead = require('./channelReadEvents');
@@ -50,6 +51,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   let listBroadcastAgain = false;
   const viewers = new Map();
   const floods = new Map();
+  const moderation = { io, db };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
@@ -422,6 +424,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
 
     registerProfiles(socket, on, accessible);
     registerChannelSettings(socket, on);
+    registerModCases(socket, moderation, on);
     registerForum(socket, on);
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
@@ -480,12 +483,6 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
     const codes = await db.prepare('SELECT COUNT(*) AS c FROM account_recovery_codes WHERE user_id = ? AND used = 0').get(socket.user.id);
     const pref = await db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'recovery_notice_seen'").get(socket.user.id);
     socket.emit('recovery-notice-state', { show: !codes.c && pref?.value !== 'true' });
-  });
-  on('get-pending-warnings', async (_data, callback) => {
-    if (typeof callback !== 'function') return;
-    const rows = await db.prepare(`SELECT id, reason, created_at FROM mod_cases
-      WHERE user_id = ? AND type = 'warn' AND seen_at IS NULL AND revoked_at IS NULL ORDER BY id`).all(socket.user.id);
-    callback({ ok: true, warnings: rows.map(row => ({ id: row.id, reason: row.reason, createdAt: row.created_at })) });
   });
   on('get-group-invites', async () => {
     const rows = await db.prepare(`SELECT c.id, c.code, c.name, i.invited_by, COALESCE(u.display_name, u.username) AS inviter
