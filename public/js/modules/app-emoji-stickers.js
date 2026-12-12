@@ -283,6 +283,12 @@ async _isAnimatedImage(file) {
 
 // True when a canvas gives back the pixels drawn on it.
 _canvasReadsBack() {
+  if (this._canvasReadsBackResult !== undefined) return this._canvasReadsBackResult;
+  this._canvasReadsBackResult = this._probeCanvasReadBack();
+  return this._canvasReadsBackResult;
+},
+
+_probeCanvasReadBack() {
   const probe = document.createElement('canvas');
   probe.width = 4;
   probe.height = 4;

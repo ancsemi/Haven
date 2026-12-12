@@ -235,6 +235,13 @@ _closeBannerCropper(apply) {
     if (picked) URL.revokeObjectURL(picked);
     return finish();
   }
+  // Fingerprinting protection scrambles a canvas read back, so the crop would
+  // be noise (#6006): keep the banner as it is and say why.
+  if (!this._canvasReadsBack()) {
+    this._showToast(t('media_runtime.avatar.crop_blocked'), 'info', null, 9000);
+    if (picked) URL.revokeObjectURL(picked);
+    return finish();
+  }
   const nw = img.naturalWidth, nh = img.naturalHeight;
   const s = Math.max(frame.clientWidth / nw, frame.clientHeight / nh) * view.z;
   const sw = frame.clientWidth / s, sh = sw * 2 / 5;

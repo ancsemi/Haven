@@ -32,6 +32,13 @@ const settings = { server_name: 'Test Haven', server_icon: '/uploads/icon.png', 
 for (const [key, value] of Object.entries(settings)) {
   db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run(key, value);
 }
+// Each backend pass starts from these rows. The SQLite pass leaves unmuted
+// rows behind, and the PostgreSQL fixture is copied from the SQLite tables.
+function seedChannelPrefs() {
+  db.prepare('DELETE FROM user_channel_prefs').run();
+  db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, ?)').run(alice, 'shared', 1);
+  db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, ?)').run(bob, 'bob-only', 1);
+}
 
 const intervals = [];
 const nativeSetInterval = global.setInterval;
@@ -81,12 +88,7 @@ for (const backend of ['sqlite', 'postgres']) {
   test(`${backend} server discovery and notification preferences`, {
     skip: backend === 'postgres' && !process.env.HAVEN_TEST_POSTGRES_URL,
   }, async (t) => {
-    // An explicit unmute leaves a preference row. Both backends start from
-    // the same two mutes when the PostgreSQL fixture copies the SQLite rows.
-    db.prepare('DELETE FROM user_channel_prefs').run();
-    const seed = db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, 1)');
-    seed.run(alice, 'shared');
-    seed.run(bob, 'bob-only');
+    seedChannelPrefs();
     const fixture = backend === 'postgres' ? await createPostgresFixture(db, ['server_settings', 'user_channel_prefs']) : null;
     const driver = fixture ? fixture.db : sqliteAsync;
     if (fixture) await driver.prepare('CREATE UNIQUE INDEX channel_prefs_key ON user_channel_prefs (user_id, channel_code)').run();
