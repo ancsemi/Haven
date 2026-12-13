@@ -51,9 +51,10 @@ import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.32.7700';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7911';
-import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7913';
+import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7914';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';
-import UnthreadMethods from './modules/app-unthread.js?v=4.32.7702';
+import MovePickerMethods from './modules/app-move-picker.js?v=4.33.7914';
+import UnthreadMethods from './modules/app-unthread.js?v=4.33.7914';
 import UserMethods     from './modules/app-users.js?v=4.32.7801';
 import BirthdayMethods from './modules/app-birthdays.js?v=4.23.11';
 import VoiceMethods    from './modules/app-voice.js?v=4.29.83';
@@ -82,7 +83,7 @@ import MessageLogMethods from './modules/app-message-logs.js?v=4.32.7601';
 import PlatformMethods from './modules/app-platform.js?v=4.32.7802';
 import SearchMethods   from './modules/app-search.js?v=4.32.7600';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
-import ForumMethods    from './modules/app-forum.js?v=4.32.7702';
+import ForumMethods    from './modules/app-forum.js?v=4.33.7914';
 import ForumBlogMethods from './modules/app-forum-blog.js?v=4.26.4';
 import ForumVoteMethods from './modules/app-forum-votes.js?v=4.24.3';
 import ForumPictureVoteMethods from './modules/app-forum-picture-votes.js?v=4.24.3';
@@ -734,6 +735,7 @@ Object.assign(HavenApp.prototype,
   PermDraftMethods,
   ThreadScrollMethods,
   MoveToThreadMethods,
+  MovePickerMethods,
   UnthreadMethods,
   ChannelCategoryMethods,
   ChannelPersonalOrderMethods,

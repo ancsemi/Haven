@@ -284,38 +284,16 @@ _showMoveChannelPicker() {
   const heading = modal.querySelector('h3');
   if (heading) heading.textContent = t('modals.move_messages.title');
   desc.textContent = t(_n === 1 ? 'modals.move_messages.move_one' : 'modals.move_messages.move_many', { n: _n });
-  list.innerHTML = '';
-
-  const source = this._moveSourceChannel || this.currentChannel;
-  const channels = (this.channels || []).filter(ch =>
-    !ch.is_dm && ch.code !== source
-  );
-
-  if (channels.length === 0) {
-    list.innerHTML = `<div class="move-msg-empty">${t('modals.move_messages.no_channels')}</div>`;
-  } else {
-    for (const ch of channels) {
-      const row = document.createElement('div');
-      row.className = 'move-msg-channel-row';
-      const item = document.createElement('button');
-      item.className = 'move-msg-channel-item';
-      item.textContent = `# ${ch.name}`;
-      item.addEventListener('click', () => {
-        this._executeMoveMessages(ch.code, ch.name);
-        modal.style.display = 'none';
-      });
-      // Or go there and pick a message to put them under as a thread.
-      const toThread = document.createElement('button');
-      toThread.className = 'move-msg-thread-pick';
-      toThread.textContent = `🧵 ${t('modals.move_messages.pick_in_channel')}`;
-      toThread.title = t('modals.move_messages.pick_in_channel_title', { name: ch.name });
-      toThread.addEventListener('click', () => this._startMoveThreadPick?.(ch.code));
-      row.append(item, toThread);
-      list.appendChild(row);
-    }
-  }
+  this._setMoveFilterVisible(true);
+  // The channel tree (app-move-picker.js); each channel can also be gone to
+  // to pick a message to put them under as a thread.
+  this._renderMoveTree(list, this._moveSourceChannel || this.currentChannel, {
+    onPick: (ch) => { this._executeMoveMessages(ch.code, ch.name); modal.style.display = 'none'; },
+    onThreadPick: (ch) => this._startMoveThreadPick?.(ch.code),
+  });
 
   modal.style.display = 'flex';
+  document.getElementById('move-msg-filter')?.focus();
 },
 
 _executeMoveMessages(toCode, toName) {
@@ -402,6 +380,12 @@ _initMoveMessages() {
   const modalCancel = document.getElementById('move-msg-modal-cancel');
   if (modalCancel) modalCancel.addEventListener('click', () => {
     document.getElementById('move-msg-modal').style.display = 'none';
+  });
+
+  const filter = document.getElementById('move-msg-filter');
+  if (filter) filter.addEventListener('input', () => {
+    const list = document.getElementById('move-msg-channel-list');
+    if (list) this._filterMoveTree(list);
   });
 
   // Close modal on overlay click

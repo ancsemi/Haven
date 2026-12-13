@@ -78,3 +78,61 @@
   font-size: 0.8125rem;
   color: var(--text-muted, #949ba4);
 }
+
+/* The Move dialog grows with its window: a resize or the expand button gives
+   the extra room to the channel list. */
+#move-msg-modal .modal {
+  display: flex;
+  flex-direction: column;
+  width: min(92%, 32rem);
+}
+#move-msg-modal .move-msg-channel-list {
+  flex: 1 1 auto;
+  min-height: 6rem;
+  max-height: none;
+}
+#move-msg-modal .modal-actions { flex-shrink: 0; }
+.move-msg-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--text-primary, #dbdee1);
+  background: var(--bg-input, var(--bg-tertiary, #1e1f22));
+  border: 1px solid var(--border, #3f4147);
+  border-radius: 0.375rem;
+}
+
+/* The channel tree, laid out like the sidebar (app-move-picker.js). */
+.move-msg-cat {
+  padding: 0.75rem 0.5rem 0.25rem;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted, #949ba4);
+}
+.move-msg-cat:empty {
+  margin-top: 0.375rem;
+  padding: 0;
+  border-top: 1px solid var(--border, #3f4147);
+}
+.move-msg-subtag {
+  display: flex;
+  align-items: center;
+  padding: 0.375rem 0 0.125rem;
+  font-size: 0.75rem;
+  color: var(--text-muted, #949ba4);
+}
+.move-msg-channel-row .move-msg-channel-item { padding: 0.5rem 0.625rem; }
+.move-msg-channel-row[data-parent-code] .move-msg-channel-item { font-size: 0.8125rem; opacity: 0.9; }
+.move-msg-channel-item.is-source { opacity: 0.5; cursor: default; }
+.move-msg-channel-item.is-source:hover { background: transparent; }
+.move-msg-arrow {
+  padding: 0;
+  background: transparent;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+}

@@ -540,6 +540,7 @@ _forumShowMovePicker(ids, done) {
   const desc = document.getElementById('move-msg-desc');
   if (desc) desc.textContent = ids.length === 1 ? t('forum.move_topic_desc', { title: this._forumTitleOf(this._forumTopics.get(ids[0]) || {}) }) : t('forum.move_topics_desc', { n: ids.length });
   list.innerHTML = '';
+  this._setMoveFilterVisible?.(false);
   const fromCode = this.currentChannel;
   for (const ch of this._forumMoveTargets()) {
     const btn = document.createElement('button');
