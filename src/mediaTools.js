@@ -12,6 +12,7 @@
 // the data folder's tools/, and on the PATH. Whichever answers its version
 // check first is used.
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -107,24 +108,41 @@ function run(tool, args, { signal, onStdout, timeoutMs = 0 } = {}) {
 // ── exiftool, kept running ───────────────────────────────
 // Starting exiftool costs more than reading a photo does, so one copy stays
 // open in its -stay_open mode and takes commands one at a time. Each command
-// ends with a numbered marker on both outputs so replies cannot be mixed up.
+// ends with an unpredictable numeric marker anchored to its own line on both
+// outputs so metadata content cannot spoof a completion boundary.
 let et = null;
+
+function nextExecuteId() {
+  // ExifTool parses -execute(\d+)? (digits only), so encode 64 bits of
+  // CSPRNG entropy as an unsigned decimal integer string.
+  return crypto.randomBytes(8).readBigUInt64BE(0).toString(10);
+}
+
+function matchReadyMarker(buf, id) {
+  if (typeof buf !== 'string' || !/^\d+$/.test(String(id))) return null;
+  const m = new RegExp(`(^|\\r?\\n)\\{ready${id}\\}\\r?\\n`).exec(buf);
+  if (!m) return null;
+  return {
+    before: buf.slice(0, m.index + m[1].length),
+    rest: buf.slice(m.index + m[0].length),
+  };
+}
 
 function startExiftool() {
   const child = spawn(found.exiftool.path, ['-stay_open', 'True', '-@', '-'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   lowerPriority(child);
-  const state = { child, queue: [], current: null, out: '', err: '', seq: 0 };
+  const state = { child, queue: [], current: null, out: '', err: '' };
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   const check = () => {
     const job = state.current;
     if (!job) return;
-    const marker = `{ready${job.id}}`;
-    const oi = state.out.indexOf(marker), ei = state.err.indexOf(marker);
-    if (oi === -1 || ei === -1) return;
-    const stdout = state.out.slice(0, oi), stderr = state.err.slice(0, ei);
-    state.out = state.out.slice(oi + marker.length).replace(/^\r?\n/, '');
-    state.err = state.err.slice(ei + marker.length).replace(/^\r?\n/, '');
+    const outMatch = matchReadyMarker(state.out, job.id);
+    const errMatch = matchReadyMarker(state.err, job.id);
+    if (!outMatch || !errMatch) return;
+    const stdout = outMatch.before, stderr = errMatch.before;
+    state.out = outMatch.rest;
+    state.err = errMatch.rest;
     clearTimeout(job.timer);
     state.current = null;
     job.resolve({ stdout, stderr });
@@ -148,8 +166,7 @@ function startExiftool() {
     if (!et) et = startExiftool();
     for (const j of again) {
       j.moved = true;
-      et.seq += 1;
-      j.id = et.seq;
+      j.id = nextExecuteId();
       et.queue.push(j);
     }
     next(et);
@@ -168,7 +185,7 @@ function next(state) {
     // starts a fresh one.
     try { state.child.kill('SIGKILL'); } catch { /* already gone */ }
   }, job.timeoutMs);
-  const lines = [...job.args, `-echo4`, `{ready${job.id}}`, `-execute${job.id}`];
+  const lines = [...job.args, '-echo4', `{ready${job.id}}`, `-execute${job.id}`];
   state.child.stdin.write(lines.join('\n') + '\n');
 }
 
@@ -178,8 +195,7 @@ function exiftool(args, { timeoutMs = 60000 } = {}) {
     if (!found.exiftool) return reject(Object.assign(new Error('exiftool is not installed'), { code: 'TOOL_MISSING' }));
     if (args.some(a => /[\r\n]/.test(a))) return reject(new Error('exiftool argument contains a line break'));
     if (!et) et = startExiftool();
-    et.seq += 1;
-    et.queue.push({ id: et.seq, args: ['-charset', 'filename=utf8', ...args], resolve, reject, timeoutMs });
+    et.queue.push({ id: nextExecuteId(), args: ['-charset', 'filename=utf8', ...args], resolve, reject, timeoutMs });
     next(et);
   });
 }
@@ -190,4 +206,4 @@ function stopExiftool() {
   et = null;
 }
 
-module.exports = { TOOLS_DIR, locateTools, toolsReady, missingTools, toolInfo, toolPath, run, exiftool, stopExiftool };
+module.exports = { TOOLS_DIR, locateTools, toolsReady, missingTools, toolInfo, toolPath, run, exiftool, stopExiftool, nextExecuteId, matchReadyMarker };

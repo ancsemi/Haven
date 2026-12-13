@@ -340,9 +340,17 @@ module.exports = function registerBackup(deps) {
     // A restore can rewrite every account, so it asks for the password (and
     // two-factor code) again, sent as headers ahead of the upload.
     {
+      let password = '';
+      if (req.headers['x-haven-password']) {
+        try {
+          password = decodeURIComponent(String(req.headers['x-haven-password']));
+        } catch {
+          return res.status(400).json({ error: 'Malformed password header' });
+        }
+      }
       const { getDb } = require('../database');
       const refusal = await checkAdminReauth(getDb(), user.id, {
-        password: req.headers['x-haven-password'] ? decodeURIComponent(String(req.headers['x-haven-password'])) : '',
+        password,
         code: req.headers['x-haven-code'] ? String(req.headers['x-haven-code']) : '',
       });
       if (refusal) return res.status(401).json({ error: refusal });

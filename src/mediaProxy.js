@@ -31,6 +31,7 @@ const path = require('path');
 const { DATA_DIR } = require('./paths');
 const { safeGet } = require('./safeFetch');
 const { sniffImageType } = require('./imageMetadata');
+const { safeStringEqual } = require('./safeEqual');
 
 const CACHE_DIR = path.join(DATA_DIR, 'media-cache');
 try { fs.mkdirSync(CACHE_DIR, { recursive: true }); } catch (err) {
@@ -134,9 +135,7 @@ function verifyToken(token, db = null) {
 
   for (const bucket of [_today(), _today() - 1]) {
     const expected = _sign(userId, bucket, pwv);
-    // Constant-time compare; lengths already match by construction.
-    if (sig.length === expected.length &&
-        crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    if (safeStringEqual(sig, expected)) {
       return userId;
     }
   }
@@ -166,17 +165,14 @@ async function verifyTokenAsync(token, db = null) {
   const userId = parseInt(token.slice(0, dot), 10);
   const sig = token.slice(dot + 1);
   if (!Number.isInteger(userId)) return null;
-  // HMAC tokens are base64url. Reject other bytes before timingSafeEqual,
-  // whose buffer-length error would otherwise reject this async handler.
+  // HMAC tokens are base64url. Reject other bytes before constant-time compare.
   if (!/^[A-Za-z0-9_-]{32}$/.test(sig)) return null;
   const pwv = await _accountPwvAsync(userId, db);
   if (pwv === null) return null;
 
   for (const bucket of [_today(), _today() - 1]) {
     const expected = _sign(userId, bucket, pwv);
-    // Constant-time compare; lengths already match by construction.
-    if (sig.length === expected.length &&
-        crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    if (safeStringEqual(sig, expected)) {
       return userId;
     }
   }

@@ -7,7 +7,7 @@ const express = require('express');
 const { verifyToken } = require('../auth');
 const storage = require('../storage');
 const { avatarShape, animationMode, borderFit, setAvatarShape, setAnimationMode, setBorderFit } = require('../db/userProfiles');
-const { cleanHexColor } = require('../socketHandlers/helpers');
+const { cleanHexColor, isValidUploadPath } = require('../socketHandlers/helpers');
 const botAccounts = require('../botAccounts');
 
 module.exports = function registerProfile(deps) {
@@ -409,7 +409,7 @@ module.exports = function registerProfile(deps) {
     const name = _validatePersonaName(req.body?.name);
     if (!name) return res.status(400).json({ error: 'Persona name must be 1-32 chars and may not contain ":" or line breaks' });
     const bio = typeof req.body?.bio === 'string' ? req.body.bio.slice(0, 190) : null;
-    const avatar = typeof req.body?.avatar === 'string' && req.body.avatar.startsWith('/uploads/')
+    const avatar = isValidUploadPath(req.body?.avatar) && !req.body.avatar.includes('..')
       ? req.body.avatar : null;
     try {
       const { getDb } = require('../database');
@@ -463,7 +463,7 @@ module.exports = function registerProfile(deps) {
       }
       if (req.body?.avatar !== undefined) {
         const avatar = req.body.avatar === null ? null
-          : (typeof req.body.avatar === 'string' && req.body.avatar.startsWith('/uploads/') ? req.body.avatar : null);
+          : (isValidUploadPath(req.body.avatar) && !req.body.avatar.includes('..') ? req.body.avatar : null);
         updates.push('avatar = ?'); vals.push(avatar);
       }
       if (req.body?.bio !== undefined) {
