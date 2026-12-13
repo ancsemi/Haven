@@ -3,6 +3,7 @@
 // Mark a message as official, or take the mark off (see src/messageHighlights.js).
 
 const highlights = require('../messageHighlights');
+const { reachableChannel } = require('./channelAccess');
 
 module.exports = function register(socket, ctx) {
   const { io, db, userHasPermission, getUserHighestRole } = ctx;
@@ -26,6 +27,7 @@ module.exports = function register(socket, ctx) {
       FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?
     `).get(messageId);
     if (!msg || msg.is_dm) return;
+    if (!socket.user.isAdmin && !reachableChannel(ctx, socket.user, msg.channel_id)) return;
 
     let highlight = null;
     if (data.on) {

@@ -3,6 +3,7 @@ const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers
 const storage = require('../storage');
 const { isSafeUploadRelPath } = storage;
 const { releasableUploads } = require('./helpers');
+const { reachableChannel } = require('./channelAccess');
 const { clearChannelRuntimeState } = require('../channelRotation');
 const protectedMessages = require('../protectedMessages');
 
@@ -65,6 +66,9 @@ function registerChannelDeletion(socket, ctx, _audit) {
     // A DM is removed by its own people through delete-dm, never here: a
     // server-wide delete_channel is not a key to other people's DMs.
     if (channel.is_dm) return socket.emit('error-msg', 'Channel not found');
+    if (!socket.user.isAdmin && !isOwnTemp && !reachableChannel(ctx, socket.user, channel.id)) {
+      return socket.emit('error-msg', 'Channel not found');
+    }
 
     // A parent goes with everything under it. The parent link is ON DELETE
     // SET NULL, so sub-channels used to survive their parent's deletion as
@@ -73,6 +77,13 @@ function registerChannelDeletion(socket, ctx, _audit) {
     const subChannels = db.prepare(
       'SELECT id, code, name FROM channels WHERE parent_channel_id = ?'
     ).all(channel.id);
+    if (!socket.user.isAdmin) {
+      for (const sub of subChannels) {
+        if (!reachableChannel(ctx, socket.user, sub.id)) {
+          return socket.emit('error-msg', 'This channel contains a sub-channel you cannot access');
+        }
+      }
+    }
     const doomed = [...subChannels, channel]; // sub-channels first, then the parent
     const deletedCodes = doomed.map(c => c.code);
     const ids = doomed.map(c => c.id);
@@ -140,7 +151,7 @@ function registerSubChannelDeletion(socket, ctx, _audit) {
     // sub-channels, and you have to be in the sub-channel you delete (a
     // private one you cannot see is not yours to remove).
     const _canDeleteSub = socket.user.isAdmin || (
-      !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id) &&
+      !!reachableChannel(ctx, socket.user, channel.id) &&
       (userHasPermission(socket.user.id, 'delete_channel', channel.id) ||
        userHasPermission(socket.user.id, 'manage_sub_channels', channel.parent_channel_id))
     );

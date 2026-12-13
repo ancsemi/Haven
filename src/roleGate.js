@@ -28,4 +28,14 @@ function roleGateAllows(db, userId, channel) {
   return gate.mode === 'all' ? gate.roles.every(r => held.has(r)) : gate.roles.some(r => held.has(r));
 }
 
-module.exports = { parseRoleGate, roleGateAllows };
+async function roleGateAllowsAsync(db, userId, channel) {
+  const gate = parseRoleGate(channel && channel.role_gate);
+  if (!gate) return true;
+  const d = db.async || db;
+  const rows = await d.prepare('SELECT role_id FROM user_roles WHERE user_id = ? AND (channel_id IS NULL OR channel_id = ?)')
+    .all(userId, channel.id || 0);
+  const held = new Set(rows.map(r => r.role_id));
+  return gate.mode === 'all' ? gate.roles.every(r => held.has(r)) : gate.roles.some(r => held.has(r));
+}
+
+module.exports = { parseRoleGate, roleGateAllows, roleGateAllowsAsync };

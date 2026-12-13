@@ -1,4 +1,5 @@
 'use strict';
+const { roleGateAllowsAsync } = require('./roleGate');
 const drv = (db) => db.async || db;
 const READERS_MAX = 100;
 const MARKS_KEPT = 100;
@@ -34,10 +35,12 @@ async function status(db, cid, reader, online, viewer) {
   const at = mine && read >= mine ? (await d.prepare('SELECT MIN(read_at) AS t FROM read_marks WHERE user_id = ? AND channel_id = ? AND upto_id >= ?').get(reader, cid, mine))?.t : null;
   return at ? { ...out, readAt: utc(at) } : out;
 }
-async function logRead(db, uid, code, messageId) {
+async function logRead(db, uid, code, messageId, { isAdmin = false } = {}) {
   const d = drv(db);
-  const ch = await d.prepare('SELECT c.id, c.is_dm FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.code = ?').get(uid, code);
-  if (!ch || !(Number(ch.is_dm) ? await enabled(db, uid) : await channelOn(db, uid))) return false;
+  const ch = await d.prepare('SELECT c.id, c.is_dm, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.code = ?').get(uid, code);
+  if (!ch) return false;
+  if (!Number(ch.is_dm) && !isAdmin && !(await roleGateAllowsAsync(db, uid, ch))) return false;
+  if (!(Number(ch.is_dm) ? await enabled(db, uid) : await channelOn(db, uid))) return false;
   const upto = Math.min(messageId, Number((await d.prepare('SELECT MAX(id) AS m FROM messages WHERE channel_id = ?').get(ch.id))?.m || 0));
   const seen = Number((await d.prepare('SELECT MAX(upto_id) AS m FROM read_marks WHERE user_id = ? AND channel_id = ?').get(uid, ch.id))?.m || 0);
   if (upto <= seen) return false;
@@ -45,20 +48,46 @@ async function logRead(db, uid, code, messageId) {
   await d.prepare(`DELETE FROM read_marks WHERE user_id = ? AND channel_id = ? AND id < (SELECT id FROM read_marks WHERE user_id = ? AND channel_id = ? ORDER BY id DESC LIMIT 1 OFFSET ${MARKS_KEPT - 1})`).run(uid, ch.id, uid, ch.id);
   return true;
 }
-async function readers(db, messageId, uid) {
+async function readers(db, messageId, uid, { isAdmin = false, canViewChannelMembers = null } = {}) {
   const d = drv(db);
-  const m = await d.prepare('SELECT m.id, m.user_id, m.channel_id, m.thread_id, c.is_dm, c.is_group FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(messageId);
+  const m = await d.prepare('SELECT m.id, m.user_id, m.channel_id, m.thread_id, c.is_dm, c.is_group, c.role_gate FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(messageId);
   if (!m || m.thread_id || Number(m.user_id) !== uid || (Number(m.is_dm) && !Number(m.is_group))) return null;
   if (!(await d.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(m.channel_id, uid))) return null;
   const dm = !!Number(m.is_dm);
+  const chGate = { id: m.channel_id, role_gate: m.role_gate };
+  if (!dm && !isAdmin && !(await roleGateAllowsAsync(db, uid, chGate))) return null;
   if (!(dm ? await enabled(db, uid) : await channelOn(db, uid))) return { messageId: m.id, off: true };
-  const rows = await d.prepare(`SELECT u.id, u.username, COALESCE(u.display_name, u.username) AS "displayName", MIN(rm.read_at) AS "readAt"
+  if (!dm) {
+    if (typeof canViewChannelMembers === 'function' && !canViewChannelMembers(m.channel_id)) {
+      return { messageId: m.id, readers: [], more: false };
+    }
+    const vis = (await d.prepare("SELECT value FROM server_settings WHERE key = 'member_visibility'").get())?.value || 'online';
+    if (vis === 'none' && !isAdmin) {
+      return { messageId: m.id, readers: [], more: false };
+    }
+  }
+  const hasGate = !dm && !!m.role_gate;
+  const rows = await d.prepare(`SELECT u.id, u.username, u.is_admin, COALESCE(u.display_name, u.username) AS "displayName", MIN(rm.read_at) AS "readAt"
     FROM read_marks rm JOIN users u ON u.id = rm.user_id
     JOIN channel_members cm ON cm.channel_id = rm.channel_id AND cm.user_id = rm.user_id
     LEFT JOIN user_preferences p ON p.user_id = u.id AND p.key = ?
     WHERE rm.channel_id = ? AND rm.upto_id >= ? AND rm.user_id != ? AND p.value = 'on'
-    GROUP BY u.id, u.username, u.display_name
-    ORDER BY MIN(rm.read_at), LOWER(u.username) LIMIT ?`).all(dm ? 'read_receipts' : 'channel_read_receipts', m.channel_id, m.id, uid, READERS_MAX + 1);
-  return { messageId: m.id, readers: rows.slice(0, READERS_MAX).map(r => ({ id: r.id, username: r.username, displayName: r.displayName, readAt: utc(r.readAt) })), more: rows.length > READERS_MAX };
+      AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)
+    GROUP BY u.id, u.username, u.is_admin, u.display_name
+    ORDER BY MIN(rm.read_at), LOWER(u.username)${hasGate ? '' : ' LIMIT ?'}`)
+    .all(...(hasGate
+      ? [dm ? 'read_receipts' : 'channel_read_receipts', m.channel_id, m.id, uid]
+      : [dm ? 'read_receipts' : 'channel_read_receipts', m.channel_id, m.id, uid, READERS_MAX + 1]));
+  let visible = rows;
+  if (hasGate) {
+    visible = [];
+    for (const r of rows) {
+      if (r.is_admin || await roleGateAllowsAsync(db, r.id, chGate)) {
+        visible.push(r);
+        if (visible.length > READERS_MAX) break;
+      }
+    }
+  }
+  return { messageId: m.id, readers: visible.slice(0, READERS_MAX).map(r => ({ id: r.id, username: r.username, displayName: r.displayName, readAt: utc(r.readAt) })), more: visible.length > READERS_MAX };
 }
 module.exports = { enabled, channelOn, peerOf, markDelivered, status, logRead, readers, utc, READERS_MAX, MARKS_KEPT };

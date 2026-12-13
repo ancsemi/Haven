@@ -376,17 +376,17 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       const ch = await accessible(socket, data?.code);
       if (!Number.isInteger(data.messageId) || data.messageId <= 0) return;
       if (!await db.prepare('SELECT 1 FROM messages WHERE id = ? AND channel_id = ? AND thread_id IS NULL').get(data.messageId, ch.id)) return;
-      const result = await readPositions.markRead(socket.user.id, ch.code, data.messageId);
+      const result = await readPositions.markRead(socket.user.id, ch.code, data.messageId, { isAdmin: !!socket.user.isAdmin });
       if (result.changes) emitChannelRead(io, socket.user.id, [{ channelCode: ch.code, messageId: data.messageId }]);
     });
     on('mark-read-channel', async data => {
       const ch = await accessible(socket, data?.code);
-      const result = await readPositions.markChannelRead(socket.user.id, ch.code);
+      const result = await readPositions.markChannelRead(socket.user.id, ch.code, { isAdmin: !!socket.user.isAdmin });
       if (result.changes) await emitSavedReads(socket.user.id, ch.id);
     });
     on('mark-all-read', async (data, callback) => {
       try {
-        const channels = await readPositions.markAllRead(socket.user.id);
+        const channels = await readPositions.markAllRead(socket.user.id, { isAdmin: !!socket.user.isAdmin });
         try {
           await emitSavedReads(socket.user.id);
         } catch (err) {

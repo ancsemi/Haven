@@ -2,6 +2,7 @@
 
 const { utcStamp, isInt } = require('./helpers');
 const { notifyStaffOfTimeout } = require('../staffTimeoutNotice');
+const { forgetSession } = require('../auth');
 
 function registerBanReviews(socket, ctx, _audit) {
   const { db, userHasPermission, getUserEffectiveLevel } = ctx;
@@ -37,6 +38,7 @@ function registerBanReviews(socket, ctx, _audit) {
     }
 
     db.prepare('DELETE FROM bans WHERE user_id = ?').run(data.userId);
+    forgetSession(data.userId);
     // Any appeal is resolved once the ban is lifted (#5457).
     db.prepare('DELETE FROM ban_appeals WHERE user_id = ?').run(data.userId);
     const targetUser = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);

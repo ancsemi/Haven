@@ -66,6 +66,52 @@ function createPostgresProfiles({ io, db, permissions, presence, channelMembers,
     on('get-user-profile', async (data, callback) => {
       const cb = typeof callback === 'function' ? callback : () => {};
       if (!Number.isSafeInteger(data?.userId) || data.userId <= 0) return cb({ error: 'Invalid request' });
+      let hidePresence = false;
+      if (data.userId !== user.id) {
+        const isStaff = user.isAdmin
+          || await permissions.userHasPermission(user.id, 'view_all_members')
+          || await permissions.userHasPermission(user.id, 'kick_user')
+          || await permissions.userHasPermission(user.id, 'ban_user');
+        const sharesDm = async () => !!(await db.prepare(`
+          SELECT 1 FROM channel_members mine
+          JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+          JOIN channels c ON c.id = mine.channel_id
+          WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm != 0
+          LIMIT 1
+        `).get(user.id, data.userId));
+        const hiding = (await db.prepare("SELECT value FROM server_settings WHERE key = 'member_list_needs_permission'").get())?.value === 'true';
+        if (hiding && !isStaff && !(await permissions.userHasPermission(user.id, 'view_channel_members')) && !(await sharesDm())) {
+          const shared = await db.prepare(`
+            SELECT c.id, c.role_gate FROM channel_members mine
+            JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+            JOIN channels c ON c.id = mine.channel_id
+            WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm = 0
+          `).all(user.id, data.userId);
+          let ok = false;
+          for (const ch of shared) {
+            if (await permissions.roleGateAllows(user.id, ch) && await permissions.userHasPermission(user.id, 'view_channel_members', ch.id)) {
+              ok = true;
+              break;
+            }
+          }
+          if (!ok) return cb({ error: 'Member not found' });
+        }
+        const vis = (await db.prepare("SELECT value FROM server_settings WHERE key = 'member_visibility'").get())?.value || 'online';
+        hidePresence = vis === 'none' && !isStaff;
+        if (hidePresence && !(await sharesDm())) {
+          const shared = await db.prepare(`
+            SELECT c.id, c.role_gate FROM channel_members mine
+            JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+            JOIN channels c ON c.id = mine.channel_id
+            WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm = 0
+          `).all(user.id, data.userId);
+          let ok = false;
+          for (const ch of shared) {
+            if (await permissions.roleGateAllows(user.id, ch)) { ok = true; break; }
+          }
+          if (!ok) return cb({ error: 'Member not found' });
+        }
+      }
       const row = await profile.readProfile(db, data.userId);
       if (!row) return cb({ error: 'Member not found' });
 
@@ -82,7 +128,7 @@ function createPostgresProfiles({ io, db, permissions, presence, channelMembers,
       } catch (err) {
         console.warn('[badges] profile badges failed:', err.message);
       }
-      const online = [...io.sockets.sockets.values()].some(peer => peer.user.id === row.id);
+      const online = !hidePresence && [...io.sockets.sockets.values()].some(peer => peer.user.id === row.id);
       const payload = {
         ...profile.profileCard(row, user.id, online),
         roles: profile.visibleProfileRoles(roles, seesHidden), badges, activity: null,

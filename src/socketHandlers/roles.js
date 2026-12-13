@@ -9,6 +9,7 @@ const roleViews = require('./roleViews');
 const { reachableChannel } = require('./channelAccess');
 const picks = require('../roleMenuPicks');
 const { isUsableEmoji } = require('../builtinEmojis');
+const { socketClientIp } = require('../clientIp');
 
 module.exports = function register(socket, ctx) {
   const {
@@ -19,6 +20,19 @@ module.exports = function register(socket, ctx) {
   } = ctx;
   const { channelUsers } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
+
+  function channelOrParentHiddenOrPrivate(channelId) {
+    const seen = new Set();
+    let cur = channelId;
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const row = db.prepare('SELECT id, is_private, code_visibility, parent_channel_id FROM channels WHERE id = ?').get(cur);
+      if (!row) break;
+      if (row.is_private === 1 || row.code_visibility === 'private') return true;
+      cur = row.parent_channel_id;
+    }
+    return false;
+  }
 
   // A role color is a short hex code (#abc or #aabbcc); anything else is
   // stored as no color.
@@ -829,10 +843,26 @@ module.exports = function register(socket, ctx) {
     if (!socket.user.isAdmin) {
       // Same line as editing: a role at or above your level is not yours to
       // delete (deleting one demotes everyone who holds it).
-      const target = db.prepare('SELECT level FROM roles WHERE id = ?').get(roleId);
+      const target = db.prepare('SELECT id, level, auto_assign FROM roles WHERE id = ?').get(roleId);
       const myLevel = getUserEffectiveLevel(socket.user.id);
       if (!target || target.level >= myLevel) return cb({ error: `You can only delete roles below your level (${myLevel})` });
       if (roleTopHolderLevel(roleId) >= myLevel) return cb({ error: `Someone holds this role at or above your level (${myLevel})` });
+      const grantRefusal = roleGrantRefusal(roleId);
+      if (grantRefusal) return cb({ error: grantRefusal });
+      if (target.auto_assign) {
+        const autoRefusal = autoRoleRefusal(roleId);
+        if (autoRefusal) return cb({ error: autoRefusal });
+      }
+      for (const ch of db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE role_gate IS NOT NULL').all()) {
+        const gate = ctx.parseRoleGate(ch.role_gate);
+        if (!gate || !gate.roles.includes(roleId)) continue;
+        if (ch.is_dm || !reachableChannel(ctx, socket.user, ch.id) || !userHasPermission(socket.user.id, 'manage_channel_settings', ch.id)) {
+          return cb({ error: 'This role gates a channel you cannot manage' });
+        }
+        if (channelOrParentHiddenOrPrivate(ch.id)) {
+          return cb({ error: 'This role gates a private or hidden-code channel that only the admin can change' });
+        }
+      }
     }
 
     // Read the holders first: after the delete there is nothing left to ask.
@@ -1183,11 +1213,16 @@ module.exports = function register(socket, ctx) {
 
     if (!socket.user.isAdmin) {
       const role = db.prepare('SELECT * FROM roles WHERE id = ?').get(roleId);
-      if (role) {
-        const myLevel = getUserEffectiveLevel(socket.user.id);
-        if (role.level >= myLevel) {
-          return cb({ error: `You can only revoke roles below your level (${myLevel})` });
-        }
+      if (!role) return cb({ error: 'Role not found' });
+      const myLevel = getUserEffectiveLevel(socket.user.id);
+      if (role.level >= myLevel) {
+        return cb({ error: `You can only revoke roles below your level (${myLevel})` });
+      }
+      const grantRefusal = roleGrantRefusal(roleId);
+      if (grantRefusal) return cb({ error: grantRefusal });
+      if (role.auto_assign) {
+        const autoRefusal = autoRoleRefusal(roleId);
+        if (autoRefusal) return cb({ error: autoRefusal });
       }
     }
 
@@ -1502,9 +1537,35 @@ module.exports = function register(socket, ctx) {
 
     try {
       const adminUser = db.prepare(
-        'SELECT username, password_hash, oidc_subject, totp_secret, totp_enabled FROM users WHERE id = ?'
+        'SELECT id, username, password_hash, oidc_subject, totp_secret, totp_enabled FROM users WHERE id = ?'
       ).get(socket.user.id);
       if (!adminUser) { transferAdminRef.value = false; return cb({ error: 'Admin user not found' }); }
+
+      const auth = require('../auth');
+      const verifyAdminTotp = (rawCode) => {
+        const code = typeof rawCode === 'string' ? rawCode.replace(/[\s-]/g, '') : '';
+        if (!code) return { error: 'Authenticator code is required for this action', code: 'totp_required' };
+        try {
+          const totp = new OTPAuth.TOTP({
+            issuer: 'Haven',
+            label: adminUser.username,
+            algorithm: 'SHA1',
+            digits: 6,
+            period: 30,
+            secret: OTPAuth.Secret.fromBase32(adminUser.totp_secret)
+          });
+          if (auth.totpLimited(adminUser.id)) return { error: 'Too many wrong codes. Wait a few minutes and try again.' };
+          const validCode = auth.acceptTotpCode(adminUser.id, totp, code);
+          if (!validCode) {
+            auth.noteTotpFail(adminUser.id);
+            return { error: 'Incorrect code' };
+          }
+          return { ok: true };
+        } catch (err) {
+          console.error('Transfer admin code verification error:', err);
+          return { error: 'Code verification failed' };
+        }
+      };
 
       // An admin who signed in through OIDC has no Haven password, so asking
       // for one did not merely inconvenience them, it closed the door: on a
@@ -1513,7 +1574,8 @@ module.exports = function register(socket, ctx) {
       // instead. Two-factor has to be switched on for that, and deliberately
       // so, because the whole point of the prompt is a second factor and
       // "you are already signed in" is not one. Anything holding a real bcrypt
-      // hash, which is every local account, still takes the password path.
+      // hash, which is every local account, still takes the password path, and
+      // when 2FA is enabled on that local account it confirms with TOTP too.
       // (#5539)
       const ssoOnly = !!adminUser.oidc_subject &&
         !(typeof adminUser.password_hash === 'string' && adminUser.password_hash.startsWith('$2'));
@@ -1526,38 +1588,35 @@ module.exports = function register(socket, ctx) {
             code: 'mfa_required'
           });
         }
-        const code = typeof data.totpCode === 'string' ? data.totpCode.replace(/[\s-]/g, '') : '';
-        if (!code) { transferAdminRef.value = false; return cb({ error: 'Authenticator code is required for this action' }); }
-        let validCode;
-        try {
-          const totp = new OTPAuth.TOTP({
-            issuer: 'Haven',
-            label: adminUser.username,
-            algorithm: 'SHA1',
-            digits: 6,
-            period: 30,
-            secret: OTPAuth.Secret.fromBase32(adminUser.totp_secret)
-          });
-          const auth = require('../auth');
-          if (auth.totpLimited(adminUser.id)) { transferAdminRef.value = false; return cb({ error: 'Too many wrong codes. Wait a few minutes and try again.' }); }
-          validCode = auth.acceptTotpCode(adminUser.id, totp, code);
-          if (!validCode) auth.noteTotpFail(adminUser.id);
-        } catch (err) {
-          console.error('Transfer admin code verification error:', err);
+        const totpRes = verifyAdminTotp(data.totpCode);
+        if (!totpRes.ok) {
           transferAdminRef.value = false;
-          return cb({ error: 'Code verification failed' });
+          return cb({ error: totpRes.error });
         }
-        if (!validCode) { transferAdminRef.value = false; return cb({ error: 'Incorrect code' }); }
       } else {
         const password = typeof data.password === 'string' ? data.password : '';
         if (!password) { transferAdminRef.value = false; return cb({ error: 'Password is required for this action' }); }
+        const ip = socketClientIp(socket);
+        if (auth.pwBlocked(adminUser.id, ip)) { transferAdminRef.value = false; return cb({ error: auth.PW_BLOCKED_MSG }); }
         try {
           const validPw = await bcrypt.compare(password, adminUser.password_hash);
-          if (!validPw) { transferAdminRef.value = false; return cb({ error: 'Incorrect password' }); }
+          if (!validPw) {
+            auth.notePwFail(adminUser.id, ip);
+            transferAdminRef.value = false;
+            return cb({ error: 'Incorrect password' });
+          }
+          auth.clearPwFails(adminUser.id, ip);
         } catch (err) {
           console.error('Password verification error:', err);
           transferAdminRef.value = false;
           return cb({ error: 'Password verification failed' });
+        }
+        if (adminUser.totp_secret && adminUser.totp_enabled) {
+          const totpRes = verifyAdminTotp(data.totpCode);
+          if (!totpRes.ok) {
+            transferAdminRef.value = false;
+            return cb(totpRes.code ? { error: totpRes.error, code: totpRes.code } : { error: totpRes.error });
+          }
         }
       }
 

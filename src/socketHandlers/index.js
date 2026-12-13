@@ -8,7 +8,7 @@ const fs     = require('fs');
 const webpush = require('web-push');
 
 const { readStatus, dmChannelCodes } = require('./profileStatus');
-const { verifyTokenAsync, generateChannelCode, generateToken } = require('../auth');
+const { verifyTokenAsync, generateChannelCode, generateToken, revokeSessions } = require('../auth');
 const { sendFcm, isFcmEnabled } = require('../fcm');
 const { DATA_DIR } = require('../paths');
 const HAVEN_VERSION = require('../../package.json').version;
@@ -260,7 +260,7 @@ function setupSocketHandlers(io, db, opts = {}) {
   // What a saved server setting sets off: live updates and follow-ups.
   const settingEffects = createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit });
   // Live pushes to people whose roles or role permissions changed.
-  const roleRefresh = createRoleRefresh({ io, db, state, userHasPermission, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions, getUserRoles, emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream });
+  const roleRefresh = createRoleRefresh({ io, db, state, userHasPermission, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions, getUserRoles, emitOnlineUsers, getEnrichedChannels, getLiveAccess: () => liveAccess, onRolesChanged: checkBotAuditStream });
 
   // ── Voice relay (Large Server Setup) ─────────────────────
   // Off unless the admin turns it on. When its worker process goes away, the
@@ -2709,6 +2709,7 @@ function setupSocketHandlers(io, db, opts = {}) {
         try {
           db.prepare('INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)')
             .run(socket.user.id, actorId, reason);
+          revokeSessions(socket.user.id);
 
           if (automod.settings().automod_ban_ip === 'true') {
             const { normalizeIp } = require('../clientIp');

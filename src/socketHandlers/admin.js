@@ -1339,7 +1339,10 @@ module.exports = function register(socket, ctx) {
     const canSeeAll = canMod || userHasPermission(socket.user.id, 'view_all_members');
 
     let channelOnly = null;
+    let channelObj = null;
     if (!canSeeAll) {
+      const vis = db.prepare("SELECT value FROM server_settings WHERE key = 'member_visibility'").get()?.value || 'online';
+      if (vis === 'none') return cb({ error: 'Permission denied' });
       const channelCode = data && typeof data.channelCode === 'string' ? data.channelCode : null;
       if (channelCode) {
         const ch = db.prepare('SELECT id, role_gate FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
@@ -1349,6 +1352,7 @@ module.exports = function register(socket, ctx) {
           && ctx.roleGateAllows(socket.user.id, ch);
         if (inIt && userHasPermission(socket.user.id, 'view_channel_members', ch.id)) {
           channelOnly = ch.id;
+          channelObj = ch;
         }
       }
       if (channelOnly === null) return cb({ error: 'Permission denied' });
@@ -1362,9 +1366,13 @@ module.exports = function register(socket, ctx) {
                  u.is_admin, u.created_at, u.avatar, u.avatar_shape, u.status, u.status_text
           FROM users u
           JOIN channel_members cm ON u.id = cm.user_id
-          WHERE cm.channel_id = ?
+          LEFT JOIN bans b ON u.id = b.user_id
+          WHERE cm.channel_id = ? AND b.id IS NULL
           ORDER BY u.created_at DESC
         `).all(channelOnly);
+        if (channelObj && channelObj.role_gate) {
+          users = users.filter(u => u.is_admin || ctx.roleGateAllows(u.id, channelObj));
+        }
       } else {
         users = db.prepare(`
           SELECT u.id, u.username, COALESCE(u.display_name, u.username) as displayName,
@@ -1380,13 +1388,24 @@ module.exports = function register(socket, ctx) {
         if (s.user) onlineIds.add(s.user.id);
       }
 
-      const roleRows = db.prepare(`
-        SELECT ur.user_id, r.id as role_id, r.name, r.level, r.color, r.color2, r.color_shimmer
-        FROM user_roles ur JOIN roles r ON ur.role_id = r.id
-        GROUP BY ur.user_id, r.id ORDER BY r.level DESC
-      `).all();
+      const seesHiddenRoles = isAdmin || userHasPermission(socket.user.id, 'manage_roles');
+      const roleRows = channelOnly
+        ? db.prepare(`
+            SELECT ur.user_id, r.id as role_id, r.name, r.level, r.color, r.color2, r.color_shimmer,
+                   COALESCE(r.show_on_profile, 1) as shown
+            FROM user_roles ur JOIN roles r ON ur.role_id = r.id
+            WHERE ur.channel_id IS NULL OR ur.channel_id = ?
+            GROUP BY ur.user_id, r.id ORDER BY r.level DESC
+          `).all(channelOnly)
+        : db.prepare(`
+            SELECT ur.user_id, r.id as role_id, r.name, r.level, r.color, r.color2, r.color_shimmer,
+                   COALESCE(r.show_on_profile, 1) as shown
+            FROM user_roles ur JOIN roles r ON ur.role_id = r.id
+            GROUP BY ur.user_id, r.id ORDER BY r.level DESC
+          `).all();
       const userRoles = {};
       roleRows.forEach(r => {
+        if (!seesHiddenRoles && r.shown === 0) return;
         if (!userRoles[r.user_id]) userRoles[r.user_id] = [];
         userRoles[r.user_id].push({ id: r.role_id, name: r.name, level: r.level, color: r.color, color2: r.color2, color_shimmer: r.color_shimmer });
       });
@@ -1395,17 +1414,19 @@ module.exports = function register(socket, ctx) {
       const bannedIds = new Set(bannedRows.map(r => r.user_id));
 
       const channelCounts = {};
-      // Only count regular (non-DM) channels that still exist. Without the
-      // is_dm filter every DM thread would be counted, and stale rows for
-      // deleted channels would bloat the count too. (#5273-adjacent)
-      const ccRows = db.prepare(`
-        SELECT cm.user_id, COUNT(*) as cnt
-        FROM channel_members cm
-        JOIN channels c ON cm.channel_id = c.id
-        WHERE c.is_dm = 0
-        GROUP BY cm.user_id
-      `).all();
-      ccRows.forEach(r => { channelCounts[r.user_id] = r.cnt; });
+      if (canSeeAll) {
+        // Only count regular (non-DM) channels that still exist. Without the
+        // is_dm filter every DM thread would be counted, and stale rows for
+        // deleted channels would bloat the count too. (#5273-adjacent)
+        const ccRows = db.prepare(`
+          SELECT cm.user_id, COUNT(*) as cnt
+          FROM channel_members cm
+          JOIN channels c ON cm.channel_id = c.id
+          WHERE c.is_dm = 0
+          GROUP BY cm.user_id
+        `).all();
+        ccRows.forEach(r => { channelCounts[r.user_id] = r.cnt; });
+      }
 
       // Moderators see the channels they can see themselves, and no invite
       // codes: a code is enough to join, so listing every channel's code
@@ -1470,8 +1491,8 @@ module.exports = function register(socket, ctx) {
       const members = users.map(u => ({
         id: u.id, username: u.username, displayName: u.displayName,
         isAdmin: !!u.is_admin, online: onlineIds.has(u.id) && !hidden(u),
-        banned: bannedIds.has(u.id), roles: userRoles[u.id] || [],
-        channels: channelCounts[u.id] || 0,
+        banned: canSeeAll ? bannedIds.has(u.id) : false, roles: userRoles[u.id] || [],
+        channels: canSeeAll ? (channelCounts[u.id] || 0) : 1,
         channelList: canMod ? (userChannelMap[u.id] || []) : undefined,
         storage: storageFor(u.id),
         avatar: u.avatar || null, avatarShape: u.avatar_shape || 'circle',

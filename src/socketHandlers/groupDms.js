@@ -121,6 +121,12 @@ module.exports = function registerGroupDms(socket, ctx, { memberIds, isMember, g
     if (ids.length < 3) return socket.emit('error-msg', 'A group DM needs at least three people');
     if (ids.length > 50) return socket.emit('error-msg', 'Group DMs are limited to 50 people');
 
+    const existing = findExistingGroup(ids, socket.user.id);
+    const invitees = ids.filter((id) => id !== socket.user.id);
+    if (!existing && ctx.memberView && invitees.some((id) => !ctx.memberView.canSeeMember(socket.user, id))) {
+      return socket.emit('error-msg', 'One or more users were not found');
+    }
+
     // Everyone must be real, unbanned, and hold both keys; otherwise they
     // could never read the conversation and would sit there silently broken.
     const placeholders = ids.map(() => '?').join(',');
@@ -136,7 +142,6 @@ module.exports = function registerGroupDms(socket, ctx, { memberIds, isMember, g
       return socket.emit('error-msg', `Cannot start an encrypted group with ${unusable.map((u) => u.username).join(', ')}: no encryption key published yet`);
     }
 
-    const existing = findExistingGroup(ids, socket.user.id);
     if (existing) {
       const payload = { ...groupPayload(existing), existing: true };
       if (isMember(existing.id, socket.user.id)) {
@@ -153,7 +158,6 @@ module.exports = function registerGroupDms(socket, ctx, { memberIds, isMember, g
     if (refuseYoungAccount(null)) return;
     if (overGroupCap()) return socket.emit('error-msg', 'You have started a lot of new conversations in the last hour. Try again later.');
 
-    const invitees = ids.filter((id) => id !== socket.user.id);
     const name = typeof data.name === 'string' && data.name.trim() ? data.name.trim().slice(0, 50) : 'Group DM';
     let channelId;
     let code;
@@ -251,6 +255,9 @@ module.exports = function registerGroupDms(socket, ctx, { memberIds, isMember, g
     const ids = [...new Set((Array.isArray(data.userIds) ? data.userIds : []).filter(isInt))].filter((id) => !current.includes(id));
     if (!ids.length) return;
     if (current.length + ids.length > 50) return socket.emit('error-msg', 'Group DMs are limited to 50 people');
+    if (ctx.memberView && ids.some((id) => !ctx.memberView.canSeeMember(socket.user, id))) {
+      return socket.emit('error-msg', 'One or more users were not found');
+    }
     if (refuseYoungAccount(null)) return;
     if (overInviteCap()) return socket.emit('error-msg', 'You have sent a lot of group invites in the last hour. Try again later.');
     const ph = ids.map(() => '?').join(',');

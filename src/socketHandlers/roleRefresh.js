@@ -50,6 +50,12 @@ module.exports = function createRoleRefresh(ctx) {
 
     db.prepare('DELETE FROM channel_members WHERE user_id = ? AND auto_all_channels = 1').run(userId);
 
+    const lostCodes = losing.map(ch => ch.code);
+    const live = ctx.liveAccess || (typeof ctx.getLiveAccess === 'function' ? ctx.getLiveAccess() : null);
+    if (live && typeof live.cutOff === 'function') {
+      live.cutOff(userId, lostCodes, 'You no longer have access to this channel');
+    }
+
     // Leaving the rooms matters as much as the rows do: a socket still in
     // channel:<code> keeps receiving live messages from a channel the user can
     // no longer open.
@@ -59,6 +65,7 @@ module.exports = function createRoleRefresh(ctx) {
         s.emit('channels-list', getEnrichedChannels(userId, s.user.isAdmin, (room) => s.join(room)));
       }
     }
+    for (const code of lostCodes) emitOnlineUsers(code);
   }
 
   // ── Notify helper: push one user's recomputed role state to their sockets ──

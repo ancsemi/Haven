@@ -23,7 +23,10 @@ module.exports = function register(socket, ctx) {
     try {
       const rows = await readPositions.threadState(socket.user.id, ids);
       const reads = {};
-      for (const r of rows) reads[r.parentId] = r.lastRead;
+      for (const r of rows) {
+        if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, { id: r.channel_id, role_gate: r.role_gate })) continue;
+        reads[r.parentId] = r.lastRead;
+      }
       cb({ reads });
     } catch (err) {
       console.warn('[thread-read-state] lookup failed:', err.message);

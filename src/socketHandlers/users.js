@@ -288,6 +288,37 @@ module.exports = function register(socket, ctx) {
     if (!data || typeof data.userId !== 'number') return cb({ error: 'Invalid request' });
     const currentChannel = socket.currentChannel;
     try {
+      let hidePresence = false;
+      if (data.userId !== socket.user.id) {
+        const sharesDm = () => !!db.prepare(`
+          SELECT 1 FROM channel_members mine
+          JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+          JOIN channels c ON c.id = mine.channel_id
+          WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm = 1
+          LIMIT 1
+        `).get(socket.user.id, data.userId);
+        if (ctx.memberView && !ctx.memberView.canSeeMember(socket.user, data.userId) && !sharesDm()) {
+          return cb({ error: 'Member not found' });
+        }
+        const isStaff = socket.user.isAdmin
+          || userHasPermission(socket.user.id, 'view_all_members')
+          || userHasPermission(socket.user.id, 'kick_user')
+          || userHasPermission(socket.user.id, 'ban_user');
+        const vis = db.prepare("SELECT value FROM server_settings WHERE key = 'member_visibility'").get()?.value || 'online';
+        hidePresence = vis === 'none' && !isStaff;
+        if (hidePresence && !sharesDm()) {
+          const shared = db.prepare(`
+            SELECT c.id, c.role_gate FROM channel_members mine
+            JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+            JOIN channels c ON c.id = mine.channel_id
+            WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm = 0
+          `).all(socket.user.id, data.userId);
+          if (!shared.some(ch => ctx.roleGateAllows(socket.user.id, ch))) {
+            return cb({ error: 'Member not found' });
+          }
+        }
+      }
+
       const row = await profile.readProfile(asyncDb, data.userId);
       if (!row) return cb({ error: 'Member not found' });
 
@@ -302,8 +333,10 @@ module.exports = function register(socket, ctx) {
 
       const seesHidden = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_roles');
       let isOnline = false;
-      for (const [, s] of io.of('/').sockets) {
-        if (s.user && s.user.id === data.userId) { isOnline = true; break; }
+      if (!hidePresence) {
+        for (const [, s] of io.of('/').sockets) {
+          if (s.user && s.user.id === data.userId) { isOnline = true; break; }
+        }
       }
       const card = profile.profileCard(row, socket.user.id, isOnline);
 

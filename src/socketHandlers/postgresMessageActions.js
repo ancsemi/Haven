@@ -10,7 +10,7 @@ const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
         setProtection, listPins, formatPins } = require('../db/messageManagement');
 const protectedMessages = require('../protectedMessages');
 const createPermissions = require('./asyncPermissions');
-const { editChannelCode, isString, sanitizeText, utcStamp } = require('./helpers');
+const { editChannelCode, isString, sanitizeText, stripRoleMentions, utcStamp } = require('./helpers');
 const { postingSettings, checkText } = require('./postgresPosting');
 
 const unavailable = 'This message feature is not available on this server yet';
@@ -135,6 +135,11 @@ function createPostgresMessageActions(io, db, channelMembers) {
       } else {
         const mute = muteNotice(await getActiveMute(tx, user.id));
         if (mute) throw new Error(mute);
+        if (content.includes('@') && !user.isAdmin &&
+            !await permissions.userHasPermission(user.id, 'mention_everyone', channel.id)) {
+          const roles = await tx.prepare('SELECT name FROM roles').all();
+          content = stripRoleMentions(content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
+        }
         content = sanitizeText(content);
         if (!content) return;
         if (editNeedsOriginalImage(content) && !message.original_name) {

@@ -334,6 +334,14 @@ function releasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = null,
   const before = Number.isInteger(ignoreMessagesAfter) ? ignoreMessagesAfter : Number.MAX_SAFE_INTEGER;
   // A protected message keeps its files whenever it was posted.
   const inMessages = db.prepare('SELECT 1 FROM messages WHERE instr(content, ?) > 0 AND (id < ? OR is_archived = 1) LIMIT 1');
+  let msgCols;
+  try { msgCols = new Set(db.prepare('PRAGMA table_info(messages)').all().map(c => c.name)); } catch { msgCols = new Set(); }
+  const inE2eFiles = msgCols.has('e2e_files')
+    ? db.prepare('SELECT 1 FROM messages m, json_each(m.e2e_files) j WHERE m.e2e_files IS NOT NULL AND json_valid(m.e2e_files) AND j.value = ? AND (m.id < ? OR m.is_archived = 1) LIMIT 1')
+    : null;
+  const inPollData = msgCols.has('poll_data')
+    ? db.prepare('SELECT 1 FROM messages WHERE poll_data IS NOT NULL AND instr(poll_data, ?) > 0 AND (id < ? OR is_archived = 1) LIMIT 1')
+    : null;
   const inProfiles = db.prepare(`
     SELECT 1 WHERE
          EXISTS(SELECT 1 FROM users WHERE instr(COALESCE(avatar, ''), @p) > 0 OR instr(COALESCE(border, ''), @p) > 0
@@ -356,6 +364,8 @@ function releasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = null,
     const ref = '/uploads/' + relPath;
     try {
       if (inMessages.get(ref, before)) continue;
+      if (inE2eFiles && inE2eFiles.get(relPath, before)) continue;
+      if (inPollData && inPollData.get(ref, before)) continue;
       if (inProfiles.get({ p: ref, f: relPath })) continue;
     } catch { continue; }
     out.push(relPath);
