@@ -136,7 +136,7 @@ const vapidEmail = process.env.VAPID_EMAIL || 'mailto:admin@haven.local';
 webpush.setVapidDetails(vapidEmail, process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
 
 const { initDatabaseAsync } = require('./src/database');
-const { router: authRoutes, authLimiter, verifyToken } = require('./src/auth');
+const { router: authRoutes, authLimiter, verifyToken, verifyTokenAsync, generateBirchSessionToken } = require('./src/auth');
 const { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext } = require('./src/socketHandlers');
 const { initFerry, stopFerry } = require('./src/ferry');
 const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
@@ -649,7 +649,31 @@ app.use((req, res, next) => {
 
 // Disable Express version disclosure
 app.disable('x-powered-by');
-const birch = require('./src/birch').createBirch({ url: process.env.BIRCH_PROXY_URL, secret: process.env.JWT_SECRET });
+const birchMod = require('./src/birch');
+const verifyBirchUser = async (req) => {
+  const authHdr = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  let user = null;
+  if (authHdr) {
+    const m = /^Bearer\s+(\S+)$/i.exec(authHdr);
+    user = m ? await verifyTokenAsync(m[1]) : null;
+  } else {
+    const cookieTok = birchMod.cookieValue(req);
+    const scoped = cookieTok ? await verifyTokenAsync(cookieTok, { allowScoped: true }) : null;
+    if (scoped && scoped.scope === 'birch_session') user = scoped;
+  }
+  if (!user) return null;
+  try {
+    const { getAsyncDb } = require('./src/database');
+    if (await getAsyncDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id)) return null;
+  } catch { return null; }
+  return user;
+};
+const birch = birchMod.createBirch({
+  url: process.env.BIRCH_PROXY_URL,
+  secret: process.env.BIRCH_JWT_SECRET,
+  allowHttpHost: process.env.BIRCH_ALLOW_HTTP_HOST,
+  verifyUser: verifyBirchUser
+});
 app.use('/birch', birch.proxy);
 
 // ── Body Parsing with size limits ────────────────────────
@@ -1608,13 +1632,23 @@ require('./src/routes/link-preview')({ app });
 
 // ── Release notes for the "What's new" popup: src/routes/changelog.js ──
 require('./src/routes/changelog')({ app, verifyToken });
-require('./src/routes/birch')({ app, verifyToken, birch });
+require('./src/routes/birch')({
+  app,
+  verifyToken,
+  verifyTokenAsync,
+  birch,
+  issueCookie: (req, user) => birchMod.birchCookieHeader(req, generateBirchSessionToken(user))
+});
 
 // ── Games list endpoint: discover available games ──
-app.get('/api/birch-presence', (req, res) => {
+app.get('/api/birch-presence', async (req, res) => {
+  const token = req.headers.authorization?.split(' ')[1];
+  const user = req.postgresUser || (token ? await verifyTokenAsync(token) : null);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  res.set('Cache-Control', 'no-store');
   try {
-    const { getDb } = require('./src/database');
-    const row = getDb().prepare("SELECT value FROM server_settings WHERE key = 'birch_cross_server_presence'").get();
+    const { getAsyncDb } = require('./src/database');
+    const row = await getAsyncDb().prepare("SELECT value FROM server_settings WHERE key = 'birch_cross_server_presence'").get();
     res.json({ enabled: row?.value === 'true', name: 'Birch cross-server presence' });
   } catch {
     res.json({ enabled: false, name: 'Birch cross-server presence' });
@@ -3702,6 +3736,7 @@ function gracefulShutdown(signal) {
   try { rotateCrashLogIfNeeded(); fs.appendFileSync(CRASH_LOG, line); } catch { /* crash log is a diagnostic extra; shutdown continues */ }
   console.log(`\n${signal === 'admin' ? 'Shut down from Settings' : `${signal} received`}, shutting down`);
   botAudioManager?.shutdown();
+  birch?.close();
   require('./src/mediaTools').stopExiftool();
   io.close();
   let finishing = false;

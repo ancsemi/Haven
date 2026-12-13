@@ -8,7 +8,7 @@ const publicGets = new Set(['/api/health','/api/version','/api/public-config','/
 const authPosts = new Set(['/api/auth/register','/api/auth/login']);
 const protectedGets = new Set(['/api/auth/validate','/api/auth/totp/status','/api/auth/recovery-codes/status','/api/auth/user-servers',
   '/api/sounds','/api/emojis','/api/stickers','/api/standard-emojis','/api/user-sound-prefs','/api/user/channel-prefs',
-  '/api/personas','/api/connection-address','/api/media-token','/api/ice-servers','/api/bot-commands','/api/push/vapid-key','/api/changelog']);
+  '/api/personas','/api/connection-address','/api/media-token','/api/ice-servers','/api/bot-commands','/api/push/vapid-key','/api/changelog','/api/birch/status','/api/birch-presence']);
 const writes = new Set([
   'PUT /api/auth/user-servers', 'POST /api/auth/verify-password',
   'POST /api/user/channel-prefs/mute', 'PUT /api/user/channel-prefs/muted',

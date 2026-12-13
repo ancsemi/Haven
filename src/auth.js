@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -1888,6 +1888,11 @@ function generateConnectToken(userId, provider) {
   );
 }
 
+function generateBirchSessionToken(user) {
+  const pwv = typeof user.pwv === 'number' ? user.pwv : (typeof _currentPwv(user.id) === 'number' ? _currentPwv(user.id) : 1);
+  return jwt.sign({ id: user.id, username: user.username, scope: 'birch_session', pwv }, JWT_SECRET, { expiresIn: '8h' });
+}
+
 function generateChannelCode() {
   return crypto.randomBytes(4).toString('hex'); // 8-char hex string
 }
@@ -2519,4 +2524,4 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
   }
 });
 
-module.exports = { router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail };
+module.exports = { router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, generateBirchSessionToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail };
