@@ -13,7 +13,7 @@
   const PQ_ROSTER_CONTEXT = 'havenpqroster:v1';
   const EPOCH_CONTEXT = 'havenepoch:v1';
   const EPOCH_COMMIT_CONTEXT = 'havenepochkey:v1';
-  const VOICE_CONTEXT = 'havenvoice:v1';
+  const VOICE_CONTEXT = 'havenvoice:v2';
   const WRAP_INFO = 'haven-group-key-wrap';
   const PQ_GROUP_WRAP_SALT = 'haven-pq-group-wrap-v1';
   const PQ_GROUP_WRAP_AAD = 'haven-group-key-wrap-pq';
@@ -43,6 +43,14 @@
   const lp = (parts) => enc.encode(parts.map((p) => `${p.length}:${p}`).join('|'));
   async function keyHashB64(raw) {
     return b64(new Uint8Array(await subtle.digest('SHA-256', raw)));
+  }
+  async function pqKeyFingerprint(keyB64) {
+    if (typeof keyB64 !== 'string' || !keyB64) return '';
+    const bytes = unb64(keyB64);
+    const digest = new Uint8Array(await subtle.digest('SHA-256', bytes));
+    let hex = '';
+    for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
+    return `sha256:${hex}`;
   }
   async function deriveHybridAesKey(ssEcdh, ssKem, ekBytes, saltStr) {
     const ikm = concat(ssEcdh instanceof Uint8Array ? ssEcdh : new Uint8Array(ssEcdh), ssKem);
@@ -236,8 +244,8 @@
       return pq.mlDsa87.verify(unb64(pqSigningPublicKeyB64), pqEpochInput(fields, pqRosterDigestStr), unb64(pqSigB64));
     } catch { return false; }
   }
-  function voiceSignInput({ channelId, senderId, targetUserId, keyId, wrapped }) {
-    return lp([VOICE_CONTEXT, String(channelId), String(senderId), String(targetUserId), String(keyId), wrapped]);
+  function voiceSignInput({ channelId, senderId, targetUserId, keyId, wrapped, sessionNonce = '', timestamp = 0 }) {
+    return lp([VOICE_CONTEXT, String(channelId), String(senderId), String(targetUserId), String(keyId), wrapped, String(sessionNonce || ''), String(timestamp || 0)]);
   }
   async function signVoiceKey(signingPrivateKey, pqSigningSecretKey, fields) {
     const msg = voiceSignInput(fields);
@@ -278,7 +286,7 @@
     rosterDigest, pqRosterDigest, verifyChain,
     epochKeyCommit, epochInput, pqEpochInput, signEpoch, verifyEpoch, signEpochPQ, verifyEpochPQ,
     voiceSignInput, signVoiceKey, verifyVoiceKey, wrapVoiceKeyPQ, unwrapVoiceKeyPQ,
-    keyHashB64, deriveHybridAesKey,
+    keyHashB64, pqKeyFingerprint, deriveHybridAesKey,
     _b64: b64, _unb64: unb64,
   };
 });

@@ -121,7 +121,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
         throw new Error(`Message too long (max ${maxChars} characters)`);
       }
       const trimmed = data.content.trim();
-      const size = sizeRefusal(channel.is_dm ? trimmed : data.content, channel, {
+      const size = sizeRefusal((channel.is_dm || channel.encrypted) ? trimmed : data.content, channel, {
         maxChars, maxAttachments: saved.max_attachments,
       });
       if (size) throw new Error(size);
@@ -132,6 +132,10 @@ function createPostgresMessageActions(io, db, channelMembers) {
         if (!looksEncrypted(content) || isGroupEnvelope(content)) throw new Error('Direct messages must be end-to-end encrypted');
         // The preview has no upload path for encrypted attachments.
         if (message.e2e_files) throw new Error(unavailable);
+      } else if (channel.encrypted) {
+        const mute = muteNotice(await getActiveMute(tx, user.id));
+        if (mute) throw new Error(mute);
+        if (!isGroupEnvelope(content)) throw new Error('Encrypted channel messages must be end-to-end encrypted. Update Haven to send here.');
       } else {
         const mute = muteNotice(await getActiveMute(tx, user.id));
         if (mute) throw new Error(mute);

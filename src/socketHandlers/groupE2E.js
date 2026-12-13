@@ -14,6 +14,7 @@ const { isInt, NEW_DMS_PER_HOUR } = require('./helpers');
 
 const { clearChannelRuntimeState } = require('../channelRotation');
 const { CONVERSATION_REFUSAL } = require('../protectedMessages');
+const { roleGateAllows: roleGateCheck } = require('../roleGate');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const pqKeys = require('../pqKeys');
 module.exports = function register(socket, ctx) {
@@ -314,6 +315,14 @@ module.exports = function register(socket, ctx) {
     const row = db.prepare('SELECT is_group, name FROM channels WHERE id = ?').get(ch.id);
     return row && row.is_group ? { ...ch, name: row.name } : null;
   };
+  const passesRoleGate = (userId, ch, isAdminHint = null) => {
+    if (!ch || ch.is_dm || !ch.role_gate) return true;
+    const isAdmin = isAdminHint !== null
+      ? !!isAdminHint
+      : !!(db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId)?.is_admin);
+    if (isAdmin) return true;
+    return typeof ctx.roleGateAllows === 'function' ? ctx.roleGateAllows(userId, ch) : roleGateCheck(db, userId, ch);
+  };
   const e2eChannel = (code) =>
     typeof code === 'string'
       ? db.prepare('SELECT id, code, name, key_epoch, is_dm, is_group, encrypted, is_private, role_gate FROM channels WHERE code = ? AND (is_dm = 1 OR encrypted = 1)').get(code.trim())
@@ -325,16 +334,19 @@ module.exports = function register(socket, ctx) {
   const e2eMemberIds = (ch) => ch.is_dm
     ? memberIds(ch.id)
     : db.prepare(`
-        SELECT cm.user_id FROM channel_members cm
+        SELECT cm.user_id, u.is_admin FROM channel_members cm
         JOIN users u ON u.id = cm.user_id
         LEFT JOIN bans b ON b.user_id = cm.user_id
         WHERE cm.channel_id = ? AND b.id IS NULL AND COALESCE(u.is_guest, 0) = 0 AND COALESCE(u.is_bot, 0) = 0
           AND u.public_key IS NOT NULL AND u.signing_key IS NOT NULL
         ORDER BY cm.user_id
-      `).all(ch.id).map((r) => r.user_id);
+      `).all(ch.id).filter((r) => passesRoleGate(r.user_id, ch, !!r.is_admin)).map((r) => r.user_id);
   const canAccessE2e = (ch, userId) => {
+    if (!ch) return false;
+    const callerAdmin = userId === socket.user.id ? isServerAdmin() : null;
+    if (!ch.is_dm && !passesRoleGate(userId, ch, callerAdmin)) return false;
     if (isMember(ch.id, userId)) return true;
-    if (!ch.is_dm && ch.encrypted && socket.user.isAdmin && !ch.is_private) {
+    if (!ch.is_dm && ch.encrypted && (callerAdmin === true || (callerAdmin === null && socket.user.isAdmin)) && !ch.is_private) {
       const u = db.prepare('SELECT public_key, signing_key FROM users WHERE id = ?').get(userId);
       if (u && u.public_key && u.signing_key) {
         db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, userId);
@@ -342,6 +354,20 @@ module.exports = function register(socket, ctx) {
       }
     }
     return false;
+  };
+  const emitToE2eChannel = (ch, event, payload, excludeSocket = null) => {
+    if (ch.is_dm || !ch.role_gate) {
+      (excludeSocket ? excludeSocket.to(`channel:${ch.code}`) : io.to(`channel:${ch.code}`)).emit(event, payload);
+      return;
+    }
+    const room = io.sockets.adapter.rooms.get(`channel:${ch.code}`);
+    if (!room) return;
+    for (const sid of room) {
+      const s = io.of('/').sockets.get(sid);
+      if (!s || s === excludeSocket || !s.user) continue;
+      if (!passesRoleGate(s.user.id, ch, null)) continue;
+      s.emit(event, payload);
+    }
   };
   const socketsOf = (ids) => [...io.of('/').sockets.values()].filter((s) => s.user && ids.includes(s.user.id));
   socket.on('get-group-invites', () => {
@@ -554,7 +580,7 @@ module.exports = function register(socket, ctx) {
       });
     }
 
-    io.to(`channel:${ch.code}`).emit('group-epoch-published', { code: ch.code, epoch });
+    emitToE2eChannel(ch, 'group-epoch-published', { code: ch.code, epoch });
   });
 
   /** A member's own wrapped keys, and only ever their own. */
@@ -594,9 +620,9 @@ module.exports = function register(socket, ctx) {
       VALUES (?, ?, ?)
       ON CONFLICT(channel_id, epoch, requester_id) DO NOTHING
     `).run(ch.id, ch.key_epoch, socket.user.id);
-    socket.to(`channel:${ch.code}`).emit('group-rewrap-requested', {
+    emitToE2eChannel(ch, 'group-rewrap-requested', {
       code: ch.code, userId: socket.user.id, epoch: ch.key_epoch,
-    });
+    }, socket);
   });
 
   /**
@@ -613,7 +639,9 @@ module.exports = function register(socket, ctx) {
     const recipientId = isInt(data.recipientId) ? data.recipientId : null;
     const epoch = isInt(data.epoch) ? data.epoch : null;
     if (!recipientId || !epoch || typeof data.wrappedKey !== 'string') return;
-    if (!isMember(ch.id, recipientId)) return socket.emit('error-msg', 'Recipient is not a member');
+    if (!isMember(ch.id, recipientId) || (!ch.is_dm && !passesRoleGate(recipientId, ch))) {
+      return socket.emit('error-msg', 'Recipient is not a member');
+    }
     if (typeof data.wrappedKey !== 'string' || !data.wrappedKey || data.wrappedKey.length > 6144) {
       return socket.emit('error-msg', 'Malformed wrapped key');
     }
@@ -645,6 +673,6 @@ module.exports = function register(socket, ctx) {
       if (s.user && s.user.id === recipientId) s.emit('group-key-rewrapped', { code: ch.code, epoch });
     }
     // The rest stop waiting to answer the same request.
-    socket.to(`channel:${ch.code}`).emit('group-rewrap-fulfilled', { code: ch.code, userId: recipientId, epoch });
+    emitToE2eChannel(ch, 'group-rewrap-fulfilled', { code: ch.code, userId: recipientId, epoch }, socket);
   });
 };

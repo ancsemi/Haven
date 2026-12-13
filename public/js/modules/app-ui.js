@@ -356,6 +356,9 @@ _bindAppChrome() {
   // Logout
   document.getElementById('logout-btn').addEventListener('click', () => {
     if (this.voice && this.voice.inVoice) this.voice.leave();
+    this.e2e?.lock?.();
+    this._e2eWrappingKey = null;
+    try { sessionStorage.removeItem('haven_e2e_wrap'); } catch {}
     this._clearChannelCodeMap?.();
     localStorage.removeItem('haven_token');
     localStorage.removeItem('haven_user');

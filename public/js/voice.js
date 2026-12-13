@@ -619,6 +619,7 @@ class VoiceManager {
       // Sent with every join and rejoin: this client can use the voice relay.
       relay: typeof window !== 'undefined' && typeof window.HavenRelaySession === 'function' ? 1 : 0,
       ...(e2ee ? { voiceE2ee: true } : {}),
+      ...(e2ee && this._e2eeSessionNonce ? { voiceNonce: this._e2eeSessionNonce } : {}),
     };
   }
 
@@ -699,12 +700,22 @@ class VoiceManager {
       // cannot use it get a direct connection. (Large Server Setup)
       // A client without the relay (its script failed to load) treats the call
       // as direct and connects to everyone itself, like an older app would.
+      if (typeof data.voiceSessionNonce === 'string' && data.voiceSessionNonce) {
+        this._voiceSessionNonce = data.voiceSessionNonce;
+      }
       const canRelay = typeof window !== 'undefined' && typeof window.HavenRelaySession === 'function';
       this._callTransport = data.transport === 'relay' && canRelay ? 'relay' : 'direct';
       if (this._callTransport === 'relay') {
+        const strictRelay = this._voiceE2eeRequiresStrict(channelCode);
         this._voiceE2eeStop();
+        this._e2eeRelayBlocked = strictRelay;
+        this._updateVoiceE2eeBadge();
+        if (strictRelay) {
+          this._getVoiceE2eeApp()?._showToast?.('Voice relay does not support post-quantum E2EE; call is not end-to-end encrypted.', 'warning');
+        }
         this._ensureRelay(channelCode, { resync: !!data.rejoin });
       } else if (this._relay) {
+        this._e2eeRelayBlocked = false;
         this._closeRelay();
       }
       const directUsers = (data.users || []).filter(u => u && !this._isRelayedPeer(u.id));
@@ -1811,7 +1822,7 @@ class VoiceManager {
 
       // Do not let Socket.IO buffer a stale voice-join if the connection
       // dropped while microphone and noise processing were being prepared.
-      await this._voiceE2eeStart();
+      await this._voiceE2eeStart(this._joiningChannelCode || channelCode);
       if (this.socket && this.socket.connected === false) {
         this._voiceE2eeStop();
         this._dropUnjoinedMic();
@@ -4956,12 +4967,40 @@ class VoiceManager {
     const ch = app?.channels?.find(c => c.code === code);
     return ch?.id || 0;
   }
-  async _voiceE2eeStart() {
+  _voiceE2eeRequiresStrict(code) {
+    const app = this._getVoiceE2eeApp();
+    const ch = app?.channels?.find(c => c.code === code);
+    return !!(ch && (ch.encrypted || ch.is_dm));
+  }
+  _voiceE2eeNewNonce() {
+    const b = new Uint8Array(16);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') crypto.getRandomValues(b);
+    else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+    return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+  }
+  _voiceE2eeSessionBinding(recipientNonce) {
+    const r = typeof recipientNonce === 'string' ? recipientNonce : '';
+    const room = typeof this._voiceSessionNonce === 'string' ? this._voiceSessionNonce : '';
+    return `${room}:${r}`;
+  }
+  async _voiceE2eeStart(channelCode = null) {
     this._voiceE2eeStop();
-    if (typeof HavenVoiceE2EE === 'undefined' || HavenVoiceE2EE.detectMode() === 'none') return;
+    this._e2eeSessionNonce = this._voiceE2eeNewNonce();
+    this._voiceSessionNonce = '';
+    this._e2eePeerNonces = new Map();
+    this._e2eeSeenKeys = new Set();
+    this._e2eePeerLastTs = new Map();
+    this._e2eeDowngraded = false;
+    this._e2eeKeyMismatch = false;
+    this._e2eeRelayBlocked = false;
+    if (typeof HavenVoiceE2EE === 'undefined' || HavenVoiceE2EE.detectMode() === 'none') {
+      this._updateVoiceE2eeBadge();
+      return;
+    }
     const app = this._getVoiceE2eeApp();
     const uid = this.localUserId || app?.user?.id || 0;
-    this._e2ee = new HavenVoiceE2EE.VoiceE2EESession(uid);
+    const strict = this._voiceE2eeRequiresStrict(channelCode || this.currentChannel);
+    this._e2ee = new HavenVoiceE2EE.VoiceE2EESession(uid, { strict });
     this._e2eePeerKeys = new Map();
     if (this._e2ee.supported) await this._e2ee.rotateSendKey();
     this._updateVoiceE2eeBadge();
@@ -4969,14 +5008,27 @@ class VoiceManager {
   _voiceE2eeStop() {
     if (this._e2ee) { this._e2ee.destroy(); this._e2ee = null; }
     this._e2eePeerKeys = null;
+    this._e2eePeerNonces = null;
+    this._e2eeSeenKeys = null;
+    this._e2eePeerLastTs = null;
+    this._e2eeSessionNonce = null;
+    this._voiceSessionNonce = '';
+    this._e2eeDowngraded = false;
+    this._e2eeKeyMismatch = false;
+    this._e2eeRelayBlocked = false;
     this._updateVoiceE2eeBadge();
   }
   _voiceE2eeSyncPeers(users, rotate = false) {
-    if (!this._e2ee?.supported) return;
+    if (!this._e2ee?.supported) { this._updateVoiceE2eeBadge(); return; }
+    const app = this._getVoiceE2eeApp();
     const capableIds = [];
     for (const u of users || []) {
       if (!u || u.id === this.localUserId) continue;
+      if (typeof u.voiceNonce === 'string' && u.voiceNonce) this._e2eePeerNonces?.set(u.id, u.voiceNonce);
       const cap = !u.isBot && !!u.voiceE2ee;
+      if (!u.isBot && !cap && (this._e2ee.strict || app?._e2ePqPins?.()[u.id])) {
+        this._e2eeDowngraded = true;
+      }
       this._e2ee.setPeerCapable(u.id, cap);
       if (cap) capableIds.push(u.id);
     }
@@ -4991,7 +5043,12 @@ class VoiceManager {
   }
   _voiceE2eeOnPeerJoin(user) {
     if (!this._e2ee?.supported || !user || user.id === this.localUserId) return;
+    const app = this._getVoiceE2eeApp();
+    if (typeof user.voiceNonce === 'string' && user.voiceNonce) this._e2eePeerNonces?.set(user.id, user.voiceNonce);
     const cap = !user.isBot && !!user.voiceE2ee;
+    if (!user.isBot && !cap && (this._e2ee.strict || app?._e2ePqPins?.()[user.id])) {
+      this._e2eeDowngraded = true;
+    }
     this._e2ee.setPeerCapable(user.id, cap);
     this._updateVoiceE2eeBadge();
     const targets = [...this._e2ee._peerCapable.entries()].filter(([, ok]) => ok).map(([id]) => id);
@@ -5004,6 +5061,10 @@ class VoiceManager {
   _voiceE2eeOnPeerLeave(userId) {
     if (!this._e2ee?.supported) return;
     this._e2ee.removePeer(userId);
+    this._e2eePeerKeys?.delete(userId);
+    this._e2eePeerNonces?.delete(userId);
+    this._e2eePeerLastTs?.delete(userId);
+    if (!this._e2ee.blocked) this._e2eeKeyMismatch = false;
     this._updateVoiceE2eeBadge();
     const targets = [...this._e2ee._peerCapable.entries()].filter(([, ok]) => ok).map(([id]) => id);
     if (!targets.length) return;
@@ -5025,14 +5086,46 @@ class VoiceManager {
       this.socket.on('signing-key-result', h);
       this.socket.emit('get-signing-key', { userId });
     });
-    const entry = {
+    return {
       jwk: pub?.jwk || null,
       pqPublicKey: pub?.pqPublicKey || null,
       signingJwk: signRes?.jwk || null,
       pqSigningKey: signRes?.pqSigningKey || pub?.pqSigningKey || null,
     };
-    if (entry.jwk && entry.signingJwk) this._e2eePeerKeys?.set(userId, entry);
-    return entry;
+  }
+  async _voiceE2eeVerifyPeerPins(userId, peer) {
+    const app = this._getVoiceE2eeApp();
+    if (!app || !peer?.jwk || !peer?.signingJwk) return { ok: false, reason: 'missing-keys' };
+    if (typeof app._e2ePinCheck === 'function') {
+      if (app._e2ePinCheck(userId, peer.jwk) === 'changed') return { ok: false, reason: 'ecdh-pin-changed' };
+    }
+    if (typeof app._e2ePqPinCheck === 'function') {
+      const pqPin = await app._e2ePqPinCheck(userId, peer.pqPublicKey || null, peer.pqSigningKey || null);
+      if (pqPin === 'changed' || pqPin === 'downgraded') return { ok: false, reason: `pq-pin-${pqPin}` };
+    }
+    if (typeof app._groupPartitionSigners === 'function') {
+      const { accepted } = app._groupPartitionSigners(userId, [peer.signingJwk]);
+      if (!accepted.length) return { ok: false, reason: 'signing-pin-changed' };
+    } else if (typeof app._sigPins === 'function') {
+      const pinned = app._sigPins()[userId];
+      const fp = `${peer.signingJwk.x}.${peer.signingJwk.y}`;
+      if (pinned?.length && !pinned.includes(fp)) return { ok: false, reason: 'signing-pin-changed' };
+    }
+    const pinnedPqSigs = typeof app._pqSigPins === 'function' ? app._pqSigPins()[userId] : null;
+    if (peer.pqSigningKey || pinnedPqSigs?.length) {
+      if (!peer.pqSigningKey) return { ok: false, reason: 'pq-sig-downgraded' };
+      if (typeof app._groupPartitionPqSigners === 'function') {
+        const { accepted } = await app._groupPartitionPqSigners(userId, [peer.pqSigningKey]);
+        if (!accepted.length) return { ok: false, reason: 'pq-sig-pin-changed' };
+      } else if (pinnedPqSigs?.length) {
+        const fp = typeof HavenGroupCrypto?.pqKeyFingerprint === 'function'
+          ? await HavenGroupCrypto.pqKeyFingerprint(peer.pqSigningKey)
+          : '';
+        const matches = pinnedPqSigs.some(p => (p.startsWith('sha256:') ? p === fp : p === peer.pqSigningKey.slice(0, 64)));
+        if (!matches) return { ok: false, reason: 'pq-sig-pin-changed' };
+      }
+    }
+    return { ok: true, reason: null };
   }
   async _voiceE2eeDistribute(targetIds) {
     const app = this._getVoiceE2eeApp();
@@ -5048,62 +5141,174 @@ class VoiceManager {
     for (const targetUserId of targetIds) {
       try {
         const peer = await this._voiceE2eePeerKeys(targetUserId);
-        if (!peer?.jwk) continue;
+        if (!peer?.jwk || !peer?.signingJwk) continue;
+        const pinCheck = await this._voiceE2eeVerifyPeerPins(targetUserId, peer);
+        if (!pinCheck.ok) {
+          console.warn(`[VoiceE2EE] Blocked sending voice key to user ${targetUserId}: ${pinCheck.reason}`);
+          this._e2ee.setPeerBlocked(targetUserId, pinCheck.reason);
+          this._e2eeKeyMismatch = true;
+          this._updateVoiceE2eeBadge();
+          continue;
+        }
+        this._e2eePeerKeys?.set(targetUserId, peer);
+        const hasPinnedPq = !!(app._e2ePqPins?.()[targetUserId] || app._pqSigPins?.()[targetUserId]?.length);
+        const canPqWrap = !!(peer.pqPublicKey && app.e2e.pqReady && typeof app.e2e.pairKeyRaw === 'function');
+        if (hasPinnedPq && !canPqWrap) {
+          console.warn(`[VoiceE2EE] Refused classical downgrade for PQ-pinned peer ${targetUserId}`);
+          this._e2ee.setPeerBlocked(targetUserId, 'pq-downgrade');
+          this._e2eeDowngraded = true;
+          this._updateVoiceE2eeBadge();
+          continue;
+        }
         let wrapped;
-        if (peer.pqPublicKey && app.e2e.pqReady && typeof app.e2e.pairKeyRaw === 'function') {
+        let usedPq = false;
+        if (canPqWrap) {
           wrapped = await HavenGroupCrypto.wrapVoiceKeyPQ(rawKey, await app.e2e.pairKeyRaw(targetUserId, peer.jwk), peer.pqPublicKey);
+          usedPq = true;
         } else {
           const aes = await crypto.subtle.importKey('raw', rawKey, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
           wrapped = await HavenGroupCrypto.wrapEpochKey(aes, await app.e2e.pairKey(targetUserId, peer.jwk));
         }
+        const sessionNonce = this._voiceE2eeSessionBinding(this._e2eePeerNonces?.get(targetUserId) || '');
+        const timestamp = Date.now();
         const { sig, pqSig } = await HavenGroupCrypto.signVoiceKey(
           app.e2e.signingPrivateKey, app.e2e.pqDsaSecretKey || null,
-          { channelId, senderId, targetUserId, keyId, wrapped }
+          { channelId, senderId, targetUserId, keyId, wrapped, sessionNonce, timestamp }
         );
-        this.socket.emit('voice-e2ee-key', { channelCode: code, targetUserId, keyId, wrapped, sig, pqSig });
+        this._e2ee.setPeerPqSent(targetUserId, usedPq && !!pqSig);
+        this.socket.emit('voice-e2ee-key', { channelCode: code, targetUserId, keyId, wrapped, sig, pqSig, sessionNonce, timestamp });
       } catch (err) {
         console.warn(`[VoiceE2EE] Failed sending key to ${targetUserId}:`, err?.message || err);
       }
     }
+    this._updateVoiceE2eeBadge();
   }
   async _handleVoiceE2eeKey(data) {
     if (!this._e2ee?.supported || !data || data.channelCode !== this.currentChannel) return;
     const app = this._getVoiceE2eeApp();
     if (!app?.e2e?.ready || typeof HavenGroupCrypto === 'undefined') return;
+    const expectedNonce = this._voiceE2eeSessionBinding(this._e2eeSessionNonce || '');
+    if (typeof data.sessionNonce !== 'string' || !data.sessionNonce || data.sessionNonce === ':' || data.sessionNonce !== expectedNonce) {
+      console.warn(`[VoiceE2EE] Rejected voice key from user ${data.fromUserId}: session nonce mismatch`);
+      return;
+    }
+    const MAX_SKEW_MS = 300000;
+    if (typeof data.timestamp !== 'number' || !Number.isFinite(data.timestamp) || Math.abs(Date.now() - data.timestamp) > MAX_SKEW_MS) {
+      console.warn(`[VoiceE2EE] Rejected voice key from user ${data.fromUserId}: stale or invalid timestamp`);
+      return;
+    }
+    const replayId = `${data.fromUserId}:${data.keyId}:${data.timestamp}:${data.sig}`;
+    if (this._e2eeSeenKeys?.has(replayId)) {
+      console.warn(`[VoiceE2EE] Rejected replayed voice key from user ${data.fromUserId}`);
+      return;
+    }
+    const lastTs = this._e2eePeerLastTs?.get(data.fromUserId) || 0;
+    if (lastTs && data.timestamp < lastTs - 5000) {
+      console.warn(`[VoiceE2EE] Rejected out-of-order voice key replay from user ${data.fromUserId}`);
+      return;
+    }
     const peer = await this._voiceE2eePeerKeys(data.fromUserId);
     if (!peer?.jwk || !peer?.signingJwk) return;
+    const pinCheck = await this._voiceE2eeVerifyPeerPins(data.fromUserId, peer);
+    if (!pinCheck.ok) {
+      console.warn(`[VoiceE2EE] Rejected voice key from user ${data.fromUserId}: ${pinCheck.reason}`);
+      this._e2ee.setPeerBlocked(data.fromUserId, pinCheck.reason);
+      this._e2eeKeyMismatch = true;
+      this._updateVoiceE2eeBadge();
+      return;
+    }
+    this._e2eePeerKeys?.set(data.fromUserId, peer);
     const channelId = this._voiceE2eeChannelId(data.channelCode);
     const targetUserId = this.localUserId || app.user?.id || 0;
-    const fields = { channelId, senderId: data.fromUserId, targetUserId, keyId: data.keyId, wrapped: data.wrapped };
-    const requirePq = !!(peer.pqSigningKey && app.e2e.pqReady);
+    const fields = {
+      channelId,
+      senderId: data.fromUserId,
+      targetUserId,
+      keyId: data.keyId,
+      wrapped: data.wrapped,
+      sessionNonce: data.sessionNonce,
+      timestamp: data.timestamp,
+    };
+    const hasPinnedPq = !!(app._e2ePqPins?.()[data.fromUserId] || app._pqSigPins?.()[data.fromUserId]?.length);
+    const requirePq = !!((peer.pqSigningKey || peer.pqPublicKey || hasPinnedPq) && app.e2e.pqReady);
     const ok = await HavenGroupCrypto.verifyVoiceKey(peer.signingJwk, peer.pqSigningKey, data.sig, data.pqSig, fields, requirePq);
     if (!ok) {
       console.warn(`[VoiceE2EE] Rejected unverified voice key from user ${data.fromUserId}`);
+      return;
+    }
+    let wrappedObj;
+    try { wrappedObj = JSON.parse(data.wrapped); } catch { return; }
+    if (requirePq && wrappedObj?.v !== 2) {
+      console.warn(`[VoiceE2EE] Rejected classical voice key downgrade from PQ user ${data.fromUserId}`);
+      this._e2ee.setPeerBlocked(data.fromUserId, 'pq-downgrade');
+      this._e2eeDowngraded = true;
+      this._updateVoiceE2eeBadge();
       return;
     }
     const pqOpts = app.e2e.pqReady && typeof app.e2e.pairKeyRaw === 'function'
       ? { ssEcdh: await app.e2e.pairKeyRaw(data.fromUserId, peer.jwk), myPqSecretKey: app.e2e.pqKemSecretKey, myPqPublicKey: app.e2e.pqKemPublicKey }
       : null;
     const rawKey = await HavenGroupCrypto.unwrapVoiceKeyPQ(data.wrapped, await app.e2e.pairKey(data.fromUserId, peer.jwk), pqOpts);
+    if (this._e2eeSeenKeys) {
+      if (this._e2eeSeenKeys.size > 500) this._e2eeSeenKeys.clear();
+      this._e2eeSeenKeys.add(replayId);
+    }
+    this._e2eePeerLastTs?.set(data.fromUserId, Math.max(lastTs, data.timestamp));
+    const pqVerified = !!(wrappedObj?.v === 2 && data.pqSig && peer.pqSigningKey);
+    if (pqVerified) this._e2ee.setStrict(true);
     this._e2ee.setPeerCapable(data.fromUserId, true);
-    await this._e2ee.setPeerRecvKey(data.fromUserId, data.keyId, rawKey, true);
+    await this._e2ee.setPeerRecvKey(data.fromUserId, data.keyId, rawKey, true, pqVerified);
     this._updateVoiceE2eeBadge();
   }
   _updateVoiceE2eeBadge() {
     if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function') return;
-    const active = !!(this.inVoice && this._e2ee?.active);
     let badge = document.getElementById('voice-e2ee-badge');
+    if (!this.inVoice) {
+      if (badge) badge.style.display = 'none';
+      return;
+    }
     if (!badge) {
       const host = document.getElementById('voice-status-bar') || document.getElementById('voice-panel-header') || (typeof document.querySelector === 'function' ? document.querySelector('.voice-status-info') : null);
       if (!host) return;
       badge = document.createElement('span');
       badge.id = 'voice-e2ee-badge';
-      badge.style.cssText = 'font-size:0.7rem;padding:2px 6px;border-radius:999px;background:rgba(74,222,128,0.16);color:#4ade80;border:1px solid rgba(74,222,128,0.4);margin-left:6px;white-space:nowrap';
       host.appendChild(badge);
     }
-    badge.style.display = active ? 'inline-flex' : 'none';
-    badge.textContent = '🛡️ PQ E2EE';
-    badge.title = 'Voice & video frames encrypted end-to-end (SFrame AES-256-GCM, ML-KEM-1024 + ML-DSA-87 keyed)';
+    const baseStyle = 'font-size:0.7rem;padding:2px 6px;border-radius:999px;margin-left:6px;white-space:nowrap;display:inline-flex;';
+    const setStyle = (bg, color, border, text, title) => {
+      badge.style.cssText = `${baseStyle}background:${bg};color:${color};border:1px solid ${border}`;
+      badge.textContent = text;
+      badge.title = title;
+    };
+    if (this._callTransport === 'relay') {
+      if (this._e2eeRelayBlocked || this._voiceE2eeRequiresStrict(this.currentChannel)) {
+        setStyle('rgba(239,68,68,0.18)', '#f87171', 'rgba(239,68,68,0.45)', '⚠️ E2EE Unavailable (Relay)', 'Relayed voice calls cannot use post-quantum SFrame E2EE');
+      } else {
+        setStyle('rgba(148,163,184,0.16)', '#cbd5e1', 'rgba(148,163,184,0.4)', '🔓 Unencrypted (Relay)', 'Voice media is relayed without end-to-end SFrame encryption');
+      }
+      return;
+    }
+    if (this._e2ee?.blocked || this._e2eeKeyMismatch) {
+      setStyle('rgba(239,68,68,0.18)', '#f87171', 'rgba(239,68,68,0.45)', '⚠️ E2EE Key Mismatch', 'A call participant failed identity key pin verification; media encryption blocked');
+      return;
+    }
+    if (this._e2ee?.transformFailed) {
+      setStyle('rgba(239,68,68,0.18)', '#f87171', 'rgba(239,68,68,0.45)', '⚠️ E2EE Blocked', 'Media encryption transform failed to attach');
+      return;
+    }
+    if (this._e2ee?.pqActive) {
+      setStyle('rgba(74,222,128,0.16)', '#4ade80', 'rgba(74,222,128,0.4)', '🛡️ PQ E2EE', 'Voice & video frames encrypted end-to-end (SFrame AES-256-GCM, ML-KEM-1024 + ML-DSA-87 keyed & pin-verified)');
+      return;
+    }
+    if (this._e2ee?.active) {
+      setStyle('rgba(56,189,248,0.16)', '#38bdf8', 'rgba(56,189,248,0.4)', '🔐 E2EE (Classical)', 'Voice & video encrypted with classical P-256 SFrame keys (not post-quantum)');
+      return;
+    }
+    if (this._e2eeDowngraded || this._e2ee?.strict || this._voiceE2eeRequiresStrict(this.currentChannel)) {
+      setStyle('rgba(245,158,11,0.18)', '#fbbf24', 'rgba(245,158,11,0.45)', '⚠️ E2EE Pending/Downgraded', 'Waiting for verified post-quantum E2EE keys; unencrypted fallback blocked');
+      return;
+    }
+    setStyle('rgba(148,163,184,0.16)', '#cbd5e1', 'rgba(148,163,184,0.4)', '🔓 Unencrypted', 'Voice call is transport-encrypted only (not end-to-end SFrame encrypted)');
   }
 }
 

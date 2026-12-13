@@ -410,6 +410,9 @@ _listenSession() {
         if (resp.status === 401 || resp.status === 404) {
           // Token is stale or user row gone: same outcome as a socket
           // 'Invalid token' / 'Session expired'. Kick to login.
+          this.e2e?.lock?.();
+          this._e2eWrappingKey = null;
+          try { sessionStorage.removeItem('haven_e2e_wrap'); } catch {}
           this._clearChannelCodeMap();
           localStorage.removeItem('haven_token');
           localStorage.removeItem('haven_user');
@@ -832,6 +835,9 @@ _listenSession() {
     // They are NEVER transient, so we redirect to /login on the first one
     // instead of stranding the user on an empty channel list. (#5375)
     if (err.message === 'Invalid token' || err.message === 'Authentication required' || err.message === 'Session expired') {
+      this.e2e?.lock?.();
+      this._e2eWrappingKey = null;
+      try { sessionStorage.removeItem('haven_e2e_wrap'); } catch {}
       this._clearChannelCodeMap();
       localStorage.removeItem('haven_token');
       localStorage.removeItem('haven_user');
@@ -860,16 +866,23 @@ _listenSession() {
 
   // Password was changed on this or another session: force re-login
   this.socket.on('force-logout', (data) => {
+    const wipeSession = () => {
+      this.e2e?.lock?.();
+      this._e2eWrappingKey = null;
+      try { sessionStorage.removeItem('haven_e2e_wrap'); } catch {}
+      this._clearChannelCodeMap();
+      localStorage.removeItem('haven_token');
+      localStorage.removeItem('haven_user');
+      localStorage.removeItem('haven_sync_key');
+      window.location.href = '/';
+    };
     if (data && data.reason === 'password_changed') {
       // If WE just changed the password, skip the kick; we already have the fresh token
       if (this._justChangedPassword) {
         this._justChangedPassword = false;
         return;
       }
-      this._clearChannelCodeMap();
-      localStorage.removeItem('haven_token');
-      localStorage.removeItem('haven_user');
-      window.location.href = '/';
+      wipeSession();
     } else if (data && data.reason === 'sessions_revoked') {
       // We are the session that asked for this, so we already hold the fresh
       // token and stay put. Every other device gets sent back to the login page.
@@ -877,20 +890,14 @@ _listenSession() {
         this._justRevokedSessions = false;
         return;
       }
-      this._clearChannelCodeMap();
-      localStorage.removeItem('haven_token');
-      localStorage.removeItem('haven_user');
-      window.location.href = '/';
+      wipeSession();
     } else if (data && data.reason === 'totp_enabled') {
       // If WE just enabled TOTP, skip the kick; we already have the fresh token
       if (this._justEnabledTotp) {
         this._justEnabledTotp = false;
         return;
       }
-      this._clearChannelCodeMap();
-      localStorage.removeItem('haven_token');
-      localStorage.removeItem('haven_user');
-      window.location.href = '/';
+      wipeSession();
     }
   });
 

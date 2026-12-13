@@ -226,6 +226,8 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       if (channel.is_dm) {
         if (user.isGuest) throw new Error('Guests cannot send direct messages');
         if (!looksEncrypted(content) || isGroupEnvelope(content)) throw new Error('Direct messages must be end-to-end encrypted');
+      } else if (channel.encrypted) {
+        if (!isGroupEnvelope(content)) throw new Error('Encrypted channel messages must be end-to-end encrypted. Update Haven to send here.');
       }
 
       const permissions = createPermissions(tx);
@@ -233,7 +235,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       if (level === null) return null;
 
       let breakChain = 0;
-      if (!channel.is_dm) {
+      if (!channel.is_dm && !channel.encrypted) {
         const split = content.match(/^\/break\s+([\s\S]+)$/);
         if (split) {
           content = split[1];

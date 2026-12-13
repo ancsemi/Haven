@@ -28,13 +28,16 @@ async function makeUser(seedByte) {
 test('1:1 DM Hybrid P-256 + ML-KEM-1024 (v:4), self-decrypt, fk attachments, and PQ safety numbers', async () => {
   const alice = await makeUser(1);
   const bob = await makeUser(2);
-  const envStr = await alice.encrypt('Hello quantum-safe Haven!', 2, bob.publicKeyJwk, bob.pqPublicKeyB64);
+  const dmCtx = { channelId: 42, senderId: 1, recipientId: 2 };
+  const envStr = await alice.encrypt('Hello quantum-safe Haven!', 2, bob.publicKeyJwk, bob.pqPublicKeyB64, dmCtx);
   const env = JSON.parse(envStr);
   assert.equal(env.v, 4);
   assert.equal(Buffer.from(env.kem, 'base64').length, 1568);
   assert.equal(Buffer.from(env.sw, 'base64').length, 60);
-  assert.equal(await bob.decrypt(envStr, 1, alice.publicKeyJwk), 'Hello quantum-safe Haven!');
-  assert.equal(await alice.decrypt(envStr, 2, bob.publicKeyJwk), 'Hello quantum-safe Haven!');
+  assert.equal(await bob.decrypt(envStr, 1, alice.publicKeyJwk, { channelId: 42, senderId: 1, recipientId: 2, isSelf: false }), 'Hello quantum-safe Haven!');
+  assert.equal(await alice.decrypt(envStr, 2, bob.publicKeyJwk, { ...dmCtx, isSelf: true }), 'Hello quantum-safe Haven!');
+  assert.equal(await alice.decrypt(envStr, 2, bob.publicKeyJwk, { ...dmCtx, isSelf: false }), null);
+  assert.equal(await alice.decrypt(envStr, 2, bob.publicKeyJwk, { channelId: 99, senderId: 1, recipientId: 2, isSelf: true }), null);
   const badKem = Buffer.from(env.kem, 'base64');
   badKem[10] ^= 0xff;
   assert.equal(await bob.decrypt(JSON.stringify({ ...env, kem: badKem.toString('base64') }), 1, alice.publicKeyJwk), null);

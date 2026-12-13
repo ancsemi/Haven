@@ -151,6 +151,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         // Preserve packet order. In particular, mark-read must not overtake
         // the history read that precedes it in the browser's startup burst.
         queue = queue.then(async () => {
+          const payloadSize = args.reduce((acc, a) => acc + (typeof a === 'function' ? 0 : Buffer.byteLength(JSON.stringify(a) || '', 'utf8')), 0);
+          if (payloadSize > 64 * 1024) throw new Error('Payload too large');
           const now = Date.now();
           const history = (floods.get(socket.user.id) || []).filter(at => now - at < 10000);
           if (history.length >= 400) throw new Error('Too many requests');

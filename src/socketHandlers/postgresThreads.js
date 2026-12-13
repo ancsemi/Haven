@@ -16,6 +16,7 @@ const { postingSettings } = require('./postgresPosting');
 
 function checkThreadChannel(channel) {
   if (channel.is_dm) throw new Error('Threads are not available in DMs');
+  if (channel.encrypted) throw new Error('Threads are not available in encrypted channels');
   if (channel.is_forum || channel.is_group) throw new Error('This channel type is not available on this server yet');
 }
 

@@ -989,7 +989,7 @@ async _initE2E() {
         const savedKey = localStorage.getItem('haven_sync_key');
         if (savedKey) {
           this._e2eWrappingKey = savedKey;
-          if (this.e2e && !this.e2e._wrappingKeyCache) this.e2e._wrappingKeyCache = savedKey;
+          if (this.e2e && !this.e2e.pqReady && !this.e2e._wrappingKeyCache) this.e2e._wrappingKeyCache = savedKey;
         }
       } catch { /* storage blocked (private mode): keep the default */ }
     }
@@ -1098,7 +1098,7 @@ async _e2eSetupListeners() {
 
   if (!this._dmPqPublicKeys) this._dmPqPublicKeys = {};
   if (!this._dmPqSigningKeys) this._dmPqSigningKeys = {};
-  this.socket.on('public-key-result', (data) => {
+  this.socket.on('public-key-result', async (data) => {
     if (!data || !data.userId) return;
     if (!data.jwk) {
       this._e2eNoKey.add(data.userId);
@@ -1108,19 +1108,24 @@ async _e2eSetupListeners() {
     this._e2eNoKey.delete(data.userId);
     const oldKey = this._dmPublicKeys[data.userId];
     const changed = oldKey && (oldKey.x !== data.jwk.x || oldKey.y !== data.jwk.y);
-    const oldPq = this._dmPqPublicKeys[data.userId];
-    const pqChanged = !!(oldPq && data.pqPublicKey && oldPq !== data.pqPublicKey);
+    const oldPq = this._dmPqPublicKeys[data.userId] || null;
+    const nextPq = data.pqPublicKey || null;
+    const nextPqSign = data.pqSigningKey || null;
+    let pqPinStatus = 'none';
     if (data.userId !== this.user?.id) {
       this._e2ePinCheck(data.userId, data.jwk);
-      if (data.pqPublicKey) this._e2ePqPinCheck(data.userId, data.pqPublicKey, data.pqSigningKey || null);
+      pqPinStatus = await this._e2ePqPinCheck(data.userId, nextPq, nextPqSign);
     }
+    const pqChanged = !!(oldPq && oldPq !== nextPq) || pqPinStatus === 'changed' || pqPinStatus === 'downgraded';
     this._dmPublicKeys[data.userId] = data.jwk;
-    if (data.pqPublicKey) this._dmPqPublicKeys[data.userId] = data.pqPublicKey;
-    if (data.pqSigningKey) this._dmPqSigningKeys[data.userId] = data.pqSigningKey;
+    if (nextPq) this._dmPqPublicKeys[data.userId] = nextPq;
+    else delete this._dmPqPublicKeys[data.userId];
+    if (nextPqSign) this._dmPqSigningKeys[data.userId] = nextPqSign;
+    else delete this._dmPqSigningKeys[data.userId];
     this._updateE2EIndicator();
     if ((changed || pqChanged) && this.e2e) {
       this.e2e.clearSharedKey(data.userId);
-      console.warn(`[E2E] Partner ${data.userId} key changed, cache invalidated`);
+      console.warn(`[E2E] Partner ${data.userId} key changed (${pqPinStatus}), cache invalidated`);
       this._noteE2EKeyChange(data.userId);
     }
     this._retryDecryptForUser(data.userId);
@@ -1473,14 +1478,14 @@ _getE2EPartner() {
 _getE2EPartnerFor(code) {
   if (!this.e2e || !this.e2e.ready) return null;
   const ch = this.channels.find(c => c.code === code);
-  if (ch && ((ch.is_dm && ch.is_group) || ch.encrypted)) return { group: true, encrypted: !!ch.encrypted, code: ch.code, userId: null, publicKeyJwk: null, pqPublicKey: null, pqSigningKey: null };
+  if (ch && ((ch.is_dm && ch.is_group) || ch.encrypted)) return { group: true, encrypted: !!ch.encrypted, code: ch.code, channelId: ch.id, userId: null, publicKeyJwk: null, pqPublicKey: null, pqSigningKey: null };
   if (!ch || !ch.is_dm || !ch.dm_target) return null;
   const id = ch.dm_target.id;
   const jwk = this._dmPublicKeys[id];
   const self = ch.is_self_dm || id === this.user?.id;
   const pqPublicKey = self ? (this.e2e.pqPublicKeyB64 || null) : (this._dmPqPublicKeys?.[id] || null);
   const pqSigningKey = self ? (this.e2e.pqSigningKeyB64 || null) : (this._dmPqSigningKeys?.[id] || null);
-  return jwk ? { userId: id, publicKeyJwk: jwk, pqPublicKey, pqSigningKey } : null;
+  return jwk ? { userId: id, publicKeyJwk: jwk, pqPublicKey, pqSigningKey, channelId: ch.id, code: ch.code } : null;
 },
 _e2ePinStore() {
   return `haven_e2e_pins_${this.user?.id}`;
@@ -1509,24 +1514,67 @@ _e2ePqPinStore() {
 _e2ePqPins() {
   try { return JSON.parse(localStorage.getItem(this._e2ePqPinStore()) || '{}') || {}; } catch { return {}; }
 },
-_e2ePqPinSet(userId, pqPub, pqSign = null) {
+async _e2ePqPinFingerprint(keyB64) {
+  if (!keyB64 || typeof keyB64 !== 'string') return '';
+  if (!this._pqPinFpCache) this._pqPinFpCache = new Map();
+  if (this._pqPinFpCache.has(keyB64)) return this._pqPinFpCache.get(keyB64);
+  let fp;
+  if (typeof HavenGroupCrypto !== 'undefined' && typeof HavenGroupCrypto.pqKeyFingerprint === 'function') {
+    fp = await HavenGroupCrypto.pqKeyFingerprint(keyB64);
+  } else {
+    let bytes;
+    if (this.e2e?._fromB64) bytes = this.e2e._fromB64(keyB64);
+    else if (typeof Buffer !== 'undefined') bytes = new Uint8Array(Buffer.from(keyB64, 'base64'));
+    else {
+      const bin = atob(keyB64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    }
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    fp = 'sha256:' + Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  if (this._pqPinFpCache.size > 500) this._pqPinFpCache.clear();
+  this._pqPinFpCache.set(keyB64, fp);
+  return fp;
+},
+_e2ePqPinMatches(stored, keyB64, fullFp) {
+  if (!stored || !keyB64) return { match: false, legacy: false };
+  if (stored.startsWith('sha256:')) return { match: stored === fullFp, legacy: false };
+  return { match: stored === keyB64.slice(0, 64), legacy: true };
+},
+async _e2ePqPinSet(userId, pqPub, pqSign = undefined) {
   if (!pqPub) return;
   try {
     const pins = this._e2ePqPins();
     const prev = pins[userId] || '';
-    const keepSign = pqSign || (prev.includes('|') ? prev.split('|')[1] : '');
-    pins[userId] = `${pqPub.slice(0, 64)}|${keepSign.slice(0, 64)}`;
+    const prevSign = prev.includes('|') ? prev.split('|')[1] : '';
+    const kemFp = await this._e2ePqPinFingerprint(pqPub);
+    const dsaFp = pqSign === undefined ? prevSign : (pqSign ? await this._e2ePqPinFingerprint(pqSign) : '');
+    pins[userId] = `${kemFp}|${dsaFp}`;
     localStorage.setItem(this._e2ePqPinStore(), JSON.stringify(pins));
   } catch {}
 },
-_e2ePqPinCheck(userId, pqPub, pqSign = null) {
-  if (!pqPub) return 'none';
+async _e2ePqPinCheck(userId, pqPub, pqSign = undefined) {
   const pinned = this._e2ePqPins()[userId];
-  if (!pinned) { this._e2ePqPinSet(userId, pqPub, pqSign); return 'new'; }
-  const [pKem, pDsa] = pinned.split('|');
-  if (pKem !== pqPub.slice(0, 64)) return 'changed';
-  if (pqSign && pDsa && pDsa !== pqSign.slice(0, 64)) return 'changed';
-  if (pqSign && !pDsa) this._e2ePqPinSet(userId, pqPub, pqSign);
+  if (!pqPub) return pinned ? 'downgraded' : 'none';
+  if (!pinned) { await this._e2ePqPinSet(userId, pqPub, pqSign || null); return 'new'; }
+  const [pKem, pDsa = ''] = pinned.split('|');
+  const kemFp = await this._e2ePqPinFingerprint(pqPub);
+  const kemRes = this._e2ePqPinMatches(pKem, pqPub, kemFp);
+  if (!kemRes.match) return 'changed';
+  let needsUpgrade = kemRes.legacy;
+  if (pDsa) {
+    if (pqSign === null) return 'downgraded';
+    if (typeof pqSign === 'string' && pqSign) {
+      const dsaFp = await this._e2ePqPinFingerprint(pqSign);
+      const dsaRes = this._e2ePqPinMatches(pDsa, pqSign, dsaFp);
+      if (!dsaRes.match) return 'changed';
+      if (dsaRes.legacy) needsUpgrade = true;
+    }
+  } else if (typeof pqSign === 'string' && pqSign) {
+    needsUpgrade = true;
+  }
+  if (needsUpgrade) await this._e2ePqPinSet(userId, pqPub, pqSign);
   return 'same';
 },
 _e2eSupported() {
@@ -1557,14 +1605,31 @@ async _dmSendGateAsk(ch) {
         if (!this._dmPqPublicKeys) this._dmPqPublicKeys = {};
         if (!this._dmPqSigningKeys) this._dmPqSigningKeys = {};
         if (res.pqPublicKey) this._dmPqPublicKeys[partnerId] = res.pqPublicKey;
+        else delete this._dmPqPublicKeys[partnerId];
         if (res.pqSigningKey) this._dmPqSigningKeys[partnerId] = res.pqSigningKey;
+        else delete this._dmPqSigningKeys[partnerId];
         partner = this._getE2EPartnerFor(code);
       }
     } catch {}
   }
   if (partner) {
     const klassChanged = !self && this._e2ePinCheck(partnerId, partner.publicKeyJwk) === 'changed';
-    const pqChanged = !self && partner.pqPublicKey && this._e2ePqPinCheck(partnerId, partner.pqPublicKey, partner.pqSigningKey) === 'changed';
+    const pqPin = !self ? await this._e2ePqPinCheck(partnerId, partner.pqPublicKey || null, partner.pqSigningKey || null) : 'none';
+    if (pqPin === 'downgraded') {
+      this._noteE2EKeyChange(partnerId);
+      this._updateE2EIndicator();
+      const choice = await this._askChoice(
+        'Post-Quantum Encryption Downgrade Blocked',
+        `${name} previously had a verified post-quantum encryption key, but the server is no longer providing one. Sending was blocked to protect against a downgrade attack.`,
+        [
+          { id: 'cancel', label: t('modals.common.cancel') },
+          { id: 'verify', label: t('platform.e2e.key_changed_verify') },
+        ]
+      );
+      if (choice === 'verify') this._showE2EVerification(code);
+      return null;
+    }
+    const pqChanged = pqPin === 'changed';
     if (!klassChanged && !pqChanged) return { partner };
     const choice = await this._askChoice(
       t('platform.e2e.key_changed_title', { name }),
@@ -1578,7 +1643,7 @@ async _dmSendGateAsk(ch) {
     if (choice === 'verify') this._showE2EVerification(code);
     if (choice !== 'trust') return null;
     this._e2ePinSet(partnerId, partner.publicKeyJwk);
-    if (partner.pqPublicKey) this._e2ePqPinSet(partnerId, partner.pqPublicKey, partner.pqSigningKey);
+    if (partner.pqPublicKey) await this._e2ePqPinSet(partnerId, partner.pqPublicKey, partner.pqSigningKey || null);
     this._updateE2EIndicator();
     return { partner };
   }
@@ -1604,7 +1669,7 @@ _noteE2EKeyChange(userId) {
   if (!ch) return;
   this._e2eKeyNotices.set(userId, t('platform.e2e.partner_keys_changed', { name: ch.dm_target.username, date: this._fmtDateTime(new Date()) }));
 },
-_updateE2EIndicator() {
+async _updateE2EIndicator() {
   const btn = document.getElementById('e2e-menu-btn');
   const ch = this.channels?.find(c => c.code === this.currentChannel);
   if (!btn || !ch) return;
@@ -1622,17 +1687,21 @@ _updateE2EIndicator() {
   const name = ch.dm_target.username;
   const jwk = this._dmPublicKeys[id];
   const self = ch.is_self_dm || id === this.user?.id;
-  const pqPub = self ? this.e2e?.pqPublicKeyB64 : this._dmPqPublicKeys?.[id];
+  const pqPub = self ? this.e2e?.pqPublicKeyB64 : (this._dmPqPublicKeys?.[id] || null);
+  const pqSign = self ? this.e2e?.pqSigningKeyB64 : (this._dmPqSigningKeys?.[id] || null);
   const pqActive = !!(this.e2e?.pqReady && pqPub);
   const pinned = jwk && !self ? this._e2ePins()[id] : null;
-  const pqChanged = !self && pqPub && this._e2ePqPinCheck(id, pqPub, this._dmPqSigningKeys?.[id]) === 'changed';
+  const pqPin = !self && jwk ? await this._e2ePqPinCheck(id, pqPub, pqSign) : 'none';
+  if (this.currentChannel !== ch.code) return;
+  const pqAlert = pqPin === 'changed' || pqPin === 'downgraded';
   let icon = pqActive ? '🛡️' : '🔐', off = false, changed = false, title = pqActive ? 'Post-Quantum E2EE (P-256 + ML-KEM-1024)' : t('platform.e2e.status_on');
   if (!this._e2eSupported()) {
     icon = '🔓'; off = true; title = t('platform.e2e.status_off_unsupported');
   } else if (!this.e2e?.ready) {
     icon = '🔓'; off = true; title = t('platform.e2e.status_off_locked');
-  } else if ((pinned && pinned !== this._e2ePinFingerprint(jwk)) || pqChanged) {
-    icon = '⚠️'; changed = true; title = t('platform.e2e.status_changed', { name });
+  } else if ((pinned && pinned !== this._e2ePinFingerprint(jwk)) || pqAlert) {
+    icon = '⚠️'; changed = true;
+    title = pqPin === 'downgraded' ? `${name}'s post-quantum encryption key is missing (downgrade blocked)` : t('platform.e2e.status_changed', { name });
     this._noteE2EKeyChange(id);
   } else if (!jwk && this._e2eNoKey.has(id)) {
     icon = '🔓'; off = true; title = t('platform.e2e.status_off_no_key', { name });
@@ -1666,8 +1735,10 @@ async _fetchDMPartnerKey(channel) {
   if (!this._dmPqPublicKeys) this._dmPqPublicKeys = {};
   if (!this._dmPqSigningKeys) this._dmPqSigningKeys = {};
   if (res.pqPublicKey) this._dmPqPublicKeys[partnerId] = res.pqPublicKey;
+  else delete this._dmPqPublicKeys[partnerId];
   if (res.pqSigningKey) this._dmPqSigningKeys[partnerId] = res.pqSigningKey;
-  this._updateE2EIndicator();
+  else delete this._dmPqSigningKeys[partnerId];
+  await this._updateE2EIndicator();
 },
 async _showE2EVerification(channelCode = this.currentChannel) {
   const partner = this._getE2EPartnerFor(channelCode);
@@ -1878,21 +1949,29 @@ async _decryptMessages(messages, channelCode = null) {
   const partnerJwk = this._dmPublicKeys[partnerId];
 
   for (const msg of messages) {
-    if (HavenE2E.isEncrypted(msg.content)) {
+    const env = typeof HavenE2E.parseEnvelope === 'function' ? HavenE2E.parseEnvelope(msg.content) : (HavenE2E.isEncrypted(msg.content) ? (() => { try { return JSON.parse(msg.content); } catch { return null; } })() : null);
+    if (env) {
       if (!partnerJwk) {
         msg.content = t('platform.e2e.waiting_for_key');
         msg._e2e = true;
+        msg._pqVerified = false;
         continue;
       }
-      const isV4 = msg.content.includes('"v":4');
-      const plain = await this.e2e.decrypt(msg.content, partnerId, partnerJwk);
+      const isSelf = msg.user_id != null && this.user?.id != null && Number(msg.user_id) === Number(this.user.id);
+      const plain = await this.e2e.decrypt(msg.content, partnerId, partnerJwk, {
+        channelId: ch.id,
+        senderId: msg.user_id,
+        recipientId: partnerId,
+        isSelf,
+      });
       if (plain !== null) {
         msg.content = plain;
         msg._e2e = true;
-        if (isV4) msg._pqVerified = true;
+        msg._pqVerified = env.v === 4;
       } else {
         msg.content = t('platform.e2e.unable_to_decrypt');
         msg._e2e = true;
+        msg._pqVerified = false;
       }
     }
     // This is the only place the attachment URLs of an encrypted DM are ever
@@ -1904,7 +1983,13 @@ async _decryptMessages(messages, channelCode = null) {
       if (!partnerJwk) {
         msg.replyContext.content = t('platform.e2e.waiting_for_key');
       } else {
-        const rplain = await this.e2e.decrypt(msg.replyContext.content, partnerId, partnerJwk);
+        const replySelf = msg.replyContext.user_id != null && this.user?.id != null && Number(msg.replyContext.user_id) === Number(this.user.id);
+        const rplain = await this.e2e.decrypt(msg.replyContext.content, partnerId, partnerJwk, {
+          channelId: ch.id,
+          senderId: msg.replyContext.user_id,
+          recipientId: partnerId,
+          isSelf: replySelf,
+        });
         msg.replyContext.content = rplain !== null ? rplain : t('platform.e2e.unable_to_decrypt');
       }
     }

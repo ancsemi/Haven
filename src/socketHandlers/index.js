@@ -683,6 +683,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     }
     if (room.size === 0) {
       voiceUsers.delete(code);
+      state.voiceSessionNonces?.delete(code);
       activeMusic.delete(code);
       syncMusicActivity(code);
       musicQueues.delete(code);
@@ -1181,6 +1182,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     }
 
     if (voiceRoom.size === 0) {
+      state.voiceSessionNonces?.delete(code);
       let tempChannel = null;
       try {
         tempChannel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_temp_voice = 1').get(code);
@@ -2452,6 +2454,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       // but each one is sent on to everyone in the call, so each socket gets
       // a ceiling of its own.
       voiceSpeaking: { max: 100, windowMs: 10000 },
+      voiceE2eeKey: { max: 40, windowMs: 10000 },
       webcamLifecycle: { max: 20, windowMs: 10000 },
       // Each click on a bot's button is a request to the bot's own server.
       botInteraction: { max: 10, windowMs: 10000 },
@@ -2474,8 +2477,45 @@ function setupSocketHandlers(io, db, opts = {}) {
       return false;
     }
 
+    const NON_EPOCH_MAX_BYTES = 64 * 1024;
+    function exceedsPayloadLimit(args, limit) {
+      let bytes = 0;
+      const seen = new Set();
+      const stack = [];
+      for (let i = 0; i < args.length; i++) stack.push(args[i]);
+      while (stack.length) {
+        const v = stack.pop();
+        if (v == null || typeof v === 'function') continue;
+        if (typeof v === 'string') {
+          bytes += Buffer.byteLength(v, 'utf8');
+        } else if (Buffer.isBuffer(v) || ArrayBuffer.isView(v)) {
+          bytes += v.byteLength;
+        } else if (v instanceof ArrayBuffer) {
+          bytes += v.byteLength;
+        } else if (typeof v === 'number' || typeof v === 'boolean') {
+          bytes += 8;
+        } else if (typeof v === 'object') {
+          if (seen.has(v)) continue;
+          seen.add(v);
+          if (Array.isArray(v)) {
+            bytes += 2 + v.length * 2;
+            for (let i = 0; i < v.length; i++) stack.push(v[i]);
+          } else {
+            const keys = Object.keys(v);
+            bytes += 2 + keys.length * 4;
+            for (let i = 0; i < keys.length; i++) {
+              bytes += Buffer.byteLength(keys[i], 'utf8');
+              stack.push(v[keys[i]]);
+            }
+          }
+        }
+        if (bytes > limit) return true;
+      }
+      return false;
+    }
+
     const FLOOD_EXEMPT = new Set([
-      'voice-offer', 'voice-answer', 'voice-ice-candidate', 'voice-e2ee-key',
+      'voice-offer', 'voice-answer', 'voice-ice-candidate',
       // A relayed call's setup: a burst of these when joining a big call,
       // each checked against the caller being in that call.
       ...registerVoiceRelay.RELAY_EVENTS,
@@ -2516,10 +2556,17 @@ function setupSocketHandlers(io, db, opts = {}) {
         const callback = packet[packet.length - 1];
         if (typeof callback === 'function') callback({ ok: false, error });
       };
+      if (eventName !== 'publish-group-epoch' && exceedsPayloadLimit(packet.slice(1), NON_EPOCH_MAX_BYTES)) {
+        return acknowledgeFlood('payload_too_large');
+      }
       if (PRESENCE_ACTIVE_EVENTS.has(eventName)) touchPresenceActivity(socket.user.id);
       if (eventName === 'screen-share-stopped') return next();
       if (eventName === 'voice-speaking') {
         if (floodCheck('voiceSpeaking', socket.id)) return;
+        return next();
+      }
+      if (eventName === 'voice-e2ee-key') {
+        if (floodCheck('voiceE2eeKey', socket.id)) return acknowledgeFlood('rate_limited');
         return next();
       }
       if (eventName === 'webcam-started' || eventName === 'webcam-stopped') {

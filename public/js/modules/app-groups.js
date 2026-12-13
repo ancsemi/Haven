@@ -203,9 +203,14 @@ async _groupOpenEpochKey(code, k, roster) {
     return null;
   }
   const wrapperPq = this._groupPqPublicKey(k.wrappedBy, roster);
-  if (k.wrappedBy !== me && wrapperPq && this._e2ePqPinCheck?.(k.wrappedBy, wrapperPq) === 'changed') {
-    this._groupNoteChange(code, k.wrappedBy);
-    return null;
+  const wrapperMember = roster?.members?.find(x => x.id === k.wrappedBy);
+  const wrapperPqSign = k.wrappedBy === me ? (this.e2e?.pqSigningKeyB64 || null) : (wrapperMember?.pqSigningKey || this._dmPqSigningKeys?.[k.wrappedBy] || null);
+  if (k.wrappedBy !== me && this._e2ePqPinCheck) {
+    const pqWrapPin = await this._e2ePqPinCheck(k.wrappedBy, wrapperPq || null, wrapperPqSign || null);
+    if (pqWrapPin === 'changed' || pqWrapPin === 'downgraded') {
+      this._groupNoteChange(code, k.wrappedBy);
+      return null;
+    }
   }
   const pqOpts = this.e2e.pqReady && typeof this.e2e.pairKeyRaw === 'function'
     ? { ssEcdh: await this.e2e.pairKeyRaw(k.wrappedBy, wrapperJwk), myPqSecretKey: this.e2e.pqKemSecretKey, myPqPublicKey: this.e2e.pqKemPublicKey }
@@ -228,8 +233,14 @@ async _groupOpenEpochKey(code, k, roster) {
     return null;
   }
   const pubPqKeys = await this._groupPqSignerKeys(k.publishedBy);
-  const hasPinnedPq = !!(this._pqSigPins()[k.publishedBy]?.length || pubPqKeys.length);
-  if (k.pqSig || (hasPinnedPq && k.pqRosterDigest)) {
+  const hasPinnedPq = !!(this._pqSigPins()[k.publishedBy]?.length || this._e2ePqPins?.()[k.publishedBy]);
+  const pubInRollHasPq = roll.some(m => m.id === k.publishedBy && (m.pqSigningKey || m.pqPublicKey));
+  const requirePqEpoch = !!(k.pqSig || k.pqRosterDigest || hasPinnedPq || pubPqKeys.length || pubInRollHasPq);
+  if (requirePqEpoch) {
+    if (!k.pqSig || !k.pqRosterDigest) {
+      console.warn(`[Groups] refused the key for epoch ${k.epoch}: missing post-quantum epoch signature`);
+      return null;
+    }
     const expectedPqDigest = await HavenGroupCrypto.pqRosterDigest(roll);
     if (k.pqRosterDigest !== expectedPqDigest) {
       console.warn(`[Groups] refused the key for epoch ${k.epoch}: PQ roster digest mismatch`);
@@ -282,9 +293,12 @@ async _groupRotate(code, attempt = 0) {
       this._groupNoteChange(code, m.id);
       return false;
     }
-    if (!mine && pqPub && this._e2ePqPinCheck?.(m.id, pqPub, pqSign) === 'changed') {
-      this._groupNoteChange(code, m.id);
-      return false;
+    if (!mine && this._e2ePqPinCheck) {
+      const pqPin = await this._e2ePqPinCheck(m.id, pqPub, pqSign);
+      if (pqPin === 'changed' || pqPin === 'downgraded') {
+        this._groupNoteChange(code, m.id);
+        return false;
+      }
     }
     const wrappedKey = (pqPub && this.e2e.pqReady && typeof this.e2e.pairKeyRaw === 'function')
       ? await HavenGroupCrypto.wrapEpochKeyPQ(epochKey, await this.e2e.pairKeyRaw(m.id, jwk), pqPub)
@@ -345,8 +359,10 @@ async _groupRewrap(d) {
   const r = await this._groupReq('get-public-key', { userId: d.userId }, { 'public-key-result': x => x.userId === d.userId });
   const jwk = r?.data?.jwk;
   const pqPub = r?.data?.pqPublicKey || null;
+  const pqSign = r?.data?.pqSigningKey || null;
   if (!jwk) return;
-  if (this._e2ePinCheck(d.userId, jwk) === 'changed' || (pqPub && this._e2ePqPinCheck?.(d.userId, pqPub) === 'changed')) {
+  const pqPin = this._e2ePqPinCheck ? await this._e2ePqPinCheck(d.userId, pqPub, pqSign) : 'none';
+  if (this._e2ePinCheck(d.userId, jwk) === 'changed' || pqPin === 'changed' || pqPin === 'downgraded') {
     st.pendingRewraps.set(d.userId, d);
     this._groupNoteChange(d.code, d.userId);
     return;
@@ -417,7 +433,7 @@ async _groupVerifyBy(userId, check) {
 },
 async _groupVerifyPqBy(userId, check) {
   const run = async () => {
-    const { accepted, unaccepted } = this._groupPartitionPqSigners(userId, await this._groupPqSignerKeys(userId));
+    const { accepted, unaccepted } = await this._groupPartitionPqSigners(userId, await this._groupPqSignerKeys(userId));
     for (const pk of accepted) if (await check(pk)) return 'ok';
     for (const pk of unaccepted) if (await check(pk)) return 'changed';
     return 'bad';
@@ -460,9 +476,24 @@ _pqSigPins() {
   this._pqSigPinCache = { store, pins };
   return pins;
 },
-_pqSigPinAdd(userId, keys) {
+async _pqSigKeyFingerprint(keyB64) {
+  if (!keyB64 || typeof keyB64 !== 'string') return '';
+  if (typeof this._e2ePqPinFingerprint === 'function') return this._e2ePqPinFingerprint(keyB64);
+  if (typeof HavenGroupCrypto !== 'undefined' && typeof HavenGroupCrypto.pqKeyFingerprint === 'function') {
+    return HavenGroupCrypto.pqKeyFingerprint(keyB64);
+  }
+  const bytes = typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(keyB64, 'base64')) : Uint8Array.from(atob(keyB64), c => c.charCodeAt(0));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return 'sha256:' + Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+},
+async _pqSigPinAdd(userId, keys) {
   const pins = this._pqSigPins();
-  pins[userId] = [...new Set([...(pins[userId] || []), ...keys.map(k => k.slice(0, 64))])];
+  const fps = [];
+  for (const k of keys) {
+    const fp = await this._pqSigKeyFingerprint(k);
+    if (fp) fps.push(fp);
+  }
+  pins[userId] = [...new Set([...(pins[userId] || []), ...fps])];
   try { localStorage.setItem(this._pqSigPinStore(), JSON.stringify(pins)); } catch {}
 },
 _groupPartitionSigners(userId, keys) {
@@ -476,16 +507,37 @@ _groupPartitionSigners(userId, keys) {
   if (own) ok.add(`${own.x}.${own.y}`);
   return { accepted: keys.filter(k => ok.has(`${k.x}.${k.y}`)), unaccepted: keys.filter(k => !ok.has(`${k.x}.${k.y}`)) };
 },
-_groupPartitionPqSigners(userId, keys) {
+async _groupPartitionPqSigners(userId, keys) {
   const pinned = this._pqSigPins()[userId];
   if (!pinned || !pinned.length) {
-    if (keys.length) this._pqSigPinAdd(userId, keys);
+    if (keys.length) await this._pqSigPinAdd(userId, keys);
     return { accepted: keys, unaccepted: [] };
   }
-  const ok = new Set(pinned);
+  const fullPins = new Set(pinned.filter(p => typeof p === 'string' && p.startsWith('sha256:')));
+  const legacyPins = new Set(pinned.filter(p => typeof p === 'string' && !p.startsWith('sha256:')));
   const own = userId === this.user?.id && this.e2e?.pqSigningKeyB64;
-  if (own) ok.add(own.slice(0, 64));
-  return { accepted: keys.filter(k => ok.has(k.slice(0, 64))), unaccepted: keys.filter(k => !ok.has(k.slice(0, 64))) };
+  if (own) fullPins.add(await this._pqSigKeyFingerprint(own));
+  const accepted = [];
+  const unaccepted = [];
+  const upgraded = [];
+  for (const k of keys) {
+    const fp = await this._pqSigKeyFingerprint(k);
+    if (fullPins.has(fp)) {
+      accepted.push(k);
+    } else if (legacyPins.has(k.slice(0, 64))) {
+      accepted.push(k);
+      upgraded.push({ legacy: k.slice(0, 64), fp });
+    } else {
+      unaccepted.push(k);
+    }
+  }
+  if (upgraded.length) {
+    const pins = this._pqSigPins();
+    const drop = new Set(upgraded.map(u => u.legacy));
+    pins[userId] = [...new Set([...(pins[userId] || []).filter(p => !drop.has(p)), ...upgraded.map(u => u.fp)])];
+    try { localStorage.setItem(this._pqSigPinStore(), JSON.stringify(pins)); } catch {}
+  }
+  return { accepted, unaccepted };
 },
 async _groupDecrypt(code, content, senderId, msgId = 0) {
   const st = this._groupState(code);
@@ -509,15 +561,17 @@ async _groupDecrypt(code, content, senderId, msgId = 0) {
   if (verdict === 'ok') r = opened;
   else if (verdict === 'changed') { r = { ok: false, plaintext: null, reason: 'signer-changed' }; this._groupNoteChange(code, senderId); }
   if (r.ok) {
+    const pinnedPq = this._pqSigPins()[senderId];
+    const hasPinnedPq = !!(pinnedPq?.length || this._e2ePqPins?.()[senderId]);
     const pqKeys = await this._groupPqSignerKeys(senderId);
-    const hasPqIdentity = !!(this._pqSigPins()[senderId]?.length || pqKeys.length);
+    const hasPqIdentity = hasPinnedPq || pqKeys.length > 0;
     if (env.pqSig) {
       const fields = { channelId, epoch: env.e, senderId, prev: env.prev, iv: env.iv, ct: env.ct };
       const pqVerdict = await this._groupVerifyPqBy(senderId, pk => HavenGroupCrypto.verifyPQ(pk, env.pqSig, fields));
       if (pqVerdict === 'ok') r.pqVerified = true;
       else if (pqVerdict === 'changed') { r = { ok: false, plaintext: null, reason: 'signer-changed' }; this._groupNoteChange(code, senderId); }
       else r = { ok: false, plaintext: null, reason: 'bad-pq-signature' };
-    } else if (hasPqIdentity && st.roster?.members?.some(m => m.id === senderId && m.pqSigningKey)) {
+    } else if (hasPqIdentity) {
       r = { ok: false, plaintext: null, reason: 'pq-downgrade' };
     }
   }
@@ -621,13 +675,13 @@ async _groupTrustKeys(userId) {
     ? await this.e2e.requestPartnerKeys(this.socket, userId)
     : { jwk: await this.e2e.requestPartnerKey(this.socket, userId), pqPublicKey: null, pqSigningKey: null };
   if (res.jwk) this._e2ePinSet(userId, res.jwk);
-  if (res.pqPublicKey) this._e2ePqPinSet?.(userId, res.pqPublicKey, res.pqSigningKey);
+  if (res.pqPublicKey && this._e2ePqPinSet) await this._e2ePqPinSet(userId, res.pqPublicKey, res.pqSigningKey || null);
   this._signerKeys?.delete(userId);
   this._pqSignerKeys?.delete(userId);
   const keys = await this._groupSignerKeys(userId);
   if (keys.length) this._sigPinAdd(userId, keys);
   const pqKeys = await this._groupPqSignerKeys(userId);
-  if (pqKeys.length) this._pqSigPinAdd(userId, pqKeys);
+  if (pqKeys.length) await this._pqSigPinAdd(userId, pqKeys);
 },
 async _groupSendGate(code) {
   const failed = (err) => {
@@ -658,10 +712,25 @@ _groupRerender(code) {
   if (this._activeDMPip === code) this._openDMPiP?.(code);
 },
 _e2eEncryptText(partner, text) {
-  return partner.group ? this._groupEncrypt(partner.code, text) : this.e2e.encrypt(text, partner.userId, partner.publicKeyJwk, partner.pqPublicKey || null);
+  if (partner.group) return this._groupEncrypt(partner.code, text);
+  const chId = partner.channelId ?? this.channels?.find(c => c.code === partner.code)?.id ?? '';
+  return this.e2e.encrypt(text, partner.userId, partner.publicKeyJwk, partner.pqPublicKey || null, {
+    channelId: chId,
+    senderId: this.user?.id ?? '',
+    recipientId: partner.userId,
+  });
 },
 async _e2eDecryptText(partner, content, senderId) {
-  if (!partner.group) return this.e2e.decrypt(content, partner.userId, partner.publicKeyJwk);
+  if (!partner.group) {
+    const chId = partner.channelId ?? this.channels?.find(c => c.code === partner.code)?.id ?? '';
+    const isSelf = senderId != null && this.user?.id != null && Number(senderId) === Number(this.user.id);
+    return this.e2e.decrypt(content, partner.userId, partner.publicKeyJwk, {
+      channelId: chId,
+      senderId: senderId ?? '',
+      recipientId: partner.userId,
+      isSelf,
+    });
+  }
   const r = await this._groupDecrypt(partner.code, content, senderId);
   return r.ok ? r.plaintext : null;
 },

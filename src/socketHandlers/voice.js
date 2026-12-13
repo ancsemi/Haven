@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const { isString, isInt } = require('./helpers');
 
 module.exports = function register(socket, ctx) {
@@ -12,6 +13,20 @@ module.exports = function register(socket, ctx) {
           streamViewers, pendingTempDelete,
           pendingVoiceLeave } = state;
   const activeWebcamStreamIds = state.activeWebcamStreamIds || (state.activeWebcamStreamIds = new Map());
+  const voiceSessionNonces = state.voiceSessionNonces || (state.voiceSessionNonces = new Map());
+  const voiceKeyTimes = [];
+  const VOICE_E2EE_KEY_MAX = 40;
+  const VOICE_E2EE_KEY_WINDOW_MS = 10000;
+  const ensureVoiceSessionNonce = (code) => {
+    const room = voiceUsers.get(code);
+    if (!room || room.size === 0 || !voiceSessionNonces.has(code)) {
+      const nonce = crypto.randomBytes(16).toString('hex');
+      voiceSessionNonces.set(code, nonce);
+      return nonce;
+    }
+    return voiceSessionNonces.get(code);
+  };
+  const sanitizeVoiceNonce = (v) => (typeof v === 'string' && /^[a-f0-9]{16,64}$/i.test(v) ? v : null);
 
   // Direct (peer to peer) or through the voice relay. Settled by whoever
   // starts the call and kept until it empties (see src/voiceRelay).
@@ -77,6 +92,7 @@ module.exports = function register(socket, ctx) {
     // still reached directly, even inside a relayed call.
     relayCapable: !!user.relayCapable,
     voiceE2ee: !!user.voiceE2ee,
+    ...(user.voiceNonce ? { voiceNonce: user.voiceNonce } : {}),
   });
 
   function sendCurrentBotAudio(code) {
@@ -160,6 +176,7 @@ module.exports = function register(socket, ctx) {
     if (!data || typeof data !== 'object') return;
     socket.relayCapable = data.relay === 1;
     socket.voiceE2ee = !!data.voiceE2ee;
+    socket.voiceNonce = sanitizeVoiceNonce(data.voiceNonce);
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
 
@@ -269,6 +286,7 @@ module.exports = function register(socket, ctx) {
     }
 
     // Re-create the map if handleVoiceLeave cleaned it up (last user left)
+    const voiceSessionNonce = ensureVoiceSessionNonce(code);
     if (!voiceUsers.has(code)) voiceUsers.set(code, new Map());
 
     socket.join(`voice:${code}`);
@@ -284,6 +302,7 @@ module.exports = function register(socket, ctx) {
       isDeafened: false,
       relayCapable: !!socket.relayCapable,
       voiceE2ee: !!(data && data.voiceE2ee),
+      voiceNonce: socket.voiceNonce || null,
     });
 
     voiceLastActivity.set(socket.user.id, Date.now());
@@ -293,6 +312,7 @@ module.exports = function register(socket, ctx) {
       users: existingUsers.map(serializeVoicePeer),
       voiceBitrate: vchSettings ? (vchSettings.voice_bitrate || 0) : 0,
       transport: callKind(code, existingUsers.some(u => !u.isBot)),
+      voiceSessionNonce,
     });
 
     existingUsers.forEach(u => {
@@ -416,10 +436,16 @@ module.exports = function register(socket, ctx) {
 
   socket.on('voice-e2ee-key', (data) => {
     if (!data || typeof data !== 'object') return;
+    const now = Date.now();
+    while (voiceKeyTimes.length && now - voiceKeyTimes[0] >= VOICE_E2EE_KEY_WINDOW_MS) voiceKeyTimes.shift();
+    if (voiceKeyTimes.length >= VOICE_E2EE_KEY_MAX) return;
+    voiceKeyTimes.push(now);
     const code = typeof data.channelCode === 'string' ? data.channelCode.trim() : '';
-    if (!isString(code, 8, 8) || !isInt(data.targetUserId) || !isInt(data.keyId) || data.keyId < 0 || data.keyId > 255) return;
+    if (!isString(code, 8, 8) || !isInt(data.targetUserId) || data.targetUserId === socket.user.id || !isInt(data.keyId) || data.keyId < 0 || data.keyId > 255) return;
     if (!isString(data.wrapped, 1, 6144) || !isString(data.sig, 1, 512)) return;
     if (data.pqSig != null && !isString(data.pqSig, 1, 6400)) return;
+    if (data.sessionNonce != null && !isString(data.sessionNonce, 1, 160)) return;
+    if (data.timestamp != null && (!Number.isSafeInteger(data.timestamp) || data.timestamp < 0)) return;
     const room = voiceUsers.get(code);
     if (!room || !room.has(socket.user.id)) return;
     const target = room.get(data.targetUserId);
@@ -431,6 +457,8 @@ module.exports = function register(socket, ctx) {
         wrapped: data.wrapped,
         sig: data.sig,
         pqSig: data.pqSig || null,
+        sessionNonce: data.sessionNonce || null,
+        timestamp: data.timestamp ?? null,
       });
     }
   });
@@ -822,6 +850,7 @@ module.exports = function register(socket, ctx) {
               pendingVoiceLeave.delete(pendingKey);
               console.log(`[VoiceDiag] PROACTIVE HEAL cancelled pending grace eviction for ${socket.user.username} on ${code}`);
             }
+            const healSessionNonce = ensureVoiceSessionNonce(code);
             if (!voiceUsers.has(code)) voiceUsers.set(code, new Map());
             socket.join(`voice:${code}`);
             voiceUsers.get(code).set(socket.user.id, {
@@ -832,6 +861,7 @@ module.exports = function register(socket, ctx) {
               isDeafened: false,
               relayCapable: !!socket.relayCapable,
               voiceE2ee: data.voiceE2ee !== undefined ? !!data.voiceE2ee : !!socket.voiceE2ee,
+              voiceNonce: sanitizeVoiceNonce(data.voiceNonce) || socket.voiceNonce || null,
             });
             voiceLastActivity.set(socket.user.id, Date.now());
             console.log(`[VoiceDiag] PROACTIVE HEAL added ${socket.user.username} (id=${socket.user.id}) to voiceUsers[${code}]. Broadcasting to peers + sending voice-existing-users.`);
@@ -844,6 +874,7 @@ module.exports = function register(socket, ctx) {
               users: existingUsers.map(serializeVoicePeer),
               voiceBitrate: vchSettings ? (vchSettings.voice_bitrate || 0) : 0,
               transport: callKind(code),
+              voiceSessionNonce: healSessionNonce,
               rejoin: true,
             });
             // Notify existing peers that we're (back) in the room so
@@ -936,6 +967,8 @@ module.exports = function register(socket, ctx) {
     }
     socket.relayCapable = data.relay === 1;
     if (data.voiceE2ee !== undefined) socket.voiceE2ee = !!data.voiceE2ee;
+    const incomingNonce = sanitizeVoiceNonce(data.voiceNonce);
+    if (incomingNonce) socket.voiceNonce = incomingNonce;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) {
       console.warn(`[VoiceDiag] voice-rejoin REJECTED: invalid code "${code}"`);
@@ -995,6 +1028,7 @@ module.exports = function register(socket, ctx) {
       if (existing) {
         existing.socketId = socket.id;
         if (data.voiceE2ee !== undefined) existing.voiceE2ee = !!data.voiceE2ee;
+        if (incomingNonce) existing.voiceNonce = incomingNonce;
         socket.join(`voice:${code}`);
         voiceLastActivity.set(socket.user.id, Date.now());
         console.log(`[VoiceDiag] voice-rejoin FAST PATH: rebound ${socket.user.username} on ${code} to socket ${socket.id} (no peer churn)`);
@@ -1009,6 +1043,7 @@ module.exports = function register(socket, ctx) {
           users: existingUsers.map(serializeVoicePeer),
           voiceBitrate: vchSettings ? (vchSettings.voice_bitrate || 0) : 0,
           transport: callKind(code),
+          voiceSessionNonce: ensureVoiceSessionNonce(code),
           // Hint to the client: skip building new RTCPeerConnections;
           // existing ones from before the blip are still live.
           skipRenegotiate: true,
@@ -1040,6 +1075,7 @@ module.exports = function register(socket, ctx) {
       voiceLastActivity.set(socket.user.id, Date.now());
       _already.username = socket.user.displayName;
       if (data.voiceE2ee !== undefined) _already.voiceE2ee = !!data.voiceE2ee;
+      if (incomingNonce) _already.voiceNonce = incomingNonce;
       console.log(`[VoiceDiag] voice-rejoin NO-OP (already bound on same socket) for ${socket.user.username} on ${code}`);
       const existingUsers = Array.from(voiceUsers.get(code).values())
         .filter(u => u.id !== socket.user.id);
@@ -1049,6 +1085,7 @@ module.exports = function register(socket, ctx) {
         users: existingUsers.map(serializeVoicePeer),
         voiceBitrate: vchSettings ? (vchSettings.voice_bitrate || 0) : 0,
         transport: callKind(code),
+        voiceSessionNonce: ensureVoiceSessionNonce(code),
         skipRenegotiate: true,
         rejoin: true
       });
@@ -1079,11 +1116,13 @@ module.exports = function register(socket, ctx) {
     let preservedMute = false;
     let preservedDeafen = false;
     let preservedE2ee = !!socket.voiceE2ee;
+    let preservedNonce = socket.voiceNonce || null;
     const existingEntry = voiceUsers.get(code).get(socket.user.id);
     if (existingEntry) {
       preservedMute = !!existingEntry.isMuted;
       preservedDeafen = !!existingEntry.isDeafened;
       preservedE2ee = !!existingEntry.voiceE2ee;
+      if (existingEntry.voiceNonce) preservedNonce = existingEntry.voiceNonce;
       if (existingEntry.socketId !== socket.id) {
         const oldSocket = io.sockets.sockets.get(existingEntry.socketId);
         if (oldSocket) {
@@ -1107,6 +1146,7 @@ module.exports = function register(socket, ctx) {
       }
     }
 
+    const rejoinSessionNonce = ensureVoiceSessionNonce(code);
     socket.join(`voice:${code}`);
 
     voiceUsers.get(code).set(socket.user.id, {
@@ -1117,6 +1157,7 @@ module.exports = function register(socket, ctx) {
       isDeafened: preservedDeafen,
       relayCapable: !!socket.relayCapable,
       voiceE2ee: data.voiceE2ee !== undefined ? !!data.voiceE2ee : preservedE2ee,
+      voiceNonce: incomingNonce || preservedNonce || null,
     });
 
     voiceLastActivity.set(socket.user.id, Date.now());
@@ -1130,6 +1171,7 @@ module.exports = function register(socket, ctx) {
       users: existingUsers.map(serializeVoicePeer),
       voiceBitrate: vchSettings ? (vchSettings.voice_bitrate || 0) : 0,
       transport: callKind(code),
+      voiceSessionNonce: rejoinSessionNonce,
       rejoin: true
     });
 

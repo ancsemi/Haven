@@ -3130,7 +3130,7 @@ const io = new Server(server, {
   cors: {
     origin: false,         // same-origin only, no cross-site connections
   },
-  maxHttpBufferSize: 1024 * 1024,
+  maxHttpBufferSize: 512 * 1024, // 512KB ceiling for 50-member PQ publish-group-epoch; non-epoch events capped at 64KB in socket middleware
   pingTimeout: 60000,
   pingInterval: 25000,
   connectTimeout: 10000,

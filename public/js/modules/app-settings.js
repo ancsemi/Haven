@@ -816,6 +816,9 @@ _bindSettings() {
           return;
         }
         // Account deleted: clear local storage and redirect to login
+        this.e2e?.lock?.();
+        this._e2eWrappingKey = null;
+        try { sessionStorage.removeItem('haven_e2e_wrap'); } catch {}
         this._clearChannelCodeMap?.();
         localStorage.removeItem('haven_token');
         localStorage.removeItem('haven_e2e_privkey');
