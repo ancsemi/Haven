@@ -54,6 +54,7 @@ import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7911';
 import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7914';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';
 import MovePickerMethods from './modules/app-move-picker.js?v=4.33.7914';
+import WindowFillMethods from './modules/app-window-fill.js?v=4.33.7915';
 import UnthreadMethods from './modules/app-unthread.js?v=4.33.7914';
 import UserMethods     from './modules/app-users.js?v=4.32.7801';
 import BirthdayMethods from './modules/app-birthdays.js?v=4.23.11';
@@ -501,6 +502,7 @@ class HavenApp {
     this._setupBotComponents();
     this._setupBotAccounts();
     this._setupModCases();
+    this._setupWindowFill();
     this._setupBadges();
     this._setupServerMute();
     this._setupDmReceipts();
@@ -736,6 +738,7 @@ Object.assign(HavenApp.prototype,
   ThreadScrollMethods,
   MoveToThreadMethods,
   MovePickerMethods,
+  WindowFillMethods,
   UnthreadMethods,
   ChannelCategoryMethods,
   ChannelPersonalOrderMethods,
