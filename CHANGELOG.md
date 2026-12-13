@@ -31,6 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - A message with two links to the same YouTube video or X post, as a Discord import writes them, shows one player instead of two (#6007).
 - Lists in the message box: Shift+Enter on the last line of a long message now scrolls the box down to the new item, and ending a list with Shift+Enter on an empty item can only ever remove that item.
 - The voice relay's one-click install failed in Docker on a Synology NAS and other systems with an older Linux kernel ("npm error command sh -c node npm-scripts.mjs postinstall"). It now falls back to the ready-made build that runs there, as it already did on kernel 7 (#5997, reported by crptor).
+- A new account no longer arrives to a sidebar full of red badges. Everything posted before you joined counts as read, in channels and in forum topics alike, so only what happens after you arrive can mark a channel unread. The same goes for a guest, and for a channel you are given access to later: it brings no backlog with it.
 
 ## [4.32.0] - 2026-12-08
 

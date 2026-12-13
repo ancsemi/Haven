@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { getDb, getAsyncDb } = require('./database');
 const { grantAdminRole } = require('./roleDefaults');
 const { nameRefusal } = require('./blockedNames');
+const { seedJoinBaseline } = require('./db/readPositions');
 const OTPAuth = require('otpauth');
 const QRCode = require('qrcode');
 const https = require('https');
@@ -419,6 +420,13 @@ router.post('/guest-login', authLimiter, async (req, res) => {
       console.warn('[guest-login] channel auto-join failed:', err.message);
     }
 
+    // A guest gets the same clean slate a member does.
+    try {
+      seedJoinBaseline(db, userId);
+    } catch (err) {
+      console.warn('[guest-login] Failed to seed read positions:', err.message);
+    }
+
     if (eulaVersion) {
       try {
         db.prepare(
@@ -465,6 +473,13 @@ function auditSignup(userId, username, extra = {}) {
 }
 
 function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
+  // Nothing posted before they arrived is unread for them.
+  try {
+    seedJoinBaseline(db, userId);
+  } catch (err) {
+    console.warn('[provision] Failed to seed read positions:', err.message);
+  }
+
   // Auto-assign roles flagged as auto_assign to new users
   try {
     const autoRoles = db.prepare("SELECT id FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();

@@ -29,6 +29,38 @@ function openThreadRead(db, userId, parentId) {
 // let a removal slip between them.
 const latestTopSql = (channel) => `(SELECT MAX(latest.id) FROM messages latest WHERE latest.channel_id = ${channel} AND latest.thread_id IS NULL)`;
 const latestByChannelSql = (count) => `SELECT c.id AS channel_id, COALESCE(${latestTopSql('c.id')}, 0) AS latest_id FROM channels c WHERE c.id IN (${Array(count).fill('?').join(',')})`;
+// A new member starts level with the server: everything posted before they
+// arrived reads as seen, so their sidebar is clean and only what happens
+// after they join can light a channel up. Without a baseline every channel
+// showed its whole history as unread (a red 99+ on the first login), and
+// every forum topic they had never opened counted too (forumUnread.js).
+// Channels they cannot see are seeded as well: gaining access later should
+// not hand them the backlog either.
+const JOIN_CHANNEL_BASELINE = `
+  INSERT INTO read_positions (user_id, channel_id, last_read_message_id)
+  SELECT ?, c.id, COALESCE(${latestTopSql('c.id')}, 0) FROM channels c WHERE c.is_dm = 0
+  ORDER BY c.id
+  ON CONFLICT (user_id, channel_id) DO NOTHING
+`;
+const JOIN_FORUM_BASELINE = `
+  INSERT INTO thread_reads (user_id, thread_id, last_read_reply_id)
+  SELECT ?, m.id, COALESCE((SELECT MAX(r.id) FROM messages r WHERE r.thread_id = m.id), 0)
+  FROM messages m JOIN channels c ON c.id = m.channel_id
+  WHERE m.thread_id IS NULL AND c.is_forum != 0
+  ORDER BY m.id
+  ON CONFLICT (user_id, thread_id) DO NOTHING
+`;
+
+// Only ever fills in what is missing, so it is safe on an account that
+// already has read positions (a bot, or a second call).
+function seedJoinBaseline(driver, userId) {
+  const channels = () => driver.prepare(JOIN_CHANNEL_BASELINE).run(userId);
+  const forums = () => driver.prepare(JOIN_FORUM_BASELINE).run(userId);
+  if (driver.kind === 'postgres') return channels().then(forums);
+  channels();
+  return forums();
+}
+
 module.exports = function createReadPositions(db) {
   function upsert(driver) {
     const maximum = driver.kind === 'postgres'
@@ -169,6 +201,7 @@ module.exports = function createReadPositions(db) {
 };
 
 module.exports.advanceThreadRead = advanceThreadRead;
+module.exports.seedJoinBaseline = seedJoinBaseline;
 module.exports.openThreadRead = openThreadRead;
 module.exports.latestTopSql = latestTopSql;
 module.exports.latestByChannelSql = latestByChannelSql;
