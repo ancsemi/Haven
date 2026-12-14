@@ -617,4 +617,19 @@ _extractYouTubeStart(url) {
   return Number.isFinite(secs) && secs > 0 && secs < 86400 * 7 ? secs : 0;
 },
 
+// Text shown for a bare link in a message (Discussion #6008): the site and
+// page without the scheme, query or fragment, cut to 50 characters. The
+// host is always kept so people can still see where a link goes, and the
+// full address stays in the href and the hover title.
+_shortLinkLabel(url) {
+  let u;
+  try { u = new URL(url); } catch { return url; }
+  const host = u.host.replace(/^www\./i, '');
+  const path = u.pathname === '/' ? '' : u.pathname.replace(/\/$/, '');
+  let label = host + path;
+  const dropped = !!(u.search || u.hash);
+  if (label.length > 50) return label.slice(0, 49) + '\u2026';
+  return dropped ? label + '\u2026' : label;
+},
+
 };

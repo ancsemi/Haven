@@ -376,7 +376,7 @@ _formatContent(str, opts) {
           ? this._hiddenImagePlaceholder(safeUrl)
           : `<img ${this._imgSrcAttr(safeUrl)} class="chat-image" alt="image" loading="lazy">`);
       } else {
-        autoLinks.push(`<a href="${this._escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow">${this._escapeHtml(safeUrl)}</a>`);
+        autoLinks.push(`<a href="${this._escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" title="${this._escapeHtml(safeUrl)}">${this._escapeHtml(this._shortLinkLabel(safeUrl))}</a>`);
       }
       return ph('AUTOLINK', idx);
     }

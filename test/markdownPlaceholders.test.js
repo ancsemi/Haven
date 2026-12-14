@@ -16,7 +16,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
-const MODULES = ['app-utilities.js', 'app-message-content.js', 'app-context.js'].map(name => ({
+const MODULES = ['app-utilities.js', 'app-message-content.js', 'app-context.js', 'app-link-previews.js'].map(name => ({
   name,
   source: fs.readFileSync(path.join(ROOT, 'public/js/modules', name), 'utf8'),
 }));
@@ -123,4 +123,25 @@ test('a file card only renders for this server\'s uploads', () => {
     const html = app._formatContent(`[file:a.${url.split('.').pop()}](${url}|1 MB)`);
     assert.ok(!/<(audio|video|a)\b/.test(html) && !html.includes('file-attachment'), url + ' renders as text: ' + html);
   }
+});
+
+test('bare links show a short label and keep the full address (Discussion #6008)', () => {
+  const app = loadApp();
+  const long = 'https://www.amazon.com/Anker-Charger-Foldable-iPhone-Included/dp/B0B2MLRF93?ref=abc&tag=xyz';
+  const html = app._formatContent(`see ${long}`);
+  const a = html.match(/<a [^>]*>[^<]*<\/a>/)[0];
+  const label = a.replace(/^<a [^>]*>|<\/a>$/g, '');
+  assert.ok(label.length <= 50, label);
+  assert.ok(label.startsWith('amazon.com/Anker-Charger'), label);
+  assert.ok(label.endsWith('\u2026'), label);
+  assert.ok(a.includes('href="https://www.amazon.com/Anker-Charger-Foldable-iPhone-Included/dp/B0B2MLRF93?ref=abc&amp;tag=xyz"'), a);
+  assert.ok(a.includes('title="https://www.amazon.com/'), a);
+});
+
+test('short bare links are shown without the scheme and are not cut', () => {
+  const app = loadApp();
+  assert.equal(app._shortLinkLabel('https://example.com/'), 'example.com');
+  assert.equal(app._shortLinkLabel('https://blog.example.org/2026/12/post/'), 'blog.example.org/2026/12/post');
+  assert.equal(app._shortLinkLabel('https://youtube.com/watch?v=abc'), 'youtube.com/watch\u2026');
+  assert.equal(app._shortLinkLabel('https://b\u00fccher.example/x'), 'xn--bcher-kva.example/x');
 });
