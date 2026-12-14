@@ -3609,6 +3609,10 @@
       "deleted_partial": "{{n}} excluída(s); {{skipped}} ignorada(s) porque você não pode excluí-la(s)",
       "max_messages": "No máximo {{max}} mensagens podem ser movidas por vez",
       "no_channels": "Nenhum outro canal disponível",
+      "filter": "Buscar um canal",
+      "filter_none": "Nenhum canal corresponde à busca",
+      "toggle_subs": "Mostrar ou ocultar subcanais",
+      "current_channel": "(canal atual)",
       "moved_one": "{{n}} mensagem movida para #{{name}}",
       "moved_many": "{{n}} mensagens movidas para #{{name}}"
     },
