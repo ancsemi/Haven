@@ -6,7 +6,8 @@ const { clearChannelRuntimeState } = require('../channelRotation');
 const { ipBanRefusal } = require('../ipBanGuard');
 const { deletableSql } = require('../protectedMessages');
 const { scrubUserMessages } = require('../scrubMessages');
-const { revokeSessions } = require('../auth');
+const { revokeSessions, pwBlocked, notePwFail, clearPwFails, PW_BLOCKED_MSG } = require('../auth');
+const { socketClientIp } = require('../clientIp');
 const moderationReview = require('./moderationReview');
 
 // A scrub or purge leaves protected messages, and thread heads holding one,
@@ -43,6 +44,14 @@ module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel,
           emitOnlineUsers, broadcastVoiceUsers, getEnrichedChannels, logAudit,
           invalidateIpBanCache, sendChannelMembers, handleVoiceLeave, messageLog } = ctx;
+
+  function canOverwriteBan(placedBy) {
+    if (socket.user.isAdmin) return true;
+    if (!placedBy || placedBy === socket.user.id) return true;
+    const banner = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(placedBy);
+    if (banner && banner.is_admin) return false;
+    return getUserEffectiveLevel(placedBy) < getUserEffectiveLevel(socket.user.id);
+  }
   const { channelUsers, voiceUsers } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
   const _invalidateIpCache = (typeof invalidateIpBanCache === 'function') ? invalidateIpBanCache : () => {};
@@ -369,10 +378,16 @@ module.exports = function register(socket, ctx) {
     const targetUser = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
     if (!targetUser) return refuse('User not found');
 
+    const priorBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(data.userId);
+    if (priorBan && !canOverwriteBan(priorBan.banned_by)) {
+      return refuse('That ban was placed by an admin or by someone of equal or higher rank');
+    }
+
     try {
       db.prepare(
         'INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)'
       ).run(data.userId, socket.user.id, reason);
+      revokeSessions(data.userId);
     } catch (err) {
       console.error('Ban error:', err);
       return refuse('Failed to ban user');
@@ -489,6 +504,8 @@ module.exports = function register(socket, ctx) {
             // An address the target shares with staff, or with this machine,
             // stays open: banning it would lock out more than the target.
             if (_ipBanRefusal(norm)) continue;
+            const priorIpBan = db.prepare('SELECT banned_by FROM ip_bans WHERE ip = ?').get(norm);
+            if (priorIpBan && !canOverwriteBan(priorIpBan.banned_by)) continue;
             stmt.run(norm, socket.user.id, ipReason.slice(0, 200));
             count++;
           }
@@ -727,13 +744,20 @@ module.exports = function register(socket, ctx) {
     const password = typeof data.password === 'string' ? data.password : '';
     if (!password) return cb({ error: 'Password is required' });
 
+    const ip = socketClientIp(socket);
+    if (pwBlocked(uid, ip)) return cb({ error: PW_BLOCKED_MSG });
+
     const userRow = db.prepare('SELECT password_hash, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(uid);
     if (!userRow) return cb({ error: 'User not found' });
 
     let validPw;
     try {
       validPw = await bcrypt.compare(password, userRow.password_hash);
-      if (!validPw) return cb({ error: 'Incorrect password' });
+      if (!validPw) {
+        notePwFail(uid, ip);
+        return cb({ error: 'Incorrect password' });
+      }
+      clearPwFails(uid, ip);
     } catch (err) {
       console.error('Self-delete password verification error:', err);
       return cb({ error: 'Password verification failed' });
@@ -902,6 +926,10 @@ module.exports = function register(socket, ctx) {
     const ip = _canonicalBanEntry(input);
     const refusal = _ipBanRefusal(ip);
     if (refusal) return socket.emit('error-msg', refusal);
+    const priorIpBan = db.prepare('SELECT banned_by FROM ip_bans WHERE ip = ? OR ip = ?').get(ip, input);
+    if (priorIpBan && !canOverwriteBan(priorIpBan.banned_by)) {
+      return socket.emit('error-msg', 'That IP ban was placed by an admin or by someone of equal or higher rank');
+    }
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
     try {
       db.prepare('INSERT OR REPLACE INTO ip_bans (ip, banned_by, reason) VALUES (?, ?, ?)').run(ip, socket.user.id, reason);

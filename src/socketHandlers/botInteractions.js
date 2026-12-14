@@ -30,6 +30,7 @@ const crypto = require('crypto');
 const botComponents = require('../botComponents');
 const { creatorCanReachChannel } = require('../botAccess');
 const { isPairEnvelope } = require('../messageLimits');
+const { reachableChannel } = require('./channelAccess');
 
 // Shared by every connection, and kept in memory only: both are short lived.
 const ANSWER_MS = 5000;           // a bot account answers a click with a form within this
@@ -100,8 +101,27 @@ module.exports = function register(socket, ctx) {
   // new one replaces theirs. False when that connection is gone.
   // A form's words are held to AutoMod like the bot's messages, whether a
   // bot account or a webhook sent it. No AutoMod to ask means blocked.
-  function formBlocked(modal, channelId) {
+  // Webhook modal text comes from the external webhook, so evaluate it as an
+  // unprivileged webhook rather than under the clicking member's socket (which
+  // would otherwise strike/ban an innocent clicker or exempt an admin clicker).
+  function formBlocked(modal, channelId, { asWebhook = false } = {}) {
     const words = [modal.title, botComponents.plainText({ components: modal.components })].join('\n');
+    if (asWebhook) {
+      if (!ctx.automod || typeof ctx.automod.checkText !== 'function') return true;
+      try {
+        const verdict = ctx.automod.checkText(words, {
+          userId: 0,
+          isAdmin: false,
+          effectiveLevel: 0,
+          surface: 'message',
+          channelId,
+          markdown: true,
+        });
+        return !verdict || !verdict.ok;
+      } catch {
+        return true;
+      }
+    }
     return !ctx.enforceAutomod || !!ctx.enforceAutomod(words, { surface: 'message', channelId, markdown: true });
   }
 
@@ -178,7 +198,7 @@ module.exports = function register(socket, ctx) {
     if (answer && answer.type === 9) {
       const modal = botComponents.cleanModal(answer.data, maxChars());
       if (modal.error) return reply({ error: `The bot's form could not be shown: ${modal.error}` });
-      if (formBlocked(modal, click.channelId)) return reply({ error: 'That form was blocked' });
+      if (formBlocked(modal, click.channelId, { asWebhook: true })) return reply({ error: 'That form was blocked' });
       showForm(click, modal);
     }
     reply({ ok: true });
@@ -267,6 +287,16 @@ module.exports = function register(socket, ctx) {
     if (msg.is_archived) return reply({ error: 'This message is protected. Unprotect it first.' });
     if (db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(msg.channel_id)?.is_dm) {
       return reply({ error: 'In a DM or group chat the embeds and components are inside the message\'s encrypted text: change them with edit-message, sending the whole message encrypted again. See "Encryption for bots" in GUIDE.md.' });
+    }
+    if (!reachableChannel(ctx, socket.user, msg.channel_id)) {
+      return reply({ error: 'Not a member of this channel' });
+    }
+    if (!socket.user.isAdmin && !ctx.userHasPermission(socket.user.id, 'edit_own_messages', msg.channel_id)) {
+      return reply({ error: 'You don\'t have permission to edit messages' });
+    }
+    if (!socket.user.isAdmin) {
+      const mute = db.prepare("SELECT expires_at FROM mutes WHERE user_id = ? AND expires_at > datetime('now') ORDER BY expires_at DESC LIMIT 1").get(socket.user.id);
+      if (mute) return reply({ error: 'You are muted' });
     }
     // The new parts are held to AutoMod like the bot's text. Without the
     // check there is nothing to run them through, so they are refused.

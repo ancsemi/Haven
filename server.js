@@ -136,7 +136,7 @@ const vapidEmail = process.env.VAPID_EMAIL || 'mailto:admin@haven.local';
 webpush.setVapidDetails(vapidEmail, process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
 
 const { initDatabaseAsync } = require('./src/database');
-const { router: authRoutes, authLimiter, verifyToken } = require('./src/auth');
+const { router: authRoutes, authLimiter, verifyToken, revokeSessions, forgetSession } = require('./src/auth');
 const { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext } = require('./src/socketHandlers');
 const { initFerry, stopFerry } = require('./src/ferry');
 const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
@@ -515,33 +515,10 @@ function permissionsModule() {
 // permission through the level thresholds or on their own (which the app shows
 // as granted) was refused here, uploads included, and someone denied one on
 // their own was still let through by a role.
-function userHasPermission(userId, permission) {
+function userHasPermission(userId, permission, channelId = null) {
   if (!userId) return false;
   try {
-    const { getDb } = require('./src/database');
-    const db = getDb();
-    const isAdmin = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if (isAdmin && isAdmin.is_admin) return true;
-    // A server-wide setting on the person decides first, allow or deny. The
-    // table is created at startup; if this read fails, the outer catch denies
-    // rather than skipping a personal deny and letting a role allow it.
-    const own = db.prepare(`
-      SELECT allowed FROM user_role_perms
-      WHERE user_id = ? AND permission = ? AND channel_id IS NULL
-      ORDER BY allowed ASC LIMIT 1
-    `).get(userId, permission);
-    if (own) return own.allowed === 1;
-    if (permissionsModule().userHasPermission(userId, permission)) return true;
-    // These routes aren't tied to one channel, so a role held in any channel
-    // still counts, as it always has here.
-    const row = db.prepare(`
-      SELECT 1 FROM role_permissions rp
-      JOIN roles r ON rp.role_id = r.id
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND rp.permission = ? AND rp.allowed = 1
-      LIMIT 1
-    `).get(userId, permission);
-    return !!row;
+    return !!permissionsModule().userHasPermission(userId, permission, channelId);
   } catch { return false; }
 }
 
@@ -2510,6 +2487,7 @@ app.post('/api/moderation/ban', modLimiter, express.json({ limit: '16kb' }), (re
 
   try {
     db.prepare('INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)').run(userId, auth.user.id, safeReason);
+    revokeSessions(userId);
   } catch (err) {
     return res.status(500).json({ error: 'Failed to ban user' });
   }
@@ -2541,6 +2519,7 @@ app.post('/api/moderation/unban', modLimiter, express.json({ limit: '16kb' }), (
   }
 
   db.prepare('DELETE FROM bans WHERE user_id = ?').run(userId);
+  forgetSession(userId);
   const target = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (existingBan) httpModAudit(auth, 'user_unban', userId, target ? target.username : null, null);
   res.json({ success: true, message: `Unbanned ${target ? target.username : 'user'}` });
@@ -2792,6 +2771,7 @@ app.post('/api/webhooks/:token/moderation/ban', webhookLimiter, express.json({ l
   httpModAudit(botAuth, 'user_ban', userId, target.username, { reason: safeReason });
   try {
     db.prepare('INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)').run(userId, webhook.created_by || null, safeReason);
+    revokeSessions(userId);
   } catch {
     return res.status(500).json({ error: 'Failed to ban user' });
   }
@@ -2820,6 +2800,7 @@ app.post('/api/webhooks/:token/moderation/unban', webhookLimiter, express.json({
   if (existingBan) httpModAudit(botAuth, 'user_unban', userId, null, null);
 
   db.prepare('DELETE FROM bans WHERE user_id = ?').run(userId);
+  forgetSession(userId);
   const target = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   res.json({ success: true, message: `Unbanned ${target ? target.username : 'user'}` });
 });
@@ -3174,6 +3155,7 @@ if (process.env.ADMIN_RESET_PASSWORD) {
     const newPwv = (db.prepare('SELECT password_version FROM users WHERE id = ?').get(adminUser.id)?.password_version || 1) + 1;
     db.prepare('UPDATE users SET password_hash = ?, password_version = ?, is_admin = 1 WHERE id = ?').run(newHash, newPwv, adminUser.id);
     db.prepare('DELETE FROM bans WHERE user_id = ?').run(adminUser.id);
+    forgetSession(adminUser.id);
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(adminUser.id);
     console.log(`🔑 Admin password reset for "${adminUser.username}" via ADMIN_RESET_PASSWORD`);
     // Remove the variable from .env so it doesn't re-run on next restart

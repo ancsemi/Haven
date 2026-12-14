@@ -1,6 +1,7 @@
 'use strict';
 
 const { isInt } = require('./helpers');
+const { reachableChannel, reachableChannelByCode } = require('./channelAccess');
 
 function registerRoleList(socket, db) {
   // ── Get roles ───────────────────────────────────────────
@@ -33,8 +34,10 @@ function registerChannelMemberRoles(socket, ctx) {
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) return cb({ error: 'Invalid channel' });
 
-    const channel = db.prepare('SELECT id, name FROM channels WHERE code = ?').get(code);
-    if (!channel) return cb({ error: 'Channel not found' });
+    const channel = socket.user.isAdmin
+      ? db.prepare('SELECT id, name FROM channels WHERE code = ? AND is_dm = 0').get(code)
+      : reachableChannelByCode(ctx, socket.user, code);
+    if (!channel || channel.is_dm) return cb({ error: 'Channel not found' });
 
     const members = db.prepare(`
       SELECT u.id, COALESCE(u.display_name, u.username) as displayName,
@@ -160,12 +163,13 @@ function registerRoleAssignments(socket, ctx) {
       const callerCanServerWide = callerIsAdmin || userHasPermission(callerId, 'promote_user');
 
       const callerChannels = db.prepare(`
-        SELECT c.id, c.name, c.code, c.parent_channel_id, c.position
+        SELECT c.id, c.name, c.code, c.parent_channel_id, c.position, c.role_gate
         FROM channels c
         JOIN channel_members cm ON c.id = cm.channel_id
         WHERE cm.user_id = ? AND c.is_dm = 0
         ORDER BY c.position, c.name
-      `).all(callerId);
+      `).all(callerId).filter(c => callerIsAdmin || ctx.roleGateAllows(callerId, c));
+      const callerChannelIds = new Set(callerChannels.map(c => c.id));
 
       if (callerChannels.length === 0) {
         const roles = db.prepare('SELECT * FROM roles ORDER BY level DESC').all();
@@ -216,7 +220,7 @@ function registerRoleAssignments(socket, ctx) {
           JOIN roles r ON ur.role_id = r.id
           WHERE ur.user_id = ?
           GROUP BY ur.role_id, COALESCE(ur.channel_id, -1)
-        `).all(m.id);
+        `).all(m.id).filter(cr => callerIsAdmin || cr.channel_id == null || callerChannelIds.has(cr.channel_id));
 
         // Compute effective permissions per (role, channel) so the RAC can
         // re-display the user's actual saved customisations on reopen
@@ -284,12 +288,12 @@ function registerRoleChannelAccess(socket, ctx) {
     if (!data || typeof data !== 'object') return;
     const cb = typeof callback === 'function' ? callback : () => {};
 
-    // Accept single roleId or multiple roleIds.
+    // Accept single roleId or multiple roleIds (capped to prevent oversized SQL IN clauses).
     let roleIds;
     if (isInt(data.roleId)) {
       roleIds = [data.roleId];
     } else if (Array.isArray(data.roleIds)) {
-      roleIds = [...new Set(data.roleIds.map(id => isInt(id) ? id : null).filter(id => id !== null))];
+      roleIds = [...new Set(data.roleIds.map(id => isInt(id) ? id : null).filter(id => id !== null))].slice(0, 200);
     } else {
       return cb({ error: 'Invalid role ID' });
     }
@@ -297,29 +301,55 @@ function registerRoleChannelAccess(socket, ctx) {
     if (!roleIds.length) return cb({ error: 'Invalid role ID' });
 
     const canManageRoles = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_roles');
+    let linkedRoleIds = null;
     // Non-role-managers may only inspect level-0 groups.
     if (!canManageRoles) {
       const placeholders = roleIds.map(() => '?').join(',');
-      const validRoles = db.prepare(`SELECT id FROM roles WHERE id IN (${placeholders}) AND level = 0`).all(...roleIds);
+      const validRoles = db.prepare(`SELECT id, link_channel_access FROM roles WHERE id IN (${placeholders}) AND level = 0`).all(...roleIds);
 
       if (validRoles.length !== roleIds.length) {
         return cb({ error: 'You cannot view this role' });
       }
+      linkedRoleIds = new Set(validRoles.filter(r => r.link_channel_access).map(r => r.id));
     }
 
     const placeholders = roleIds.map(() => '?').join(',');
     let rows = db.prepare(`SELECT role_id, channel_id, grant_on_promote, revoke_on_demote FROM role_channel_access WHERE role_id IN (${placeholders})`).all(...roleIds);
-    let channels = db.prepare(`SELECT id, name, parent_channel_id, is_dm, is_private, position FROM channels WHERE is_dm = 0 ORDER BY parent_channel_id IS NOT NULL, position, name`).all();
-    // A regular member asking what a group would give them only needs the
-    // channels that group grants. The full channel table would hand them the
-    // name of every private channel on the server, which the channel list
-    // itself deliberately keeps from non-members.
-    if (!canManageRoles) {
-      rows = rows.filter(r => r.grant_on_promote);
-      const granted = new Set(rows.map(r => r.channel_id));
-      channels = channels.filter(c => granted.has(c.id));
+    const rawChannels = db.prepare(`SELECT id, name, parent_channel_id, is_dm, is_private, code_visibility, role_gate, position FROM channels WHERE is_dm = 0 ORDER BY parent_channel_id IS NOT NULL, position, name`).all();
+    const byId = new Map(rawChannels.map(c => [c.id, c]));
+    const isHiddenOrPrivate = (ch) => {
+      const seen = new Set();
+      let cur = ch;
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (cur.is_private === 1 || cur.code_visibility === 'private') return true;
+        cur = cur.parent_channel_id ? byId.get(cur.parent_channel_id) : null;
+      }
+      return false;
+    };
+
+    let channels = rawChannels;
+    if (!socket.user.isAdmin) {
+      if (canManageRoles) {
+        channels = rawChannels.filter(c => !!reachableChannel(ctx, socket.user, c.id));
+        const visibleIds = new Set(channels.map(c => c.id));
+        rows = rows.filter(r => visibleIds.has(r.channel_id));
+      } else {
+        // A regular member asking what a group would give them only sees
+        // channels actively granted by linked groups that are reachable or
+        // public and permitted by their role gates.
+        rows = rows.filter(r => r.grant_on_promote && linkedRoleIds.has(r.role_id));
+        const granted = new Set(rows.map(r => r.channel_id));
+        channels = rawChannels.filter(c => granted.has(c.id)
+          && (!!reachableChannel(ctx, socket.user, c.id) || (!isHiddenOrPrivate(c) && ctx.roleGateAllows(socket.user.id, c))));
+        const visibleIds = new Set(channels.map(c => c.id));
+        rows = rows.filter(r => visibleIds.has(r.channel_id));
+      }
     }
-    cb({ success: true, access: rows, channels });
+    const cleanChannels = channels.map(({ id, name, parent_channel_id, is_dm, is_private, position }) => ({
+      id, name, parent_channel_id, is_dm, is_private, position
+    }));
+    cb({ success: true, access: rows, channels: cleanChannels });
   });
 }
 

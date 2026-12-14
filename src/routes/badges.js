@@ -47,6 +47,9 @@ module.exports = function registerBadgeRoutes(deps) {
   // Any error reading the account or its permissions refuses.
   function mayUpload(user) {
     try {
+      if (!user || user.bot) return false;
+      const { getDb } = require('../database');
+      if (getDb().prepare('SELECT is_bot FROM users WHERE id = ?').get(user.id)?.is_bot) return false;
       return !!(verifyAdminFromDb(user) || userHasPermission(user.id, 'manage_badges'));
     } catch (err) {
       console.warn('[badges] upload permission check failed:', err.message);

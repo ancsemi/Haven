@@ -36,6 +36,8 @@ const createReadPositions = require('../db/readPositions');
 const { advanceThreadRead, openThreadRead, latestTopSql } = createReadPositions;
 const emitChannelRead = require('./channelReadEvents');
 const { mentionsMeCondition } = require('../mentionFilter');
+const { pwBlocked, notePwFail, clearPwFails, PW_BLOCKED_MSG } = require('../auth');
+const { socketClientIp } = require('../clientIp');
 
 module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel, getChannelRoleChain,
@@ -1227,10 +1229,16 @@ module.exports = function register(socket, ctx) {
 
     const password = typeof data.password === 'string' ? data.password : '';
     if (!password) return cb({ error: 'Password is required' });
+    const ip = socketClientIp(socket);
+    if (pwBlocked(uid, ip)) return cb({ error: PW_BLOCKED_MSG });
     const userRow = db.prepare('SELECT password_hash, COALESCE(display_name, username) AS username FROM users WHERE id = ?').get(uid);
     if (!userRow) return cb({ error: 'User not found' });
     try {
-      if (!(await bcrypt.compare(password, userRow.password_hash))) return cb({ error: 'Incorrect password' });
+      if (!(await bcrypt.compare(password, userRow.password_hash))) {
+        notePwFail(uid, ip);
+        return cb({ error: 'Incorrect password' });
+      }
+      clearPwFails(uid, ip);
     } catch (err) {
       console.error('Self-purge password verification error:', err);
       return cb({ error: 'Password verification failed' });
@@ -1557,9 +1565,11 @@ module.exports = function register(socket, ctx) {
 
     // Validate replyTo belongs to same channel (prevents cross-channel data leaks).
     // A self destructing message takes no replies, so nothing outlives it.
+    // In a group DM, pre-join messages stay off limits to newer members.
+    const sendHistoryFloor = groupHistoryFloor(db, channel, socket.user.id);
     if (replyTo) {
       const replyMsg = db.prepare('SELECT channel_id, destruct_at FROM messages WHERE id = ?').get(replyTo);
-      if (!replyMsg || replyMsg.channel_id !== channel.id || replyMsg.destruct_at) replyTo = null;
+      if (!replyMsg || replyMsg.channel_id !== channel.id || replyMsg.destruct_at || replyTo <= sendHistoryFloor) replyTo = null;
     }
 
     if (ephemeralTo) {
@@ -1762,7 +1772,7 @@ module.exports = function register(socket, ctx) {
 
       // Sent from the Quote action: the quote leads back to its message
       // (src/messageQuotes.js). The message is stored either way.
-      if (isInt(data.quoteOf)) {
+      if (isInt(data.quoteOf) && data.quoteOf > sendHistoryFloor) {
         try {
           const quoteOf = quotes.record(db, { messageId: message.id, quoteOf: data.quoteOf, channelId: channel.id });
           if (quoteOf) message.quoteOf = quoteOf;
@@ -1977,10 +1987,11 @@ module.exports = function register(socket, ctx) {
     const messageId = parseInt(data.messageId);
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!Number.isFinite(messageId) || !code) return;
-    const channel = db.prepare('SELECT id, is_dm FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_dm, is_group FROM channels WHERE code = ?').get(code);
     if (!channel || !channel.is_dm) return;
     const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id);
     if (!member) return;
+    if (messageId <= groupHistoryFloor(db, channel, socket.user.id)) return;
     const msg = db.prepare('SELECT id, channel_id, burn_seconds, burning_started_at FROM messages WHERE id = ?').get(messageId);
     if (!msg || msg.channel_id !== channel.id) return;
     if (!msg.burn_seconds || msg.burn_seconds <= 0) return;
@@ -2299,7 +2310,8 @@ module.exports = function register(socket, ctx) {
     const editMute = channel.is_dm ? null : activeMuteNotice(socket.user.id);
     if (editMute) return socket.emit('error-msg', editMute);
 
-    const newContent = sanitizeText(data.content.trim());
+    const rawEdit = channel.is_dm ? data.content.trim() : pingSafe(data.content.trim(), socket.user.id, channel.id);
+    const newContent = sanitizeText(rawEdit);
     if (!newContent) return;
 
     // Edits get the same link policy as sends. Without this the filter is
@@ -2532,7 +2544,7 @@ module.exports = function register(socket, ctx) {
     if (!canTouchChannel(channel.id)) return;
 
     const msg = messageForAction(db, channel.id, data.messageId);
-    if (!msg) return socket.emit('error-msg', 'Message not found');
+    if (!msg || data.messageId <= groupHistoryFloor(db, channel, socket.user.id)) return socket.emit('error-msg', 'Message not found');
 
     const existing = findPin(db, data.messageId);
     if (existing) return socket.emit('error-msg', 'Message is already pinned');
@@ -2579,7 +2591,7 @@ module.exports = function register(socket, ctx) {
     if (!canTouchChannel(channel.id)) return;
 
     const pin = findPin(db, data.messageId);
-    if (!pin || pin.channel_id !== channel.id) return socket.emit('error-msg', 'Message is not pinned');
+    if (!pin || pin.channel_id !== channel.id || data.messageId <= groupHistoryFloor(db, channel, socket.user.id)) return socket.emit('error-msg', 'Message is not pinned');
 
     try {
       deletePin(db, data.messageId);
@@ -2699,7 +2711,7 @@ module.exports = function register(socket, ctx) {
       // channel. Using socket.currentChannel made the reaction silently
       // fail because the message wouldn't be found in that channel. (#bug-#4)
       const msg = db.prepare(
-        'SELECT m.id, c.code, c.id as channel_id, c.is_dm, c.reactions_enabled FROM messages m JOIN channels c ON m.channel_id = c.id WHERE m.id = ?'
+        'SELECT m.id, c.code, c.id as channel_id, c.is_dm, c.is_group, c.reactions_enabled FROM messages m JOIN channels c ON m.channel_id = c.id WHERE m.id = ?'
       ).get(data.messageId);
       if (!msg) return;
       const code = msg.code;
@@ -2712,6 +2724,7 @@ module.exports = function register(socket, ctx) {
       // admin is no key to other people's DMs.
       const member = hasChannelAccess(msg.channel_id);
       if (!member && (!socket.user.isAdmin || msg.is_dm)) return;
+      if (data.messageId <= groupHistoryFloor(db, { id: msg.channel_id, is_group: msg.is_group }, socket.user.id)) return;
       if (msg.reactions_enabled === 0) {
         return socket.emit('error-msg', 'Reactions are disabled in this channel');
       }
@@ -2750,13 +2763,14 @@ module.exports = function register(socket, ctx) {
 
       // Look up the channel from the message (see add-reaction comment).
       const msgRow = db.prepare(
-        'SELECT m.id, c.code, c.id as channel_id, c.is_dm, c.reactions_enabled FROM messages m JOIN channels c ON m.channel_id = c.id WHERE m.id = ?'
+        'SELECT m.id, c.code, c.id as channel_id, c.is_dm, c.is_group, c.reactions_enabled FROM messages m JOIN channels c ON m.channel_id = c.id WHERE m.id = ?'
       ).get(data.messageId);
       if (!msgRow) return;
       const code = msgRow.code;
 
       const member = hasChannelAccess(msgRow.channel_id);
       if (!member && (!socket.user.isAdmin || msgRow.is_dm)) return;
+      if (data.messageId <= groupHistoryFloor(db, { id: msgRow.channel_id, is_group: msgRow.is_group }, socket.user.id)) return;
       if (msgRow.reactions_enabled === 0) {
         return socket.emit('error-msg', 'Reactions are disabled in this channel');
       }
@@ -2960,7 +2974,7 @@ module.exports = function register(socket, ctx) {
     if (!isInt(data.messageId) || data.messageId <= 0) return;
 
     try {
-      const result = await readPositions.markRead(socket.user.id, code, data.messageId);
+      const result = await readPositions.markRead(socket.user.id, code, data.messageId, { isAdmin: !!socket.user.isAdmin });
       // Only a receipt that was actually stored (the account is a member)
       // is worth telling the account's other devices about.
       if (result?.changes) emitChannelRead(io, socket.user.id, [{ channelCode: code, messageId: data.messageId }]);
@@ -2978,7 +2992,7 @@ module.exports = function register(socket, ctx) {
     try {
       // Mark up to the latest non-thread message. Thread replies have their
       // own panel and don't participate in channel-level read positions.
-      const result = await readPositions.markChannelRead(socket.user.id, code);
+      const result = await readPositions.markChannelRead(socket.user.id, code, { isAdmin: !!socket.user.isAdmin });
       if (result?.changes) {
         const latest = await (db.async || db).prepare(`
           SELECT MAX(m.id) AS "messageId"
@@ -2998,15 +3012,15 @@ module.exports = function register(socket, ctx) {
   socket.on('mark-all-read', async (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     try {
-      const channels = await readPositions.markAllRead(socket.user.id);
+      const channels = await readPositions.markAllRead(socket.user.id, { isAdmin: !!socket.user.isAdmin });
       const driver = db.async || db;
       const readChannels = await driver.prepare(`
-        SELECT c.code, ${latestTopSql('c.id')} AS "messageId"
+        SELECT c.id, c.code, c.is_dm, c.role_gate, ${latestTopSql('c.id')} AS "messageId"
         FROM channels c
         JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
       `).all(socket.user.id);
       emitChannelRead(io, socket.user.id, readChannels
-        .filter(channel => channel.messageId)
+        .filter(channel => channel.messageId && (socket.user.isAdmin || channel.is_dm || ctx.roleGateAllows(socket.user.id, channel)))
         .map(channel => ({ channelCode: channel.code, messageId: channel.messageId })));
       cb({ ok: true, channels });
     } catch (err) {

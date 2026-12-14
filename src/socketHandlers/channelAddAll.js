@@ -133,6 +133,7 @@ module.exports = function register(socket, ctx) {
       : db.prepare('SELECT id FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(channel.id);
     db.transaction(() => {
       for (const id of ids) {
+        if (ctx.memberView && !ctx.memberView.canSeeMember(socket.user, id)) continue;
         const u = lookup.get(id);
         if (!u || u.banned || (u.is_guest && !socket.user.isAdmin)) continue;
         if (!insert.run(channel.id, id).changes) continue;
@@ -183,12 +184,13 @@ module.exports = function register(socket, ctx) {
         // Someone who may only remove sees the people in the channel, not
         // every account on the server.
         .filter(u => a.canAdd || members.has(u.id))
+        .filter(u => u.id === socket.user.id || !ctx.memberView || ctx.memberView.canSeeMember(socket.user, u.id))
         .map(u => {
           const inChannel = members.has(u.id);
           return { id: u.id, username: u.username, displayName: u.display_name || u.username,
             roles: roleIds.get(u.id) || [], inChannel, removable: inChannel && removable(a, u, myLevel) };
         });
-      const held = new Set([].concat(...roleIds.values()));
+      const held = new Set(users.flatMap(u => u.roles));
       const roles = shown.filter(r => held.has(r.id)).map(r => ({ id: r.id, name: r.name, color: r.color }));
       cb({ channel: { code: channel.code, name: channel.name }, users, roles, canAdd: a.canAdd });
     } catch (err) {
@@ -200,6 +202,9 @@ module.exports = function register(socket, ctx) {
   socket.on('get-member-channels', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     const userId = data && Number.isInteger(data.userId) ? data.userId : null;
+    if (userId && ctx.memberView && !ctx.memberView.canSeeMember(socket.user, userId)) {
+      return cb({ error: 'User not found' });
+    }
     const target = userId && db.prepare('SELECT id, is_admin, is_guest FROM users WHERE id = ?').get(userId);
     if (!target) return cb({ error: 'User not found' });
     try {

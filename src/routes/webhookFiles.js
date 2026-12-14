@@ -74,7 +74,7 @@ module.exports = function createWebhookFiles({ uploadStorage, uploadDiskGuard, f
     if (!webhook) return res.status(404).json({ error: 'Webhook not found or inactive' });
     const ownerId = webhook.created_by;
     const ownerMayUpload = Number.isInteger(ownerId)
-      && (verifyAdminFromDb({ id: ownerId }) || userHasPermission(ownerId, 'upload_files'));
+      && (verifyAdminFromDb({ id: ownerId }) || userHasPermission(ownerId, 'upload_files', webhook.channel_id));
     if (!ownerMayUpload) return res.status(403).json({ error: 'The person who made this bot is not allowed to upload files' });
 
     uploadDiskGuard(req, res, () => {

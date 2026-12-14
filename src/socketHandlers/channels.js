@@ -44,8 +44,12 @@ module.exports = function register(socket, ctx) {
   // Safe to call repeatedly: INSERT OR IGNORE avoids duplicates.
   const _applyChannelDefaultRole = (channelId, userId, grantedBy = null) => {
     try {
-      const row = db.prepare('SELECT default_role_id FROM channels WHERE id = ?').get(channelId);
+      const row = db.prepare('SELECT id, default_role_id, is_dm, role_gate FROM channels WHERE id = ?').get(channelId);
       if (!row || !row.default_role_id) return;
+      if (!row.is_dm && row.role_gate) {
+        const isTargetAdmin = !!db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId)?.is_admin;
+        if (!isTargetAdmin && !ctx.roleGateAllows(userId, row)) return;
+      }
       db.prepare(
         'INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)'
       ).run(userId, row.default_role_id, channelId, grantedBy);
@@ -191,9 +195,16 @@ module.exports = function register(socket, ctx) {
       ).run(name.trim(), code, socket.user.id, expiresAt);
 
       const channelId = result.lastInsertRowid;
-      const allUsers = db.prepare('SELECT id FROM users').all();
+      const guestCsv = db.prepare("SELECT value FROM server_settings WHERE key = 'guest_channels'").get()?.value;
+      const guestAllowed = new Set(typeof guestCsv === 'string' ? guestCsv.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0) : []);
+      const allUsers = db.prepare('SELECT id, is_guest FROM users WHERE id NOT IN (SELECT user_id FROM bans)').all();
       const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-      for (const u of allUsers) insertMember.run(channelId, u.id);
+      const addedIds = new Set();
+      for (const u of allUsers) {
+        if (u.is_guest && u.id !== socket.user.id && !guestAllowed.has(Number(channelId))) continue;
+        insertMember.run(channelId, u.id);
+        addedIds.add(u.id);
+      }
 
       const channel = {
         id: channelId, name: name.trim(), code, display_code: code,
@@ -202,9 +213,11 @@ module.exports = function register(socket, ctx) {
       };
 
       for (const [, s] of io.sockets.sockets) {
-        if (s.user && !s.user.isBot) s.join(`channel:${code}`);
+        if (s.user && !s.user.isBot && addedIds.has(s.user.id)) {
+          s.join(`channel:${code}`);
+          s.emit('temp-channel-created', channel);
+        }
       }
-      io.except('bot-sockets').emit('temp-channel-created', channel);
       socket.emit('temp-channel-join-voice', { code });
     } catch (err) {
       console.error('Create temp channel error:', err);
@@ -752,8 +765,11 @@ module.exports = function register(socket, ctx) {
     }
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(code);
+    const channel = db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE code = ? AND is_dm = 0').get(code);
     if (!channel) return socket.emit('error-msg', 'Channel not found');
+    if (!socket.user.isAdmin && !reachableChannel(ctx, socket.user, channel.id)) {
+      return socket.emit('error-msg', 'Channel not found');
+    }
 
     let roleId = null;
     if (data.roleId !== null && data.roleId !== undefined && data.roleId !== 0 && data.roleId !== '') {
@@ -769,9 +785,6 @@ module.exports = function register(socket, ctx) {
       if (!socket.user.isAdmin) {
         const myLevel = getUserEffectiveLevel(socket.user.id);
         if (role.level >= myLevel) return socket.emit('error-msg', `You can only use roles below your level (${myLevel})`);
-        if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) {
-          return socket.emit('error-msg', 'Channel not found');
-        }
         // Everyone in the channel gets it, the setter too, so it may carry
         // nothing the setter could not hand out themselves.
         const refusal = typeof ctx.roleGrantRefusal === 'function' ? ctx.roleGrantRefusal(role.id) : 'Roles are not ready yet';
@@ -785,9 +798,13 @@ module.exports = function register(socket, ctx) {
 
       if (roleId) {
         // Backfill: grant the new default to every current member of this
-        // channel. INSERT OR IGNORE protects against duplicates if any
-        // member already holds the role channel-scoped.
-        const members = db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(channel.id);
+        // channel who passes the channel's role gate. INSERT OR IGNORE
+        // protects against duplicates if any member already holds the role.
+        const members = db.prepare(`
+          SELECT cm.user_id, u.is_admin FROM channel_members cm
+          JOIN users u ON u.id = cm.user_id
+          WHERE cm.channel_id = ?
+        `).all(channel.id).filter(m => !channel.role_gate || m.is_admin || ctx.roleGateAllows(m.user_id, channel));
         const insertRole = db.prepare(
           'INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)'
         );
@@ -896,10 +913,21 @@ module.exports = function register(socket, ctx) {
     const channel = db.prepare('SELECT id, code FROM channels WHERE code = ? AND is_dm = 0').get(code);
     if (!channel) return cb({ error: 'Channel not found' });
     if (!_canManageSettingsOf(channel.id)) return cb({ error: 'You don\'t have permission to change who can open this channel' });
-    // A gate makes everyone who passes it a member. On a private channel that
-    // is inviting people in, which is the admin's call.
-    if (!socket.user.isAdmin && db.prepare('SELECT is_private FROM channels WHERE id = ?').get(channel.id)?.is_private) {
-      return cb({ error: 'Only the admin can change who can open a private channel' });
+    // A gate makes everyone who passes it a member. On a private or hidden-code
+    // channel (or a sub-channel under one) that is inviting people in, which is
+    // the admin's call.
+    if (!socket.user.isAdmin) {
+      const seen = new Set();
+      let cur = channel.id;
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        const row = db.prepare('SELECT id, is_private, code_visibility, parent_channel_id FROM channels WHERE id = ?').get(cur);
+        if (!row) break;
+        if (row.is_private === 1 || row.code_visibility === 'private') {
+          return cb({ error: 'Only the admin can change who can open a private channel' });
+        }
+        cur = row.parent_channel_id;
+      }
     }
     const gate = ctx.parseRoleGate({ mode: data.mode, roles: Array.isArray(data.roles) ? data.roles.slice(0, 50) : [] });
     if (gate) {
@@ -1110,10 +1138,11 @@ module.exports = function register(socket, ctx) {
     const channelId = isInt(data.channelId) ? data.channelId : null;
     if (!targetUserId || !channelId) return socket.emit('error-msg', 'Invalid invite data');
     if (targetUserId === socket.user.id) return;
-    const inviterMember = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, socket.user.id);
-    if (!inviterMember && !socket.user.isAdmin) return socket.emit('error-msg', 'You are not a member of that channel');
     const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND is_dm = 0').get(channelId);
     if (!channel) return socket.emit('error-msg', 'Channel not found');
+    if (!socket.user.isAdmin && !reachableChannel(ctx, socket.user, channelId)) {
+      return socket.emit('error-msg', 'You are not a member of that channel');
+    }
     // A sub-channel is reached through its parent, so one under a private
     // parent is as private as the parent.
     const parentCh = channel.parent_channel_id
@@ -1125,6 +1154,24 @@ module.exports = function register(socket, ctx) {
       const isCreator = channel.created_by === socket.user.id || !!(parentCh && parentCh.created_by === socket.user.id);
       const isMod = userHasPermission(socket.user.id, 'kick_user', channelId);
       if (!isCreator && !isMod) return socket.emit('error-msg', 'Only the channel creator or moderators can invite people to private channels');
+    }
+    if (ctx.memberView && !ctx.memberView.canSeeMember(socket.user, targetUserId)) {
+      return socket.emit('error-msg', 'User not found');
+    }
+    const vis = db.prepare("SELECT value FROM server_settings WHERE key = 'member_visibility'").get()?.value || 'online';
+    if (vis === 'none' && !socket.user.isAdmin
+        && !userHasPermission(socket.user.id, 'view_all_members')
+        && !userHasPermission(socket.user.id, 'kick_user')
+        && !userHasPermission(socket.user.id, 'ban_user')) {
+      const shared = db.prepare(`
+        SELECT c.id, c.is_dm, c.role_gate FROM channel_members mine
+        JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+        JOIN channels c ON c.id = mine.channel_id
+        WHERE mine.user_id = ? AND theirs.user_id = ?
+      `).all(socket.user.id, targetUserId);
+      if (!shared.some(ch => ch.is_dm || ctx.roleGateAllows(socket.user.id, ch))) {
+        return socket.emit('error-msg', 'User not found');
+      }
     }
     const targetUser = db.prepare(`
       SELECT u.id, u.username, u.is_guest, (b.id IS NOT NULL) AS banned

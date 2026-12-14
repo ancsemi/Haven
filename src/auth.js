@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
@@ -92,6 +92,25 @@ function verifyTotpChallengeToken(token) {
     if (decoded.purpose !== 'totp_challenge') return null;
     return decoded;
   } catch { return null; }
+}
+
+// Short-lived scoped token issued when an account must change its password
+// before receiving a full session (#5300). Rejected by normal HTTP and socket
+// auth; accepted only by POST /api/auth/change-password-required.
+function generateForcePasswordChangeToken(user) {
+  return jwt.sign(
+    { id: user.id, purpose: 'force_password_change', pwv: user.password_version || 1 },
+    JWT_SECRET, { expiresIn: '15m' }
+  );
+}
+
+function verifyForcePasswordChangeToken(token) {
+  const decoded = verifyToken(token, { allowScoped: true });
+  if (!decoded || decoded.purpose !== 'force_password_change' || !decoded.id) return null;
+  const current = _currentPwv(decoded.id);
+  if (current === 'gone' || current === 'error') return null;
+  if (current !== null && (decoded.pwv || 1) !== current) return null;
+  return decoded;
 }
 
 // Wrong passwords, per account. Twenty in 15 minutes closes the account to
@@ -855,13 +874,15 @@ router.post('/login', authLimiter, async (req, res) => {
 
     const displayName = user.display_name || user.username;
 
+    const mustChange = usedTemp || (!!user.must_change_password && !(okWithOriginal && !!user.temp_password_hash));
+
     // ── TOTP check: if enabled, require a second step ──
     if (user.totp_enabled) {
       // Defer temp-reset state mutations until after TOTP success so an
       // attacker holding only the original password can't clear a pending
       // admin reset without also presenting the second factor.
       const challengeToken = generateTotpChallengeToken(user.id, {
-        mustChangePassword: usedTemp,
+        mustChangePassword: mustChange,
         cancelTempReset: okWithOriginal && !!user.temp_password_hash
       });
       return res.json({ requiresTOTP: true, challengeToken });
@@ -873,11 +894,13 @@ router.post('/login', authLimiter, async (req, res) => {
       user.must_change_password = 0;
     }
 
-    const token = jwt.sign(
-      { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName, pwv: user.password_version || 1 },
-      JWT_SECRET,
-      await _sessionSignOptionsAsync()
-    );
+    const token = mustChange
+      ? generateForcePasswordChangeToken(user)
+      : jwt.sign(
+          { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName, pwv: user.password_version || 1 },
+          JWT_SECRET,
+          await _sessionSignOptionsAsync()
+        );
 
     // Record EULA acceptance
     if (eulaVersion) {
@@ -898,7 +921,7 @@ router.post('/login', authLimiter, async (req, res) => {
       // must funnel the user through a mandatory change-password screen
       // before doing anything else. False when the user logged in with
       // their original password (which silently cancels the reset).
-      mustChangePassword: usedTemp
+      mustChangePassword: mustChange
     });
   } catch (err) {
     console.error('Login error:', err);
@@ -993,13 +1016,10 @@ router.post('/change-password-required', authLimiter, async (req, res) => {
   try {
     const auth = req.headers.authorization || '';
     if (!auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized' });
-    // A live session token only (verifyToken refuses the two-factor
-    // challenge token, linking tokens and revoked sessions), and only for an
-    // account that is actually being made to change its password. With a
-    // bare signature check, the challenge token set a new password and came
-    // back with a full session, second factor never entered; and any stolen
-    // session could change the password without knowing the current one.
-    const decoded = verifyToken(auth.slice(7));
+    // Only the short-lived token minted for a pending forced password change
+    // is accepted here; normal session tokens, TOTP challenges, and linking
+    // tokens are all rejected.
+    const decoded = verifyForcePasswordChangeToken(auth.slice(7));
     if (!decoded || !decoded.id) return res.status(401).json({ error: 'Unauthorized' });
     const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
     // (#5300 DM-preservation) Optional escape hatch from the forced
@@ -1010,17 +1030,20 @@ router.post('/change-password-required', authLimiter, async (req, res) => {
     // history is preserved. The newPassword field is ignored in this path.
     const oldPassword = typeof req.body.oldPassword === 'string' ? req.body.oldPassword : '';
     const db = getDb();
-    const user = db.prepare('SELECT id, username, is_admin, display_name, password_version, password_hash, must_change_password FROM users WHERE id = ?').get(decoded.id);
+    const user = db.prepare('SELECT id, username, is_admin, display_name, password_version, password_hash, must_change_password, e2e_passphrase FROM users WHERE id = ?').get(decoded.id);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
     if (!user.must_change_password) return res.status(403).json({ error: 'No password change is pending for this account' });
 
     let preserved = false;
     if (oldPassword) {
+      if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
       let matchesOriginal = false;
       try { matchesOriginal = await bcrypt.compare(oldPassword, user.password_hash); } catch { /* unusable stored hash counts as no match, so this fails closed */ }
       if (matchesOriginal) {
+        _clearPwFails(user.id, req.ip);
         preserved = true;
       } else {
+        _notePwFail(user.id, req.ip);
         return res.status(401).json({ error: 'Old password did not match', code: 'old_password_invalid' });
       }
     }
@@ -1154,6 +1177,11 @@ router.post('/totp/validate', authLimiter, async (req, res) => {
     }
     _totpFails.delete(user.id);
 
+    // Re-check ban status in case the user was banned during the TOTP step.
+    if (db.prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id)) {
+      return res.status(403).json({ error: 'You have been banned from this server', banned: true });
+    }
+
     // (#5300) Apply any deferred temp-reset state mutations now that TOTP
     // succeeded. If the user logged in with their original password,
     // silently clear the admin reset (DM history preserved). If they used
@@ -1161,19 +1189,23 @@ router.post('/totp/validate', authLimiter, async (req, res) => {
     // client routes them to the forced change-password screen.
     if (challenge.cancelTempReset) {
       user.password_version = _cancelTempReset(db, user);
+      user.must_change_password = 0;
     }
 
+    const mustChange = !!challenge.mustChangePassword || !!user.must_change_password;
     const displayName = user.display_name || user.username;
-    const token = jwt.sign(
-      { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName, pwv: user.password_version || 1 },
-      JWT_SECRET,
-      _sessionSignOptions()
-    );
+    const token = mustChange
+      ? generateForcePasswordChangeToken(user)
+      : jwt.sign(
+          { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName, pwv: user.password_version || 1 },
+          JWT_SECRET,
+          _sessionSignOptions()
+        );
 
     res.json({
       token,
       user: { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName, e2ePassphrase: !!user.e2e_passphrase },
-      mustChangePassword: !!challenge.mustChangePassword
+      mustChangePassword: mustChange
     });
   } catch (err) {
     console.error('TOTP validate error:', err);
@@ -1583,10 +1615,12 @@ function _currentPwv(userId) {
   if (hit && now - hit.at < _PWV_CACHE_MS) return hit.pwv;
   let pwv = null;
   try {
-    const row = getDb().prepare('SELECT password_version, bot_disabled FROM users WHERE id = ?').get(userId);
+    const row = getDb().prepare(
+      'SELECT u.password_version, u.bot_disabled, EXISTS(SELECT 1 FROM bans b WHERE b.user_id = u.id) AS is_banned FROM users u WHERE u.id = ?'
+    ).get(userId);
     // No row means the account is gone: its tokens are no longer sessions.
-    // A disabled bot's token is refused the same way until it is enabled.
-    pwv = row && !row.bot_disabled ? (row.password_version || 1) : 'gone';
+    // A disabled bot or a banned user's token is refused the same way until lifted.
+    pwv = row && !row.bot_disabled && !row.is_banned ? (row.password_version || 1) : 'gone';
   } catch (err) {
     // Could not check whether the token was revoked: refuse it rather than
     // accept a possibly revoked session.
@@ -1629,12 +1663,14 @@ async function verifyTokenAsync(token, opts = {}) {
     if (decoded && decoded.id && !decoded.purpose) {
       let row;
       try {
-        row = await getAsyncDb().prepare('SELECT password_version, bot_disabled FROM users WHERE id = ?').get(decoded.id);
+        row = await getAsyncDb().prepare(
+          'SELECT u.password_version, u.bot_disabled, EXISTS(SELECT 1 FROM bans b WHERE b.user_id = u.id) AS is_banned FROM users u WHERE u.id = ?'
+        ).get(decoded.id);
       } catch (err) {
         console.warn('[auth] could not check the session, refusing it:', err.message);
         return null;
       }
-      if (!row || row.bot_disabled || (decoded.pwv || 1) !== (row.password_version || 1)) return null;
+      if (!row || row.bot_disabled || row.is_banned || (decoded.pwv || 1) !== (row.password_version || 1)) return null;
     }
     return decoded;
   } catch {
@@ -1870,6 +1906,7 @@ router.post('/admin-recover', authLimiter, async (req, res) => {
 
     // Remove any active ban on the admin
     db.prepare('DELETE FROM bans WHERE user_id = ?').run(user.id);
+    _forgetPwv(user.id);
 
     // Remove any active mute on the admin
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(user.id);
@@ -2562,4 +2599,4 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
   }
 });
 
-module.exports = { router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail };
+module.exports = { router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, generateForcePasswordChangeToken, verifyForcePasswordChangeToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail, pwBlocked: _pwBlocked, notePwFail: _notePwFail, clearPwFails: _clearPwFails, PW_BLOCKED_MSG };

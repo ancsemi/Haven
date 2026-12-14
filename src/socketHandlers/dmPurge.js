@@ -13,36 +13,55 @@ module.exports = function registerDmPurge(socket, ctx, _audit) {
   // Returns false, deleting nothing, when the DM holds protected messages.
   async function purgeDmChannel(channel, attachments, extraOwners = []) {
     if (protectedMessages.protectedCount(db, [channel.id])) return false;
-    // Collect attachment filenames before we drop the message rows. We
-    // scan plaintext message content server-side, and also accept a
-    // `data.attachments` list from the client for E2E-encrypted DM
-    // messages whose ciphertext we can't read here. (#5299)
-    const filenames = new Set();
+    // Collect attachment filenames before we drop the message rows. Server-side
+    // paths from plaintext content and e2e_files are attributed to each
+    // message's own author; client-supplied `data.attachments` may only release
+    // uploads owned by the caller so one participant cannot target another's
+    // files from unrelated conversations. (#5299)
+    const byAuthor = new Map();
+    const noteAuthorFile = (authorId, rel) => {
+      if (!isSafeUploadRelPath(rel)) return;
+      const key = Number.isInteger(authorId) ? authorId : null;
+      let bucket = byAuthor.get(key);
+      if (!bucket) { bucket = new Set(); byAuthor.set(key, bucket); }
+      bucket.add(rel);
+    };
     try {
-      const msgs = db.prepare('SELECT content FROM messages WHERE channel_id = ?').all(channel.id);
+      const msgs = db.prepare('SELECT user_id, content, e2e_files FROM messages WHERE channel_id = ?').all(channel.id);
       const uploadRe = UPLOAD_PATH_RE;
       for (const row of msgs) {
         const text = row.content || '';
         uploadRe.lastIndex = 0;
         let m;
         while ((m = uploadRe.exec(text)) !== null) {
-          if (isSafeUploadRelPath(m[1])) filenames.add(m[1]);
+          noteAuthorFile(row.user_id, m[1]);
+        }
+        if (row.e2e_files) {
+          try {
+            const parsed = JSON.parse(row.e2e_files);
+            if (Array.isArray(parsed)) {
+              for (const rel of parsed) {
+                if (typeof rel === 'string') noteAuthorFile(row.user_id, rel);
+              }
+            }
+          } catch { /* ignore malformed e2e_files JSON */ }
         }
       }
     } catch (err) {
       // Never block the delete; the DM's attachments just stay in uploads/.
       console.warn('delete-dm attachment scan failed:', err.message);
     }
+    const clientFilenames = new Set();
     if (Array.isArray(attachments)) {
-      for (const url of attachments) {
+      for (const url of attachments.slice(0, 200)) {
         if (typeof url !== 'string') continue;
         const match = url.match(UPLOAD_PATH_EXACT_RE);
-        if (match && isSafeUploadRelPath(match[1])) filenames.add(match[1]);
+        if (match && isSafeUploadRelPath(match[1])) clientFilenames.add(match[1]);
       }
     }
 
-    // Only the DM's own participants' attachments go with it.
     const participants = [...new Set([...db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(channel.id).map(r => r.user_id), ...extraOwners])];
+    const callerIsAdmin = !!socket.user.isAdmin && !!db.prepare('SELECT is_admin FROM users WHERE id = ?').get(socket.user.id)?.is_admin;
 
     const deleteAll = db.transaction((chId) => {
       db.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)').run(chId);
@@ -57,7 +76,15 @@ module.exports = function registerDmPurge(socket, ctx, _audit) {
     });
     deleteAll(channel.id);
 
-    for (const name of releasableUploads(db, filenames, participants)) await storage.softDelete(name);
+    const toRelease = new Set();
+    for (const [authorId, rels] of byAuthor) {
+      for (const name of releasableUploads(db, rels, [authorId])) toRelease.add(name);
+    }
+    if (clientFilenames.size) {
+      const allowedOwners = callerIsAdmin ? participants : [socket.user.id];
+      for (const name of releasableUploads(db, clientFilenames, allowedOwners)) toRelease.add(name);
+    }
+    for (const name of toRelease) await storage.softDelete(name);
     return true;
   }
   ctx.purgeDmChannel = purgeDmChannel;

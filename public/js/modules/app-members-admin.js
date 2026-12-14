@@ -1092,6 +1092,11 @@ _confirmTransferAdmin(userId, username) {
           <label class="form-label">${ssoConfirm ? t('modals.transfer_admin.totp_label') : t('modals.transfer_admin.password_label')}</label>
           <input type="${ssoConfirm ? 'text' : 'password'}" id="transfer-admin-pw" class="form-input" placeholder="${ssoConfirm ? t('modals.transfer_admin.totp_placeholder') : t('modals.transfer_admin.password_placeholder')}" ${ssoConfirm ? 'inputmode="numeric" maxlength="6" autocomplete="one-time-code"' : 'autocomplete="current-password"'}>
         </div>
+        ${ssoConfirm ? '' : `
+        <div class="form-group" id="transfer-admin-totp-group" style="display:none">
+          <label class="form-label">${t('modals.transfer_admin.totp_label')}</label>
+          <input type="text" id="transfer-admin-totp" class="form-input" placeholder="${t('modals.transfer_admin.totp_placeholder')}" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+        </div>`}
         <p id="transfer-admin-error" class="transfer-admin-error"></p>
       </div>
       <div class="modal-actions">
@@ -1103,6 +1108,8 @@ _confirmTransferAdmin(userId, username) {
   document.body.appendChild(overlay);
 
   const pwInput = overlay.querySelector('#transfer-admin-pw');
+  const totpGroup = overlay.querySelector('#transfer-admin-totp-group');
+  const totpInput = overlay.querySelector('#transfer-admin-totp');
   const errorEl = overlay.querySelector('#transfer-admin-error');
   const confirmBtn = overlay.querySelector('.transfer-admin-confirm');
   const close = () => overlay.remove();
@@ -1113,6 +1120,7 @@ _confirmTransferAdmin(userId, username) {
 
   pwInput.focus();
   pwInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmBtn.click(); });
+  if (totpInput) totpInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirmBtn.click(); });
 
   confirmBtn.addEventListener('click', () => {
     const secret = pwInput.value.trim();
@@ -1124,17 +1132,36 @@ _confirmTransferAdmin(userId, username) {
       pwInput.focus();
       return;
     }
+    const needTotp = !ssoConfirm && totpGroup && totpGroup.style.display !== 'none';
+    const totpCode = needTotp && totpInput ? totpInput.value.trim() : '';
+    if (needTotp && !totpCode) {
+      errorEl.textContent = t('modals.transfer_admin.error_totp_required');
+      errorEl.style.display = '';
+      totpInput.focus();
+      return;
+    }
     confirmBtn.disabled = true;
     confirmBtn.textContent = t('modals.transfer_admin.transferring');
-    const payload = ssoConfirm ? { userId, totpCode: secret } : { userId, password: secret };
+    const payload = ssoConfirm
+      ? { userId, totpCode: secret }
+      : { userId, password: secret, ...(totpCode ? { totpCode } : {}) };
     this.socket.emit('transfer-admin', payload, (res) => {
       if (res && res.error) {
         errorEl.textContent = res.error;
         errorEl.style.display = '';
         confirmBtn.disabled = false;
         confirmBtn.textContent = t('modals.transfer_admin.confirm_btn');
-        pwInput.value = '';
-        pwInput.focus();
+        if (res.code === 'totp_required' && totpGroup && totpInput) {
+          totpGroup.style.display = '';
+          totpInput.value = '';
+          totpInput.focus();
+        } else if (needTotp && totpInput && /code/i.test(res.error)) {
+          totpInput.value = '';
+          totpInput.focus();
+        } else {
+          pwInput.value = '';
+          pwInput.focus();
+        }
       } else if (res && res.success) {
         close();
         this._showToast(t('modals.transfer_admin.success'), 'info');

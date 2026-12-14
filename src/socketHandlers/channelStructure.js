@@ -80,14 +80,21 @@ function registerChannelCreation(socket, ctx, _audit, assignChannelCreatorRole) 
       // Optional: bulk-add every existing user to the new channel.
       // Lets admins approximate Discord-style "everyone is in every channel"
       // when a server uses the server-wide invite code. (#5271)
+      const addedIds = new Set([socket.user.id]);
       if (addAll) {
         try {
-          const allUsers = db.prepare('SELECT id FROM users').all();
+          const guestCsv = db.prepare("SELECT value FROM server_settings WHERE key = 'guest_channels'").get()?.value;
+          const guestAllowed = new Set(typeof guestCsv === 'string' ? guestCsv.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0) : []);
+          const allUsers = db.prepare('SELECT id, is_guest FROM users WHERE id NOT IN (SELECT user_id FROM bans)').all();
           const insertMember = db.prepare(
             'INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)'
           );
           const txn = db.transaction(() => {
-            for (const u of allUsers) insertMember.run(result.lastInsertRowid, u.id);
+            for (const u of allUsers) {
+              if (u.is_guest && u.id !== socket.user.id && !guestAllowed.has(Number(result.lastInsertRowid))) continue;
+              insertMember.run(result.lastInsertRowid, u.id);
+              addedIds.add(u.id);
+            }
           });
           txn();
         } catch (e) {
@@ -128,10 +135,10 @@ function registerChannelCreation(socket, ctx, _audit, assignChannelCreatorRole) 
         details: { code, isPrivate: !!isPrivate, expiresAt } });
 
       // If we mass-added every user, push the new channel to all currently
-      // connected sockets so it appears for them without a refresh. (#5271)
+      // connected sockets for users who were actually added. (#5271)
       if (addAll) {
         for (const [, s] of io.sockets.sockets) {
-          if (!s.user || s.user.isBot || s.user.id === socket.user.id) continue;
+          if (!s.user || s.user.isBot || s.user.id === socket.user.id || !addedIds.has(s.user.id)) continue;
           s.join(`channel:${code}`);
           s.emit('channel-created', channel);
         }
@@ -199,7 +206,13 @@ function registerSubChannelCreation(socket, ctx, _audit, assignChannelCreatorRol
         'INSERT INTO channels (name, code, created_by, parent_channel_id, position, is_private, expires_at, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
       ).run(name, code, socket.user.id, parentChannel.id, position, isPrivate, expiresAt, category);
 
-      const parentMembers = db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(parentChannel.id);
+      const guestCsv = db.prepare("SELECT value FROM server_settings WHERE key = 'guest_channels'").get()?.value;
+      const guestAllowed = new Set(typeof guestCsv === 'string' ? guestCsv.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0) : []);
+      const parentMembers = db.prepare(`
+        SELECT cm.user_id, u.is_guest FROM channel_members cm
+        JOIN users u ON u.id = cm.user_id
+        WHERE cm.channel_id = ? AND u.id NOT IN (SELECT user_id FROM bans)
+      `).all(parentChannel.id).filter(m => !m.is_guest || m.user_id === socket.user.id || guestAllowed.has(Number(result.lastInsertRowid)));
       const membersToAdd = isPrivate ? [{ user_id: socket.user.id }] : parentMembers;
       const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
       membersToAdd.forEach(m => insertMember.run(result.lastInsertRowid, m.user_id));
@@ -233,7 +246,11 @@ function registerSubChannelCreation(socket, ctx, _audit, assignChannelCreatorRol
             // is configured to grant access on promote. Private sub-channels
             // also receive role-based members so the role still works there.
             if (a.grant_on_promote) {
-              const holders = db.prepare('SELECT DISTINCT user_id FROM user_roles WHERE role_id = ?').all(a.role_id);
+              const holders = db.prepare(`
+                SELECT DISTINCT ur.user_id FROM user_roles ur
+                JOIN users u ON u.id = ur.user_id
+                WHERE ur.role_id = ? AND u.id NOT IN (SELECT user_id FROM bans) AND u.is_guest = 0
+              `).all(a.role_id);
               holders.forEach(h => insMemberRole.run(result.lastInsertRowid, h.user_id));
             }
           });

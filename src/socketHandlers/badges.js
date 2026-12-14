@@ -22,7 +22,7 @@ module.exports = function register(socket, ctx) {
   const answer = (cb) => (typeof cb === 'function' ? cb : () => {});
 
   const canManage = () => {
-    if (!socket.user || socket.user.isBot) return false;
+    if (!socket.user || socket.user.isBot || socket.user.botAccount) return false;
     try {
       return !!(socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_badges'));
     } catch (err) {
@@ -264,7 +264,7 @@ module.exports = function register(socket, ctx) {
   // A member hides one of their own badges, or shows it again.
   socket.on('set-badge-hidden', (data, callback) => {
     const cb = answer(callback);
-    if (!socket.user || socket.user.isBot) return cb({ error: 'Invalid request' });
+    if (!socket.user || socket.user.isBot || socket.user.botAccount) return cb({ error: 'Invalid request' });
     if (!data || typeof data.hidden !== 'boolean') return cb({ error: 'Invalid request' });
     try {
       const badge = badges.getBadge(db, data.badgeId);
