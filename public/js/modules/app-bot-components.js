@@ -354,12 +354,16 @@ _botEmbedHtml(e, sealed = false) {
 // one inside code stays as typed.
 _botRichText(text, widgets, sealed = false) {
   if (!widgets.size) return this._formatContent(text);
-  const mark = `bw${Math.random().toString(36).slice(2, 10)}x`;
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else bytes.forEach((_, idx) => { bytes[idx] = Math.floor(Math.random() * 256); });
+  const mark = `bw${Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')}x`;
   const ids = [];
   const marked = text.replace(/\{\{([\w-]+)\}\}/g, (m, id) => (widgets.has(id) ? `${mark}${ids.push(id) - 1}x` : m));
-  const found = new RegExp(`(<pre[\\s\\S]*?</pre>|<code[\\s\\S]*?</code>)|${mark}(\\d+)x`, 'g');
-  return this._formatContent(marked).replace(found, (m, code, i) => (code
-    ? code.replace(new RegExp(`${mark}(\\d+)x`, 'g'), (_, j) => `{{${ids[j]}}}`)
+  const restoreRaw = new RegExp(`${mark}(\\d+)x`, 'g');
+  const found = new RegExp(`(<pre[\\s\\S]*?</pre>|<code[\\s\\S]*?</code>|<[^>]+>)|${mark}(\\d+)x`, 'g');
+  return this._formatContent(marked).replace(found, (m, skip, i) => (skip
+    ? skip.replace(restoreRaw, (_, j) => `{{${ids[j]}}}`)
     : this._botWidgetHtml(widgets.get(ids[i]), sealed, widgets)));
 },
 

@@ -28,6 +28,7 @@
  */
 
 const express = require('express');
+const { safeStringEqual } = require('./safeEqual');
 // NOT destructured at the top. auth.js requires this file near its own end, so
 // when server.js loads auth first (which it does), this module evaluates while
 // auth.js is only part-way through and its module.exports is still empty. A
@@ -206,8 +207,7 @@ function _takeSpotifyBind(req, token) {
   _spotifyBinds.delete(key);
   if (!entry || Date.now() - entry.at > 10 * 60 * 1000) return false;
   const got = _cookieValue(req, SPOTIFY_BIND_COOKIE);
-  return got.length === entry.bind.length
-    && require('crypto').timingSafeEqual(Buffer.from(got), Buffer.from(entry.bind));
+  return Boolean(entry.bind) && safeStringEqual(got, entry.bind);
 }
 
 /** True when the request came from a page on this server, not another site. */

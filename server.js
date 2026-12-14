@@ -99,6 +99,7 @@ const crypto = require('crypto');
 const helmet = require('helmet');
 const multer = require('multer');
 const { sniffImageType } = require('./src/imageMetadata');
+const { sanitizeUploadExt, validateImageMagic, ensureSafeExtension, discardTempUpload } = require('./src/uploadValidation');
 const privacyPass = require('./src/privacyPass');
 const diskGuard = require('./src/diskGuard');
 
@@ -797,7 +798,7 @@ const uploadDir = UPLOADS_DIR;
 const uploadStorage = privacyPass.diskStorage({
   destination: uploadDir,
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
+    const ext = sanitizeUploadExt(file.originalname);
     cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
   }
 });
@@ -1459,25 +1460,19 @@ app.post('/api/upload-server-icon', uploadLimiter, uploadDiskGuard, (req, res) =
     if (err) return res.status(400).json({ error: err.message, code: err.code });
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     if (req.file.size > 2 * 1024 * 1024) {
-      fs.unlinkSync(req.file.path);
+      discardTempUpload(req.file);
       return res.status(400).json({ error: 'Server icon must be under 2 MB' });
     }
-    // Validate magic bytes
-    try {
-      const fd = fs.openSync(req.file.path, 'r');
-      const hdr = Buffer.alloc(12);
-      fs.readSync(fd, hdr, 0, 12, 0);
-      fs.closeSync(fd);
-      let validMagic = false;
-      if (req.file.mimetype === 'image/jpeg') validMagic = hdr[0] === 0xFF && hdr[1] === 0xD8 && hdr[2] === 0xFF;
-      else if (req.file.mimetype === 'image/png') validMagic = hdr[0] === 0x89 && hdr[1] === 0x50 && hdr[2] === 0x4E && hdr[3] === 0x47;
-      else if (req.file.mimetype === 'image/gif') validMagic = hdr.slice(0, 6).toString().startsWith('GIF8');
-      else if (req.file.mimetype === 'image/webp') validMagic = hdr.slice(0, 4).toString() === 'RIFF' && hdr.slice(8, 12).toString() === 'WEBP';
-      if (!validMagic) { fs.unlinkSync(req.file.path); return res.status(400).json({ error: 'Invalid image' }); }
-    } catch { try { fs.unlinkSync(req.file.path); } catch { /* rejected temp upload may already be gone */ } return res.status(400).json({ error: 'Failed to validate' }); }
+    const img = validateImageMagic(req.file.path, req.file.mimetype);
+    if (!img) { discardTempUpload(req.file); return res.status(400).json({ error: 'Invalid image' }); }
+    let finalName;
+    try { finalName = ensureSafeExtension(req.file, img.ext); } catch {
+      discardTempUpload(req.file);
+      return res.status(400).json({ error: 'Failed to validate' });
+    }
 
-    try { await storage.admitUpload(req.file); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
-    const iconUrl = `/uploads/${req.file.filename}`;
+    try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+    const iconUrl = `/uploads/${finalName}`;
     const { getDb } = require('./src/database');
     getDb().prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('server_icon', ?)").run(iconUrl);
     auditHttp(user, 'server_setting_update', { target_type: 'setting', target_name: 'server_icon', details: { key: 'server_icon', value: iconUrl } });
@@ -1498,24 +1493,19 @@ app.post('/api/upload-role-icon', uploadLimiter, uploadDiskGuard, (req, res) => 
     if (err) return res.status(400).json({ error: err.message, code: err.code });
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     if (req.file.size > 512 * 1024) {
-      fs.unlinkSync(req.file.path);
+      discardTempUpload(req.file);
       return res.status(400).json({ error: 'Role icon must be under 512 KB' });
     }
-    try {
-      const fd = fs.openSync(req.file.path, 'r');
-      const hdr = Buffer.alloc(12);
-      fs.readSync(fd, hdr, 0, 12, 0);
-      fs.closeSync(fd);
-      let validMagic = false;
-      if (req.file.mimetype === 'image/jpeg') validMagic = hdr[0] === 0xFF && hdr[1] === 0xD8 && hdr[2] === 0xFF;
-      else if (req.file.mimetype === 'image/png') validMagic = hdr[0] === 0x89 && hdr[1] === 0x50 && hdr[2] === 0x4E && hdr[3] === 0x47;
-      else if (req.file.mimetype === 'image/gif') validMagic = hdr.slice(0, 6).toString().startsWith('GIF8');
-      else if (req.file.mimetype === 'image/webp') validMagic = hdr.slice(0, 4).toString() === 'RIFF' && hdr.slice(8, 12).toString() === 'WEBP';
-      if (!validMagic) { fs.unlinkSync(req.file.path); return res.status(400).json({ error: 'Invalid image' }); }
-    } catch { try { fs.unlinkSync(req.file.path); } catch { /* rejected temp upload may already be gone */ } return res.status(400).json({ error: 'Failed to validate' }); }
+    const img = validateImageMagic(req.file.path, req.file.mimetype);
+    if (!img) { discardTempUpload(req.file); return res.status(400).json({ error: 'Invalid image' }); }
+    let finalName;
+    try { finalName = ensureSafeExtension(req.file, img.ext); } catch {
+      discardTempUpload(req.file);
+      return res.status(400).json({ error: 'Failed to validate' });
+    }
 
-    try { await storage.admitUpload(req.file); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
-    const iconUrl = `/uploads/${req.file.filename}`;
+    try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+    const iconUrl = `/uploads/${finalName}`;
     res.json({ path: iconUrl });
   });
 });
@@ -1534,23 +1524,19 @@ app.post('/api/upload-server-banner', uploadLimiter, uploadDiskGuard, (req, res)
     if (err) return res.status(400).json({ error: err.message, code: err.code });
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     if (req.file.size > 4 * 1024 * 1024) {
-      fs.unlinkSync(req.file.path);
+      discardTempUpload(req.file);
       return res.status(400).json({ error: 'Server banner must be under 4 MB' });
     }
-    try {
-      const fd = fs.openSync(req.file.path, 'r');
-      const hdr = Buffer.alloc(12);
-      fs.readSync(fd, hdr, 0, 12, 0);
-      fs.closeSync(fd);
-      const isJpeg = hdr[0] === 0xFF && hdr[1] === 0xD8 && hdr[2] === 0xFF;
-      const isPng  = hdr[0] === 0x89 && hdr[1] === 0x50 && hdr[2] === 0x4E && hdr[3] === 0x47;
-      const isGif  = hdr.slice(0, 6).toString().startsWith('GIF8');
-      const isWebp = hdr.slice(0, 4).toString() === 'RIFF' && hdr.slice(8, 12).toString() === 'WEBP';
-      if (!isJpeg && !isPng && !isGif && !isWebp) { fs.unlinkSync(req.file.path); return res.status(400).json({ error: 'Invalid image: only JPG, PNG, GIF, or WebP' }); }
-    } catch { try { fs.unlinkSync(req.file.path); } catch { /* rejected temp upload may already be gone */ } return res.status(400).json({ error: 'Failed to validate' }); }
+    const img = validateImageMagic(req.file.path);
+    if (!img) { discardTempUpload(req.file); return res.status(400).json({ error: 'Invalid image: only JPG, PNG, GIF, or WebP' }); }
+    let finalName;
+    try { finalName = ensureSafeExtension(req.file, img.ext); } catch {
+      discardTempUpload(req.file);
+      return res.status(400).json({ error: 'Failed to validate' });
+    }
 
-    try { await storage.admitUpload(req.file); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
-    const bannerUrl = `/uploads/${req.file.filename}`;
+    try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+    const bannerUrl = `/uploads/${finalName}`;
     const { getDb } = require('./src/database');
     getDb().prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('server_banner', ?)").run(bannerUrl);
     auditHttp(user, 'server_setting_update', { target_type: 'setting', target_name: 'server_banner', details: { key: 'server_banner', value: bannerUrl } });

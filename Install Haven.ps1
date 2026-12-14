@@ -1,4 +1,4 @@
-﻿# ═══════════════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════
 # Haven: Graphical Installer (PowerShell WPF)
 # Usage: powershell -ExecutionPolicy Bypass -File "Install Haven.ps1"
 # ═══════════════════════════════════════════════════════════
@@ -494,7 +494,7 @@ $ui['btnNext3'].Add_Click({
     if (!(Test-Path $DATA_DIR)) { New-Item -ItemType Directory -Path $DATA_DIR -Force | Out-Null }
     if ((Test-Path "$HAVEN_DIR\.env.example") -and !(Test-Path "$DATA_DIR\.env")) {
         $envContent = Get-Content "$HAVEN_DIR\.env.example" -Raw
-        if ($adminUser) { $envContent = $envContent -replace 'ADMIN_USERNAME=.*', "ADMIN_USERNAME=$adminUser" }
+        if ($adminUser -and $adminUser -match '^[A-Za-z0-9_.-]+$') { $envContent = $envContent -replace 'ADMIN_USERNAME=.*', "ADMIN_USERNAME=$adminUser" }
         Set-Content -Path "$DATA_DIR\.env" -Value $envContent -NoNewline
     }
     Set-Step 'step3' 'done' 'Data directory ready'
@@ -519,29 +519,17 @@ $ui['btnNext3'].Add_Click({
     # ── Step 5: Configure server ──
     Set-Step 'step5' 'active' 'Configuring server...'
     try {
-        $configScript = @"
-const { initDatabase, getDb } = require('./src/database');
-initDatabase();
-const db = getDb();
-db.prepare("INSERT OR REPLACE INTO server_settings(key,value) VALUES('server_name',?)").run('$($serverName -replace "'","''")');
-db.prepare("INSERT OR REPLACE INTO server_settings(key,value) VALUES('tunnel_enabled',?)").run('$tunnelEnabled');
-db.prepare("INSERT OR REPLACE INTO server_settings(key,value) VALUES('tunnel_provider',?)").run('$tunnelProvider');
-"@
-        if ($adminUser -and $adminPass) {
-            $configScript += @"
-
-const bcrypt = require('bcryptjs');
-const hash = bcrypt.hashSync('$($adminPass -replace "'","''")', 12);
-const existing = db.prepare("SELECT id FROM users WHERE username = ?").get('$adminUser');
-if (!existing) {
-  db.prepare("INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)").run('$adminUser', hash);
-  console.log('Admin account created');
-} else {
-  console.log('User already exists');
-}
-"@
-        }
-        $configScript | & node -e "process.stdin.resume();let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>eval(d));" 2>&1
+        $configPayload = @{
+            serverName     = [string]$serverName
+            tunnelEnabled  = [string]$tunnelEnabled
+            tunnelProvider = [string]$tunnelProvider
+            adminUser      = [string]$adminUser
+            adminPass      = [string]$adminPass
+        } | ConvertTo-Json -Compress
+        $configRunner = @'
+let d='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>{d+=c;});process.stdin.on('end',()=>{const c=JSON.parse(d),{initDatabase,getDb}=require('./src/database');initDatabase();const db=getDb(),s=db.prepare('INSERT OR REPLACE INTO server_settings(key,value) VALUES(?,?)');s.run('server_name',c.serverName||'Haven');s.run('tunnel_enabled',c.tunnelEnabled||'false');s.run('tunnel_provider',c.tunnelProvider||'');if(c.adminUser&&c.adminPass){const h=require('bcryptjs').hashSync(c.adminPass,12),e=db.prepare('SELECT id FROM users WHERE username = ?').get(c.adminUser);if(!e){db.prepare('INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)').run(c.adminUser,h);console.log('Admin account created');}else{console.log('User already exists');}}});
+'@
+        $configPayload | & node -e $configRunner 2>&1
         Set-Step 'step5' 'done' 'Server configured'
     } catch {
         Set-Step 'step5' 'error' "Config failed: $_"

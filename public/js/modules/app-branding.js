@@ -9,7 +9,8 @@ _applyServerBranding() {
   // server_name_effective folds in SERVER_NAME from the environment, so a
   // server named only through docker doesn't read as "HAVEN" in here. (#5489)
   const name = this.serverSettings.server_name || this.serverSettings.server_name_effective || 'HAVEN';
-  const icon = this.serverSettings.server_icon || '';
+  const rawIcon = typeof this.serverSettings.server_icon === 'string' ? this.serverSettings.server_icon.trim() : '';
+  const icon = /^\/uploads\/[\w\-.]+$/.test(rawIcon) && !rawIcon.includes('..') ? rawIcon : '';
 
   // Sidebar brand text
   const brandText = document.querySelector('.brand-text');
@@ -77,10 +78,17 @@ _applyServerBranding() {
   // Admin preview
   const preview = document.getElementById('server-icon-preview');
   if (preview) {
+    preview.textContent = '';
     if (icon) {
-      preview.innerHTML = `<img src="${icon}" alt="${t('media.server_icon_alt')}">`;
+      const img = document.createElement('img');
+      img.src = icon;
+      img.alt = t('media.server_icon_alt');
+      preview.appendChild(img);
     } else {
-      preview.innerHTML = '<span class="server-icon-text">⬡</span>';
+      const span = document.createElement('span');
+      span.className = 'server-icon-text';
+      span.textContent = '⬡';
+      preview.appendChild(span);
     }
   }
 

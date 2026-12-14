@@ -14,6 +14,7 @@ const { verifyToken } = require('../auth');
 const { sanitizeSoundName } = require('../socketHandlers');
 const createPermissions = require('../socketHandlers/asyncPermissions');
 const { lockUserPreferences } = require('../db/userPreferences');
+const { IMAGE_MIME_TO_EXT, validateImageMagic, validateAudioMagic, ensureSafeExtension, discardTempUpload } = require('../uploadValidation');
 const ROOT = path.join(__dirname, '..', '..');
 
 function customSound(db, name) {
@@ -74,18 +75,31 @@ module.exports = function registerMediaLibrary(deps) {
       if (err) return res.status(400).json({ error: err.message, code: err.code });
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
-      let name = sanitizeSoundName(req.body.name || '');
-      if (!name) name = path.basename(req.file.filename, path.extname(req.file.filename));
+      const audio = validateAudioMagic(req.file.path, req.file.mimetype);
+      if (!audio) {
+        discardTempUpload(req.file);
+        return res.status(400).json({ error: 'File content does not match audio type' });
+      }
+      let finalName;
+      try {
+        finalName = ensureSafeExtension(req.file, audio.ext);
+      } catch {
+        discardTempUpload(req.file);
+        return res.status(400).json({ error: 'Failed to validate file' });
+      }
 
-      try { await storage.admitUpload(req.file); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+      let name = sanitizeSoundName(req.body.name || '');
+      if (!name) name = path.basename(finalName, path.extname(finalName));
+
+      try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
       const { getDb } = require('../database');
       try {
         getDb().prepare(
           'INSERT OR REPLACE INTO custom_sounds (name, filename, uploaded_by) VALUES (?, ?, ?)'
-        ).run(name, req.file.filename, user.id);
+        ).run(name, finalName, user.id);
         auditHttp(user, 'sound_add', { target_name: name });
         broadcastLibraryUpdate(req, 'sounds');
-        res.json({ name, url: `/uploads/${req.file.filename}` });
+        res.json({ name, url: `/uploads/${finalName}` });
       } catch { res.status(500).json({ error: 'Failed to save sound' }); }
     });
   });
@@ -266,18 +280,31 @@ module.exports = function registerMediaLibrary(deps) {
       if (err) return res.status(400).json({ error: err.message, code: err.code });
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
-      const name = cleanEmojiName(req.body.name) || cleanEmojiName(path.basename(req.file.filename, path.extname(req.file.filename)));
-      if (!isEmojiName(name)) { fs.unlink(req.file.path, () => {}); return res.status(400).json({ error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); }
+      const img = validateImageMagic(req.file.path, req.file.mimetype);
+      if (!img) {
+        discardTempUpload(req.file);
+        return res.status(400).json({ error: 'File content does not match image type' });
+      }
+      let finalName;
+      try {
+        finalName = ensureSafeExtension(req.file, img.ext);
+      } catch {
+        discardTempUpload(req.file);
+        return res.status(400).json({ error: 'Failed to validate file' });
+      }
 
-      try { await storage.admitUpload(req.file); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+      const name = cleanEmojiName(req.body.name) || cleanEmojiName(path.basename(finalName, path.extname(finalName)));
+      if (!isEmojiName(name)) { discardTempUpload(req.file); return res.status(400).json({ error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); }
+
+      try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
       const { getDb } = require('../database');
       try {
         getDb().prepare(
           'INSERT OR REPLACE INTO custom_emojis (name, filename, uploaded_by) VALUES (?, ?, ?)'
-        ).run(name, req.file.filename, user.id);
+        ).run(name, finalName, user.id);
         auditHttp(user, 'emoji_add', { target_name: name });
         broadcastLibraryUpdate(req, 'emojis');
-        res.json({ name, url: `/uploads/${req.file.filename}` });
+        res.json({ name, url: `/uploads/${finalName}` });
       } catch { res.status(500).json({ error: 'Failed to save emoji' }); }
     });
   });
@@ -301,11 +328,15 @@ module.exports = function registerMediaLibrary(deps) {
 
       for (const file of req.files) {
         const name = cleanEmojiName(path.basename(Buffer.from(file.originalname, 'latin1').toString('utf8'), path.extname(file.originalname))) || cleanEmojiName(path.basename(file.filename, path.extname(file.filename)));
-        if (!isEmojiName(name)) { fs.unlink(file.path, () => {}); errors.push({ name, error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); continue; }
-        try { await storage.admitUpload(file); } catch (e) { errors.push({ name, error: 'Failed to store the upload' }); continue; }
+        if (!isEmojiName(name)) { discardTempUpload(file); errors.push({ name, error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); continue; }
+        const img = validateImageMagic(file.path, file.mimetype);
+        if (!img) { discardTempUpload(file); errors.push({ name, error: 'File content does not match image type' }); continue; }
+        let finalName;
+        try { finalName = ensureSafeExtension(file, img.ext); } catch { discardTempUpload(file); errors.push({ name, error: 'Failed to validate file' }); continue; }
+        try { await storage.admitUpload(file, finalName); } catch (e) { errors.push({ name, error: 'Failed to store the upload' }); continue; }
         try {
-          insert.run(name, file.filename, user.id);
-          results.push({ name, url: `/uploads/${file.filename}` });
+          insert.run(name, finalName, user.id);
+          results.push({ name, url: `/uploads/${finalName}` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }
@@ -510,7 +541,7 @@ module.exports = function registerMediaLibrary(deps) {
   const stickerStorage = privacyPass.diskStorage({
     destination: STICKERS_DIR,
     filename: (req, file, cb) => {
-      const ext = path.extname(file.originalname).toLowerCase();
+      const ext = IMAGE_MIME_TO_EXT[file.mimetype] || '';
       cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
     }
   });
@@ -538,22 +569,35 @@ module.exports = function registerMediaLibrary(deps) {
       if (err) return res.status(400).json({ error: err.message, code: err.code });
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
+      const img = validateImageMagic(req.file.path, req.file.mimetype);
+      if (!img) {
+        discardTempUpload(req.file);
+        return res.status(400).json({ error: 'File content does not match image type' });
+      }
+      let finalName;
+      try {
+        finalName = ensureSafeExtension(req.file, img.ext);
+      } catch {
+        discardTempUpload(req.file);
+        return res.status(400).json({ error: 'Failed to validate file' });
+      }
+
       let name = (req.body.name || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
-      if (!name) name = path.basename(req.file.filename, path.extname(req.file.filename));
+      if (!name) name = path.basename(finalName, path.extname(finalName));
       if (name.length > 40) name = name.slice(0, 40);
 
       let pack = (req.body.pack_name || '').trim().slice(0, 40);
       if (!pack) pack = 'General';
 
-      try { await storage.admitUpload(req.file); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+      try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
       const { getDb } = require('../database');
       try {
         getDb().prepare(
           'INSERT OR REPLACE INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, ?)'
-        ).run(name, pack, req.file.filename, user.id);
+        ).run(name, pack, finalName, user.id);
         auditHttp(user, 'sticker_add', { target_name: name, details: { pack } });
         broadcastLibraryUpdate(req, 'stickers');
-        res.json({ name, pack_name: pack, url: `/uploads/stickers/${req.file.filename}` });
+        res.json({ name, pack_name: pack, url: `/uploads/stickers/${finalName}` });
       } catch { res.status(500).json({ error: 'Failed to save sticker' }); }
     });
   });
@@ -582,10 +626,14 @@ module.exports = function registerMediaLibrary(deps) {
           .replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
         if (!name) name = path.basename(file.filename, path.extname(file.filename));
         if (name.length > 40) name = name.slice(0, 40);
-        try { await storage.admitUpload(file); } catch (e) { errors.push({ name, error: 'Failed to store the upload' }); continue; }
+        const img = validateImageMagic(file.path, file.mimetype);
+        if (!img) { discardTempUpload(file); errors.push({ name, error: 'File content does not match image type' }); continue; }
+        let finalName;
+        try { finalName = ensureSafeExtension(file, img.ext); } catch { discardTempUpload(file); errors.push({ name, error: 'Failed to validate file' }); continue; }
+        try { await storage.admitUpload(file, finalName); } catch (e) { errors.push({ name, error: 'Failed to store the upload' }); continue; }
         try {
-          insert.run(name, pack, file.filename, user.id);
-          results.push({ name, pack_name: pack, url: `/uploads/stickers/${file.filename}` });
+          insert.run(name, pack, finalName, user.id);
+          results.push({ name, pack_name: pack, url: `/uploads/stickers/${finalName}` });
         } catch (e) {
           errors.push({ name, error: e.message });
         }

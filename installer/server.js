@@ -297,10 +297,12 @@ async function runInstall(config, res) {
       if (fs.existsSync(envExample) && !fs.existsSync(envDest)) {
         envCreated = true;
         let envContent = fs.readFileSync(envExample, 'utf8');
-        if (adminUser) envContent = envContent.replace(/ADMIN_USERNAME=.*/,'ADMIN_USERNAME=' + adminUser);
+        if (typeof adminUser === 'string' && /^[A-Za-z0-9_.-]+$/.test(adminUser)) {
+          envContent = envContent.replace(/ADMIN_USERNAME=.*/, () => 'ADMIN_USERNAME=' + adminUser);
+        }
         envContent += '\nFCM_RELAY_URL=https://us-central1-amni-haven.cloudfunctions.net/sendPush\n';
         envContent += 'FCM_PUSH_KEY=YOUR_GLOBAL_SECRET_KEY_HERE\n';
-        fs.writeFileSync(envDest, envContent);
+        fs.writeFileSync(envDest, envContent, { mode: 0o600 });
       }
       send(res, { step: 'datadir', state: 'done', label: 'Data directory ready', progress: 45 });
     } catch (e) {
@@ -319,8 +321,8 @@ async function runInstall(config, res) {
         // The .env made above names the first admin, as the original install did.
         const envDest = path.join(DATA_DIR, '.env');
         if (envCreated && restored.adminUsername && /^[A-Za-z0-9_.-]+$/.test(restored.adminUsername)) {
-          const envContent = fs.readFileSync(envDest, 'utf8').replace(/ADMIN_USERNAME=.*/, 'ADMIN_USERNAME=' + restored.adminUsername);
-          fs.writeFileSync(envDest, envContent);
+          const envContent = fs.readFileSync(envDest, 'utf8').replace(/ADMIN_USERNAME=.*/, () => 'ADMIN_USERNAME=' + restored.adminUsername);
+          fs.writeFileSync(envDest, envContent, { mode: 0o600 });
         }
         send(res, { step: 'restore', state: 'done', label: 'Backup restored', progress: 50 });
       } catch (e) {
@@ -380,14 +382,15 @@ if (!existing) {
 ` : ''}
 `;
 
-      const tmpScript = path.join(HAVEN_DIR, `haven-config-${Date.now()}.js`);
-      fs.writeFileSync(tmpScript, configScript);
+      const tmpScript = path.join(HAVEN_DIR, `haven-config-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.js`);
+      fs.writeFileSync(tmpScript, configScript, { mode: 0o600, flag: 'wx' });
       try {
         await run('node', [tmpScript], { cwd: HAVEN_DIR });
         send(res, { step: 'config', state: 'done', label: 'Server configured', progress: 80 });
-        try { fs.unlinkSync(tmpScript); } catch { /* a leftover temp script is harmless; the next run overwrites it */ }
       } catch (runErr) {
         throw new Error(runErr.message || 'Run failed');
+      } finally {
+        try { fs.unlinkSync(tmpScript); } catch { /* temp script may already be gone */ }
       }
     } catch (e) {
       send(res, { step: 'config', state: 'error', label: 'Config failed: ' + e.message, progress: 80 });

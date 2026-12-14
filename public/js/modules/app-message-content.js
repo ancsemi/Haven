@@ -337,7 +337,7 @@ _formatContent(str, opts) {
   // ── Markdown images & links (extract before auto-linking) ──
   const mdLinks = [];
   // ![alt](url)
-  html = html.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (full, alt, url) => {
+  html = html.replace(/!\[([^\x00\]]*)\]\((https?:\/\/[^\s)\x00]+)\)/g, (full, alt, url) => {
     const safeUrl = this._rawHttpUrl(url);
     if (!safeUrl) return full;
     const idx = mdLinks.length;
@@ -354,7 +354,7 @@ _formatContent(str, opts) {
     return ph('MDLINK', idx);
   });
   // [text](url)
-  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (full, text, url) => {
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\x00]+)\)/g, (full, text, url) => {
     const safeUrl = this._rawHttpUrl(url);
     if (!safeUrl) return full;
     const idx = mdLinks.length;
@@ -737,6 +737,19 @@ _formatContent(str, opts) {
     html = html.replace(new RegExp(`(?:<br>)?${ph('BLOCKQUOTE', idx)}(?:<br>)?`), () => block);
   });
 
+  // ── Restore markdown links/images ──
+  // Function replacements throughout: a URL holding $& or $' must not be
+  // read as a replacement pattern. Restored before code blocks / inline code
+  // so code spans inside link text (e.g. [`fn()`](https://...)) resolve cleanly.
+  mdLinks.forEach((link, idx) => {
+    html = html.replace(ph('MDLINK', idx), () => link);
+  });
+
+  // ── Restore auto-linked URLs ──
+  autoLinks.forEach((link, idx) => {
+    html = html.replace(ph('AUTOLINK', idx), () => link);
+  });
+
   // ── Restore fenced code blocks ──
   codeBlocks.forEach((block, idx) => {
     const escaped = this._escapeHtml(block.code).replace(/\n$/, '');
@@ -751,18 +764,6 @@ _formatContent(str, opts) {
   });
   inlineCode.forEach((code, idx) => {
     html = html.replace(ph('INLINECODE', idx), () => `<code class="inline-code">${this._escapeHtml(code)}</code>`);
-  });
-
-  // ── Restore markdown links/images ──
-  // Function replacements throughout: a URL holding $& or $' must not be
-  // read as a replacement pattern.
-  mdLinks.forEach((link, idx) => {
-    html = html.replace(ph('MDLINK', idx), () => link);
-  });
-
-  // ── Restore auto-linked URLs ──
-  autoLinks.forEach((link, idx) => {
-    html = html.replace(ph('AUTOLINK', idx), () => link);
   });
 
   // ── Restore timestamps ──
