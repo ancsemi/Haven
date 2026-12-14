@@ -1939,14 +1939,24 @@ function initDatabase() {
   return db;
 }
 
+// PostgreSQL is not ready for normal server use. Only code can lift the
+// startup block below: no environment variable or config value reaches this.
+// The PostgreSQL app tests preload test/allowPostgresPreview.js, which the
+// Docker image leaves out.
+let postgresPreviewAllowed = false;
+
+function allowPostgresPreview() {
+  postgresPreviewAllowed = true;
+}
+
 // The legacy initializer stays synchronous for SQLite callers and tests.
 // PostgreSQL boot is explicit while unsupported app features are migrated.
 async function initDatabaseAsync() {
   const url = String(process.env.HAVEN_DATABASE_URL || '').trim();
   if (!url) return initDatabase();
-  // PostgreSQL is not ready for normal server use. Developers can comment out
-  // this throw and set HAVEN_POSTGRES_PREVIEW=1 to test the preview below.
-  throw new Error('PostgreSQL server startup is disabled while database migration is in progress. Leave HAVEN_DATABASE_URL unset to use SQLite.');
+  if (!postgresPreviewAllowed) {
+    throw new Error('PostgreSQL server startup is disabled while database migration is in progress. Leave HAVEN_DATABASE_URL unset to use SQLite.');
+  }
   if (process.env.HAVEN_POSTGRES_PREVIEW !== '1') return initDatabase();
   const driver = fromEnv();
   try {
@@ -1969,4 +1979,4 @@ function getAsyncDb() {
   return db.async;
 }
 
-module.exports = { initDatabase, initDatabaseAsync, getDb, getAsyncDb };
+module.exports = { initDatabase, initDatabaseAsync, allowPostgresPreview, getDb, getAsyncDb };

@@ -1,8 +1,7 @@
 'use strict';
 
-// PostgreSQL app/startup tests require manually commenting out the explicit
-// throw in src/database.js initDatabaseAsync() during migration. Restore the
-// throw before committing: ordinary server startup must remain blocked.
+// Ordinary startup refuses PostgreSQL during the migration. The server here
+// starts with test/allowPostgresPreview.js preloaded, which lifts that block.
 
 // Starts server.js, not a subset of its handlers. This catches synchronous
 // startup reads and browser bootstrap calls that the query harness cannot.
@@ -71,7 +70,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
   });
   async function start() {
     output = '';
-    server = spawn(process.execPath, ['server.js'], {
+    server = spawn(process.execPath, ['-r', path.join(__dirname, 'allowPostgresPreview.js'), 'server.js'], {
       cwd: path.join(__dirname, '..'), env: {
         ...process.env, HAVEN_DATA_DIR: data, HAVEN_DATABASE_URL: url.href, HAVEN_POSTGRES_PREVIEW: '1',
         JWT_SECRET, ADMIN_USERNAME: 'admin', ADMIN_RESET_PASSWORD: '',

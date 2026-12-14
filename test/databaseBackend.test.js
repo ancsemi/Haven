@@ -186,10 +186,7 @@ test('full schema initialization reopens the same database without stale stateme
   } finally { db.close(); }
 });
 
-test('ordinary PostgreSQL startup stays blocked even with the preview flag set', {
-  // PostgreSQL startup tests deliberately run with the source guard removed.
-  skip: !!process.env.HAVEN_TEST_POSTGRES_URL,
-}, async (t) => {
+test('ordinary PostgreSQL startup stays blocked even with the preview flag set', async (t) => {
   const originalUrl = process.env.HAVEN_DATABASE_URL;
   const originalPreview = process.env.HAVEN_POSTGRES_PREVIEW;
   t.after(() => {

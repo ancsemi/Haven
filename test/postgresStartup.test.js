@@ -1,8 +1,7 @@
 'use strict';
 
-// PostgreSQL app/startup tests require manually commenting out the explicit
-// throw in src/database.js initDatabaseAsync() during migration. Restore the
-// throw before committing: ordinary server startup must remain blocked.
+// Ordinary startup refuses PostgreSQL during the migration. This test lifts
+// that block in its own process with allowPostgresPreview().
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -34,7 +33,9 @@ test('PostgreSQL preview installs a real constrained schema and rolls transactio
     delete process.env.HAVEN_POSTGRES_PREVIEW;
     fs.rmSync(data, { recursive: true, force: true });
   });
-  db = await require('../src/database').initDatabaseAsync();
+  const database = require('../src/database');
+  database.allowPostgresPreview();
+  db = await database.initDatabaseAsync();
   const { initializePostgres } = require('../src/db/postgres/schema');
   const versions = () => db.prepare('SELECT version FROM haven_schema_migrations ORDER BY version').all();
   assert.equal(db.kind, 'postgres');
