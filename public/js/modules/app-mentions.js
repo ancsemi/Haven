@@ -20,10 +20,19 @@ _mentionsInit() {
   this._mentionsRenderBadge();
 },
 
-_mentionsPersist() {
+// `codes` are the channels whose mention state just changed, so the sidebar
+// can repaint their badge in the mention color (or back to the unread one).
+_mentionsPersist(codes = null) {
   try { localStorage.setItem(UNSEEN_KEY, JSON.stringify(this._unseenMentions)); }
   catch { /* private mode: the count still works until the page closes */ }
   this._mentionsRenderBadge();
+  for (const code of codes || []) this._updateBadge?.(code);
+},
+
+// Whether this channel holds a mention or a reply you have not seen. A DM is
+// always for you, so its badge counts as one without being in the list.
+_hasUnseenMention(code) {
+  return (this._unseenMentions || []).some(m => m.c === code);
 },
 
 _mentionsRenderBadge() {
@@ -51,7 +60,7 @@ _mentionsMerge(channels) {
   list.push(...fresh);
   list.sort((a, b) => a.id - b.id);
   if (list.length > UNSEEN_CAP) list.splice(0, list.length - UNSEEN_CAP);
-  this._mentionsPersist();
+  this._mentionsPersist([...new Set(fresh.map(f => f.c))]);
 },
 
 // Same test the list uses: @yourname as a whole word, or a reply to you.
@@ -70,7 +79,7 @@ _mentionsCount(message, channelCode) {
   if (list.some(m => m.id === message.id)) return;
   list.push({ c: channelCode, id: message.id });
   if (list.length > UNSEEN_CAP) list.splice(0, list.length - UNSEEN_CAP);
-  this._mentionsPersist();
+  this._mentionsPersist([channelCode]);
 },
 
 // Opening a channel, or reading it elsewhere, counts its mentions as seen.
@@ -81,13 +90,14 @@ _mentionsSeenInChannel(channelCode, upToId) {
   const kept = list.filter(m => m.c !== channelCode || (upToId && m.id > upToId));
   if (kept.length === list.length) return;
   this._unseenMentions = kept;
-  this._mentionsPersist();
+  this._mentionsPersist([channelCode]);
 },
 
 async _mentionsOpen() {
   this._mentionsSeenUpTo(Math.max(this._mentionsSeenUpTo(), ...(this.channels || []).map(c => Number(c.latestMessageId) || 0), ...(this._unseenMentions || []).map(m => m.id)));
+  const cleared = [...new Set((this._unseenMentions || []).map(m => m.c))];
   this._unseenMentions = [];
-  this._mentionsPersist();
+  this._mentionsPersist(cleared);
   // The list lives in the server-wide search panel, which DMs do not use, so
   // from a DM step back into the last server channel first.
   const here = (this.channels || []).find(c => c.code === this.currentChannel);

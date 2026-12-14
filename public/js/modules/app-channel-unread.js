@@ -335,6 +335,25 @@ _countedUnread() {
   return (code, fallback = 0) => muted.has(code) ? 0 : ((code in this.unreadCounts ? this.unreadCounts[code] : fallback) || 0);
 },
 
+// A count badge comes in two colors: the unread one for new messages, the
+// mention one for a mention, a reply or a DM, which the sidebar reads from
+// the same list the @ button counts (app-mentions.js). A mention also takes
+// an @ in front, so the two still differ where a theme's unread color is
+// close to its red.
+_paintBadge(badge, code, count, extra = '') {
+  const ch = (this.channels || []).find(c => c.code === code);
+  const mention = !!ch?.is_dm || !!this._hasUnseenMention?.(code);
+  const text = count > 99 ? '99+' : String(count);
+  badge.className = 'channel-badge' + extra + (mention ? ' mention-badge' : '');
+  badge.textContent = mention && !ch?.is_dm ? `@${text}` : text;
+},
+
+// A rollup (a collapsed parent, category or tag) is a mention when any of the
+// channels folded into it is.
+_mentionAmong(codes) {
+  return codes.some(code => this._hasUnseenMention?.(code));
+},
+
 _updateBadge(code) {
   const el = document.querySelector(`.channel-item[data-code="${code}"]`);
   if (el) {
@@ -344,8 +363,8 @@ _updateBadge(code) {
     if (count > 0) {
       const ch = this.channels.find(c => c.code === code);
       const isAnn = ch && ch.notification_type === 'announcement';
-      if (!badge) { badge = document.createElement('span'); badge.className = 'channel-badge' + (isAnn ? ' announcement-badge' : ''); el.appendChild(badge); }
-      badge.textContent = count > 99 ? '99+' : count;
+      if (!badge) { badge = document.createElement('span'); el.appendChild(badge); }
+      this._paintBadge(badge, code, count, isAnn ? ' announcement-badge' : '');
     } else if (badge) {
       badge.remove();
     }
@@ -373,9 +392,10 @@ _updateBadge(code) {
             if (siblingTotal > 0) {
               if (!parentBubble) {
                 parentBubble = document.createElement('span');
-                parentBubble.className = 'channel-badge channel-badge-bubble';
                 parentEl.appendChild(parentBubble);
               }
+              parentBubble.classList.add('channel-badge', 'channel-badge-bubble');
+              parentBubble.classList.toggle('mention-badge', this._mentionAmong(siblingCodes));
               parentBubble.textContent = siblingTotal > 99 ? '99+' : siblingTotal;
             } else if (parentBubble) {
               parentBubble.remove();
@@ -413,16 +433,17 @@ _updateNestedIndicators() {
     }
   }
   const counted = this._countedUnread();
-  const setDot = (el, on) => {
+  const setDot = (el, on, mention = false) => {
     if (!el) return;
     let dot = el.querySelector(':scope > .channel-badge-nested-dot');
     if (on) {
       if (!dot) {
         dot = document.createElement('span');
-        dot.className = 'channel-badge-nested-dot';
         dot.title = t('channels.nested_unread');
         el.appendChild(dot);
       }
+      dot.classList.add('channel-badge-nested-dot');
+      dot.classList.toggle('has-mention', mention);
     } else if (dot) {
       dot.remove();
     }
@@ -439,27 +460,32 @@ _updateNestedIndicators() {
     if (!cat) return;
     const collapsed = localStorage.getItem(`haven_cat_collapsed_${cat}`) === 'true';
     let total = 0;
+    const inside = [];
     for (const c of this.channels) {
       if (c.is_dm || c.parent_channel_id) continue;
       if ((c.category || '') !== cat) continue;
       total += counted(c.code);
+      inside.push(c.code);
       for (const s of (subChannelMap[c.id] || [])) {
         total += counted(s.code);
+        inside.push(s.code);
       }
     }
+    const catMention = this._mentionAmong(inside);
     let bubble = catEl.querySelector(':scope > .channel-badge-bubble');
     if (collapsed && total > 0) {
       if (!bubble) {
         bubble = document.createElement('span');
-        bubble.className = 'channel-badge channel-badge-bubble';
         bubble.style.marginLeft = 'auto';
         catEl.appendChild(bubble);
       }
+      bubble.classList.add('channel-badge', 'channel-badge-bubble');
+      bubble.classList.toggle('mention-badge', catMention);
       bubble.textContent = total > 99 ? '99+' : total;
       setDot(catEl, false);
     } else {
       if (bubble) bubble.remove();
-      setDot(catEl, !collapsed && total > 0);
+      setDot(catEl, !collapsed && total > 0, catMention);
     }
   });
 
@@ -474,7 +500,7 @@ _updateNestedIndicators() {
     const isCollapsed = localStorage.getItem(`haven_subs_collapsed_${c.code}`) === 'true';
     if (isCollapsed) { setDot(parentEl, false); continue; }
     const subTotal = subs.reduce((sum, s) => sum + counted(s.code), 0);
-    setDot(parentEl, subTotal > 0);
+    setDot(parentEl, subTotal > 0, this._mentionAmong(subs.map(s => s.code)));
   }
 
   // Tag labels (sub-channel category groups inside a parent channel), issue #5311.
@@ -487,27 +513,25 @@ _updateNestedIndicators() {
     if (!parentCode || !tagName) return;
     const parentChannel = this.channels.find(c => c.code === parentCode);
     if (!parentChannel) return;
-    const subs = subChannelMap[parentChannel.id] || [];
-    const total = subs.reduce((sum, s) => {
-      const subTag = s.category || t('channels.untagged');
-      if (subTag !== tagName) return sum;
-      return sum + counted(s.code);
-    }, 0);
+    const subs = (subChannelMap[parentChannel.id] || []).filter(s => (s.category || t('channels.untagged')) === tagName);
+    const total = subs.reduce((sum, s) => sum + counted(s.code), 0);
+    const tagMention = this._mentionAmong(subs.map(s => s.code));
     const tagKey = `haven_subtag_collapsed_${parentCode}_${tagName}`;
     const isCollapsed = localStorage.getItem(tagKey) === 'true';
     let bubble = tagEl.querySelector(':scope > .channel-badge-bubble');
     if (isCollapsed && total > 0) {
       if (!bubble) {
         bubble = document.createElement('span');
-        bubble.className = 'channel-badge channel-badge-bubble';
         bubble.style.marginLeft = 'auto';
         tagEl.appendChild(bubble);
       }
+      bubble.classList.add('channel-badge', 'channel-badge-bubble');
+      bubble.classList.toggle('mention-badge', tagMention);
       bubble.textContent = total > 99 ? '99+' : total;
       setDot(tagEl, false);
     } else {
       if (bubble) bubble.remove();
-      setDot(tagEl, !isCollapsed && total > 0);
+      setDot(tagEl, !isCollapsed && total > 0, tagMention);
     }
   });
 },

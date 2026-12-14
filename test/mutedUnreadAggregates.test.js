@@ -17,6 +17,15 @@ const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 class El {
   constructor(tag, dataset = {}) { this.tag = tag; this.dataset = dataset; this.children = []; this.className = ''; this.style = {}; this.textContent = ''; this.title = ''; this.parent = null; }
   hit(sel) { const m = /^(?::scope > )?\.([\w-]+)$/.exec(sel); return m && this.className.split(' ').includes(m[1]); }
+  get classList() {
+    const names = () => new Set(this.className.split(' ').filter(Boolean));
+    const write = (set) => { this.className = [...set].join(' '); };
+    return {
+      add: (...add) => { const set = names(); add.forEach(c => set.add(c)); write(set); },
+      toggle: (c, on) => { const set = names(); if (on) set.add(c); else set.delete(c); write(set); },
+      contains: (c) => names().has(c),
+    };
+  }
   querySelector(sel) { return this.children.find(c => c.hit(sel)) || null; }
   appendChild(c) { c.parent = this; this.children.push(c); return c; }
   remove() { this.parent && (this.parent.children = this.parent.children.filter(c => c !== this)); }

@@ -312,9 +312,13 @@
 .channel-item.active .channel-name,
 .channel-item:hover .channel-name { color: var(--text-primary); }
 
+/* Unread counts come in two colors: the accent for new messages, --danger
+   for a mention, a reply or a DM, matching the nested dot below. Themes
+   that give .channel-badge a color of their own recolor the unread badge;
+   the mention rule is written with one class more so it still wins. */
 .channel-badge {
-  background: var(--danger);
-  color: var(--danger-text);
+  background: var(--accent);
+  color: var(--accent-text);
   font-size: 0.625rem;
   font-weight: 700;
   min-width: 1.125rem;
@@ -324,6 +328,14 @@
   align-items: center;
   justify-content: center;
   padding: 0 0.3125rem;
+}
+
+.channel-item .channel-badge.mention-badge,
+.dm-item .channel-badge.mention-badge,
+.section-label .channel-badge.mention-badge,
+.sub-tag-label .channel-badge.mention-badge {
+  background: var(--danger);
+  color: var(--danger-text);
 }
 
 /* Thread @mention bell badge in sidebar: distinct amber/yellow */
