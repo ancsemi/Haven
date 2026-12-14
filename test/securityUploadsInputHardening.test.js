@@ -158,7 +158,8 @@ test('mediaProxy.verifyToken and verifyTokenAsync refuse multi-byte UTF-8 signat
   assert.equal(await mediaProxy.verifyTokenAsync('7.' + 'é'.repeat(32), asyncDb), null);
 });
 
-test('ExifTool stay_open uses unpredictable numeric execute IDs and line-anchored ready markers', async (t) => {
+// The fake exiftool is a script started by its #! line, which Windows cannot run.
+test('ExifTool stay_open uses unpredictable numeric execute IDs and line-anchored ready markers', { skip: process.platform === 'win32' }, async (t) => {
   const mediaToolsPath = require.resolve('../src/mediaTools');
   const pathsPath = require.resolve('../src/paths');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'haven-sec-exif-'));

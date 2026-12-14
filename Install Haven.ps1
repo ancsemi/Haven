@@ -1,4 +1,4 @@
-# ═══════════════════════════════════════════════════════════
+﻿# ═══════════════════════════════════════════════════════════
 # Haven: Graphical Installer (PowerShell WPF)
 # Usage: powershell -ExecutionPolicy Bypass -File "Install Haven.ps1"
 # ═══════════════════════════════════════════════════════════
