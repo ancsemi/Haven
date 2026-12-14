@@ -16,7 +16,7 @@ const { createPostgresThreads, emitThreadRead, historyThreads } = require('./pos
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
 const { createPostgresProfiles } = require('./postgresProfiles');
 const { createPostgresChannelSettings } = require('./postgresChannelSettings');
-const { createPostgresForum } = require('./postgresForum');
+const { createPostgresForum, topicList, forumTopics, decorateTopics } = require('./postgresForum');
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault, themePreferenceAllowed } = require('../themeMetadata');
 const { cleanChannelOrder, deletableKeys } = require('./users');
@@ -280,7 +280,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     });
     on('enter-channel', async data => {
       const ch = await accessible(socket, data?.code);
-      if (ch.is_group || ch.is_forum) throw new Error('This channel type is not available on this server yet');
+      if (ch.is_group) throw new Error('This channel type is not available on this server yet');
       const previous = socket.currentChannel;
       socket.currentChannel = ch.code;
       socket.join('channel:' + ch.code);
@@ -332,11 +332,12 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     });
     on('get-messages', async data => {
       const ch = await accessible(socket, data?.code);
-      if (ch.is_group || ch.is_forum) throw new Error('This channel type is not available on this server yet');
+      if (ch.is_group) throw new Error('This channel type is not available on this server yet');
       const limit = Number.isInteger(data.limit) && data.limit > 0 && data.limit <= 100 ? data.limit : 80;
       const before = Number.isInteger(data.before) ? data.before : null;
       const after = Number.isInteger(data.after) ? data.after : null;
-      const messages = await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
+      // A forum lists its topics by activity, date or score, filtered by tag.
+      const messages = ch.is_forum ? await forumTopics(db, ch, socket.user, topicList(data)) : await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
         COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') AS username,
         u.avatar, COALESCE(u.avatar_shape, 'circle') AS avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') AS animate_profile,
         CASE WHEN m.type = 'welcome' THEN u.username END AS "welcomeName"
@@ -368,6 +369,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         delete m.animate_profile;
         for (const key of ['created_at', 'edited_at']) if (m[key] && !m[key].endsWith('Z')) m[key] = m[key].replace(' ', 'T') + 'Z';
       }
+      if (ch.is_forum) await decorateTopics(db, ch, socket.user.id, messages);
       const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
       const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
       socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
