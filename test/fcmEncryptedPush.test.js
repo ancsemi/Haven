@@ -111,3 +111,27 @@ test('push keys are validated and follow what the app last reported', t => {
     assert.deepEqual(row(), { push_p256dh: null, push_auth: null });
   }
 });
+test('non-OK relay responses log status and error detail instead of failing silently', async t => {
+  const originalFetch = global.fetch;
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(' '));
+  t.after(() => {
+    global.fetch = originalFetch;
+    console.error = originalError;
+  });
+  process.env.FCM_RELAY_URL = 'https://relay.invalid/sendPush';
+  process.env.FCM_PUSH_KEY = 'test';
+  fcm.initFcm('/nonexistent-haven-data');
+  global.fetch = async () => ({ ok: false, status: 403, text: async () => '{"error":"Invalid push key"}' });
+  const r1 = await fcm.sendFcm(['tok-1', 'tok-2'], 'Hi', 'Hello');
+  assert.deepEqual(r1, { success: 0, failure: 2, failedTokens: [] });
+  assert.equal(logged.at(-1), 'FCM relay error: HTTP 403: Invalid push key');
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => 'Service Unavailable\nretry later' });
+  const r2 = await fcm.sendFcm(['tok-1'], 'Hi', 'Hello');
+  assert.deepEqual(r2, { success: 0, failure: 1, failedTokens: [] });
+  assert.equal(logged.at(-1), 'FCM relay error: HTTP 503: Service Unavailable retry later');
+  global.fetch = async () => ({ ok: false, status: 502, text: async () => '' });
+  await fcm.sendFcm(['tok-1'], 'Hi', 'Hello');
+  assert.equal(logged.at(-1), 'FCM relay error: HTTP 502');
+});
