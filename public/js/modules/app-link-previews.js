@@ -299,7 +299,7 @@ _fetchLinkPreviews(containerEl) {
       return; // skip generic link preview for YouTube
     }
 
-    this._linkPreviewData(url)
+    this._linkPreviewData(url, { shared: this._linkPostedInChannel(link) })
       .then(data => {
         if (!data || (!data.title && !data.description && !data.text)) return;
         const msgContent = link.closest('.message-content, .thread-msg-content');
@@ -396,7 +396,7 @@ _fetchLinkPreviews(containerEl) {
 // The preview data for one link, from the cache, a fetch already on its way,
 // or the network, in that order. Shared by the chat cards and the forum topic
 // cards (#5745). Resolves to null when there is nothing to show.
-_linkPreviewData(url) {
+_linkPreviewData(url, { shared = false } = {}) {
   if (!this._linkPreviewCache) this._linkPreviewCache = new Map();
   if (!this._linkPreviewInflight) this._linkPreviewInflight = new Map();
   const PREVIEW_CLIENT_TTL = 10 * 60 * 1000;
@@ -409,7 +409,7 @@ _linkPreviewData(url) {
   // 429 the rest, which returned null and rendered no card, so embeds
   // "sometimes showed, sometimes didn't". The scheduler caps concurrency
   // and retries 429s with backoff so every preview eventually resolves.
-  const p = this._scheduleLinkPreview(url)
+  const p = this._scheduleLinkPreview(url, shared)
     .then(data => {
       if (data) this._linkPreviewCache.set(url, { data, ts: Date.now() });
       // Light cap so the cache can't grow unbounded over a long session.
@@ -425,16 +425,25 @@ _linkPreviewData(url) {
   return p;
 },
 
+// A link in the main message list of a channel (not a DM or group chat),
+// whose preview the server may keep on disk (#6018). Anything else, a DM
+// pop-out, a thread or a search result, stays in memory only.
+_linkPostedInChannel(link) {
+  if (!link || !link.closest('#messages') || link.closest('.dm-pip-panel')) return false;
+  const ch = (this.channels || []).find(c => c.code === this.currentChannel);
+  return !!ch && !ch.is_dm && !ch.is_group;
+},
+
 // ── Link-preview fetch scheduler ──────────────────────────────────────
 // Caps how many /api/link-preview requests are in flight at once and retries
 // 429s with backoff, so a screen full of links resolves reliably instead of
 // stampeding the server's per-IP limit and dropping the overflow. Returns a
 // Promise that resolves to the preview data (or null on hard failure).
-_scheduleLinkPreview(url) {
+_scheduleLinkPreview(url, shared = false) {
   if (!this._lpQueue) this._lpQueue = [];
   if (this._lpActive == null) this._lpActive = 0;
   return new Promise(resolve => {
-    this._lpQueue.push({ url, resolve, attempt: 0 });
+    this._lpQueue.push({ url, shared, resolve, attempt: 0 });
     this._pumpLinkPreviewQueue();
   });
 },
@@ -454,7 +463,7 @@ _runLinkPreviewTask(task) {
     task.resolve(data);
     this._pumpLinkPreviewQueue();
   };
-  fetch(`/api/link-preview?url=${encodeURIComponent(task.url)}`, {
+  fetch(`/api/link-preview?url=${encodeURIComponent(task.url)}${task.shared ? '&shared=1' : ''}`, {
     headers: { 'Authorization': `Bearer ${this.token}` }
   })
     .then(r => {

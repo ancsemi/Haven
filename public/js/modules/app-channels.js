@@ -61,6 +61,9 @@ async switchChannel(code) {
 
   // Each channel keeps its own unsent text (app-drafts.js).
   this._draftStash(this.currentChannel);
+  // The last channel's members would decide which @mentions light up in
+  // this one; start empty so they are drawn again once ours arrive. (#6017)
+  if (this.currentChannel !== code) this.channelMembers = [];
   this.currentChannel = code;
   this._draftRestore(code);
   this._typingRender?.();

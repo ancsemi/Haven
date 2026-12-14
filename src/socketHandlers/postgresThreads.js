@@ -13,10 +13,12 @@ const { takeSilent } = require('../silentMessages');
 const { sizeRefusal } = require('../messageLimits');
 const { toReplyContext, utcStamp } = require('./helpers');
 const { postingSettings } = require('./postgresPosting');
+const { topicThreadFields } = require('./postgresForum');
 
-function checkThreadChannel(channel) {
+// Forum topics can be opened and read; replying in them comes later.
+function checkThreadChannel(channel, { reading = false } = {}) {
   if (channel.is_dm) throw new Error('Threads are not available in DMs');
-  if (channel.is_forum || channel.is_group) throw new Error('This channel type is not available on this server yet');
+  if ((channel.is_forum && !reading) || channel.is_group) throw new Error('This channel type is not available on this server yet');
 }
 
 async function checkAccess(tx, user, channel, permissions) {
@@ -34,6 +36,8 @@ function emitThreadRead(io, socket, channelCode, parentId) {
 async function historyThreads(db, channel, userId, messages) {
   if (channel.is_dm || !messages.length) return new Map();
   const threads = await threadSummaries(db, messages.map(message => message.id), channel.id);
+  // Forum topics show an unread dot instead (postgresForum.js decorateTopics).
+  if (channel.is_forum) return threads;
   const roots = messages.filter(message => threads.has(message.id)).map(message => ({ id: message.id, userId: message.user_id }));
   const unread = await threadNotify.newCounts(db, userId, roots, channel.id);
   for (const [id, count] of unread) threads.get(id).newCount = count;
@@ -83,7 +87,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       // channel switch. Lock the room and membership before the message.
       const channel = await messageChannel(tx, null, { messageId: parentId });
       if (!channel) return;
-      checkThreadChannel(channel);
+      checkThreadChannel(channel, { reading: true });
       await checkAccess(tx, socket.user, channel, createPermissions(tx));
       const parent = await threadParent(tx, parentId, { channelId: channel.id });
       if (!parent) return;
@@ -96,10 +100,12 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       // Mark only the replies actually returned, leaving later arrivals unread.
       const seen = messages.reduce((latest, message) => Math.max(latest, message.id), 0);
       await advanceThreadRead(tx, socket.user.id, parentId, seen);
+      const formatted = messages.map(message => formatThreadMessage(message, replies.get(message.reply_to), reactions.get(message.id)));
+      const forum = channel.is_forum ? await topicThreadFields(tx, channel, parent, socket.user.id, formatted) : {};
       return {
-        parentId, channelCode: channel.code, blog: false, blogPicsOnly: false, closed: false,
+        parentId, channelCode: channel.code, blog: false, blogPicsOnly: false, closed: false, ...forum,
         ...formatThreadParent(parent),
-        messages: messages.map(message => formatThreadMessage(message, replies.get(message.reply_to), reactions.get(message.id))),
+        messages: formatted,
       };
     });
     if (!payload) return;

@@ -21,6 +21,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - A bot account's buttons, dropdowns, widgets and forms work in DMs and group chats with it, as they do in a channel, end to end encrypted, and it can send ephemeral messages there too. Its embeds already showed in DMs, but nothing on them could be clicked. A bot that has published its encryption keys can be picked when starting a group or adding people to one. Bots can also send ephemeral replies in threads and forum topics now, a webhook with `thread_id` and a bot account with `send-thread-message`.
 
 ### Changed
+- Link previews in channels now load at once when you come back to them: the server keeps them for a week, even across restarts, and each device reuses a preview for a day. Links in DMs and group chats are never saved to the server's disk. (#6018)
+- Every window that can be resized or maximized now gives the extra room to the lists inside it (Audit Log, Bans, Organize, Roles, Webhooks, Soundboard and the rest). Before, many lists stayed at a fixed height with empty space below them.
 - The Move Messages window lists channels as the same tree as the sidebar: tag headings, each channel with an arrow to show or hide its sub-channels, sub-channel tags one step in and sub-channels two. A box at the top finds a channel by name, and making the window bigger now gives the list more room.
 - The channel list shows its tree the same way in every theme. A channel with sub-channels always has its expand and collapse arrow next to it, a sub-channel tag heading sits one step in, and the sub-channels under it two steps, in a slightly smaller font. Some themes used to flatten this so sub-channels looked like channels.
 - The channel ⋯ menu is shorter. Organize, Move to and Promote to Channel are replaced by Manage channels, and Channel Type, Channel Functions, Roles, Webhooks and Merge into are grouped under Channel settings.
@@ -28,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Unread counts in the sidebar come in two colors. A channel with new messages shows its count in the accent color; a mention of you, a reply to you or a DM shows it in red with an @ in front, so a ping stands out from ordinary chatter instead of looking the same as it. A collapsed category, parent channel or tag row takes the color of whatever is folded into it, and reading the channel, or opening the @ list, puts the badge back to the plain unread color. Themes that give the unread badge a color of their own keep it; the mention color follows the theme's own red.
 
 ### Fixed
+- @mentions sometimes showed as plain text after switching from a channel the mentioned people are not in. (#6017)
 - Browsers with fingerprinting protection (LibreWolf, Mullvad, Firefox with resistFingerprinting) no longer turn a cropped avatar or banner, or a still frame of an animated avatar, into colored noise. The picture is kept as picked instead (#6006).
 - A message with two links to the same YouTube video or X post, as a Discord import writes them, shows one player instead of two (#6007).
 - Lists in the message box: Shift+Enter on the last line of a long message now scrolls the box down to the new item, and ending a list with Shift+Enter on an empty item can only ever remove that item.
