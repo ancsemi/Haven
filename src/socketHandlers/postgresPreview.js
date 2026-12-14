@@ -26,6 +26,8 @@ const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
 const registerModCases = require('./modCases');
+const registerModerationReview = require('./moderationReview');
+const { timeoutNotices } = require('../staffTimeoutNotice');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
 const emitChannelRead = require('./channelReadEvents');
@@ -52,7 +54,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   let listBroadcastAgain = false;
   const viewers = new Map();
   const floods = new Map();
-  const moderation = { io, db };
+  const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
@@ -86,6 +88,19 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     if (!account || account.username !== socket.user.username || !await verifyTokenAsync(socket.sessionToken) ||
         await db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(socket.user.id)) return null;
     return account;
+  }
+
+  async function notifyStaffOfTimeout(notice) {
+    for (const [peer, payload] of timeoutNotices(io, notice)) {
+      try {
+        const account = await currentAccount(peer);
+        if (account && (account.is_admin || await permissions.userHasPermission(peer.user.id, 'mute_user')) && peer.connected) {
+          peer.emit('member-timed-out', payload);
+        }
+      } catch (err) {
+        console.warn('[timeout-notice] permission check failed:', err.message);
+      }
+    }
   }
 
   async function sendChannelList(socket, isAdmin, shared) {
@@ -429,6 +444,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerRoleViews(socket, on, db, permissions);
     registerChannelSettings(socket, on);
     registerModCases(socket, moderation, on);
+    registerModerationReview(socket, moderation, on);
     registerForum(socket, on);
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);

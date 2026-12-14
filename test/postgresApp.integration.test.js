@@ -1437,8 +1437,8 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const older = await audit(moderator, { ...filter, beforeId: page.rows[0].id });
     assert.equal(JSON.parse(older.rows[0].details).setting, 'topic');
   });
-  await t.test('moderation records use server-wide permissions', async st => {
-    const [staff, member, peer] = await Promise.all(['CaseStaff', 'CaseMember', 'CasePeer'].map(fixtureAccount));
+  await t.test('moderation records, timeouts and ban reviews use server-wide permissions', async st => {
+    const [staff, member, peer, banned] = await Promise.all(['CaseStaff', 'CaseMember', 'CasePeer', 'CaseBanned'].map(fixtureAccount));
     const admin = (await connect(adminAccount.token)).socket;
     const [mod, secondMod, target, secondTarget, scoped] = await Promise.all(
       [staff, staff, member, member, peer].map(async u => (await connect(u.token)).socket));
@@ -1497,6 +1497,92 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       assert.deepEqual(warnings.sort((a, b) => a - b), [first.id, second.id].sort((a, b) => a - b));
       const note = (await page('user_note')).rows.find(row => JSON.parse(row.details).caseId === adminNote.id);
       assert.equal(JSON.parse(note.details).note, 'admin note');
+    });
+
+    await st.test('active timeouts block posts and concurrent lifts produce one reversal', async () => {
+      assert.match(await emit(scoped, 'mute-user', 'error-msg', who), /permission/);
+      await db.prepare("UPDATE users SET display_name = 'Case alias' WHERE id = ?").run(member.id);
+      const notice = packet(target, 'muted');
+      const staffNotice = packet(mod, 'member-timed-out');
+      const excluded = [admin, scoped, target];
+      const leaks = [];
+      const collect = event => leaks.push(event);
+      for (const s of excluded) s.on('member-timed-out', collect);
+      assert.match(await emit(admin, 'mute-user', 'error-msg', { ...who, reason: 'cool down', duration: 0 }), /10 min timeout/);
+      assert.deepEqual(await notice, { duration: 10, reason: 'cool down' });
+      const delivered = await staffNotice;
+      assert.deepEqual([delivered.userId, delivered.username, delivered.minutes, delivered.reason, delivered.by.id],
+        [member.id, 'Case alias', 10, 'cool down', adminAccount.user.id]);
+      await drain(admin);
+      for (const s of excluded) s.off('member-timed-out', collect);
+      assert.deepEqual(leaks, []);
+      const logged = (await ask(admin, 'get-audit-log', { action: 'user_mute', userId: member.id })).rows[0];
+      const mute = (await ask(target, 'get-mod-history', who)).cases.find(row => row.type === 'mute');
+      assert.equal(JSON.parse(logged.details).caseId, mute.id);
+      assert.equal(logged.target_name, member.username);
+      assert.equal(logged.target_display, 'Case alias');
+      assert.match(await emit(mod, 'unmute-user', 'error-msg', who), /placed by an admin/);
+      assert.match(await emit(target, 'send-message', 'error-msg', { code: room.code, content: 'timed out' }), /timeout/);
+      assert.equal((await emit(admin, 'unmute-user', 'toast', who)).type, 'success');
+      await emit(mod, 'mute-user', 'error-msg', { ...who, duration: 2 });
+      const replies = await Promise.all([mod, secondMod].map(s => emit(s, 'unmute-user', 'toast', who)));
+      assert.deepEqual(replies.map(r => r.type).sort(), ['info', 'success']);
+      const history = await ask(target, 'get-mod-history', who);
+      assert.deepEqual(history.cases.filter(c => c.type === 'mute').map(c => c.durationMinutes).sort((a, b) => a - b), [2, 10]);
+      assert.equal(history.cases.filter(c => c.type === 'unmute').length, 2);
+      const active = await db.prepare('SELECT COUNT(*) AS n FROM mutes WHERE user_id = ?').get(member.id);
+      assert.equal(active.n, 0);
+
+      // A moderator lifting their own timeout can race an admin imposing a
+      // new one. The admin timeout survives and the target's last event agrees.
+      await emit(mod, 'mute-user', 'error-msg', who);
+      const live = [];
+      target.on('muted', () => live.push('muted'));
+      target.on('unmuted', () => live.push('unmuted'));
+      admin.emit('mute-user', { ...who, reason: 'staff review' });
+      mod.emit('unmute-user', who);
+      await Promise.all([drain(admin), drain(mod)]);
+      await drain(target);
+      assert.equal(live.at(-1), 'muted');
+      assert.ok(await db.prepare("SELECT 1 FROM mutes WHERE user_id = ? AND muted_by = ? AND reason = 'staff review'")
+        .get(member.id, adminAccount.user.id));
+    });
+
+    await st.test('ban review retains appeals on refusal and removes them on dismissal or unban', async () => {
+      const id = banned.id;
+      const appeal = () => db.prepare("INSERT INTO ban_appeals (user_id, appeal) VALUES (?, 'please review')").run(id);
+      await db.prepare("INSERT INTO bans (user_id, banned_by, reason) VALUES (?, ?, 'case fixture')").run(id, adminAccount.user.id);
+      await appeal();
+      assert.deepEqual(await emit(scoped, 'get-bans', 'ban-list'), []);
+      const listed = (await emit(mod, 'get-bans', 'ban-list')).find(b => b.user_id === id);
+      assert.equal(listed.appeal, 'please review');
+      assert.match(listed.appeal_at, /Z$/);
+      assert.match(await emit(mod, 'unban-user', 'error-msg', { userId: id }), /placed by an admin/);
+      assert.ok(await db.prepare('SELECT 1 FROM ban_appeals WHERE user_id = ?').get(id));
+      const dismissed = await emit(mod, 'dismiss-ban-appeal', 'ban-list', { userId: id });
+      assert.equal(dismissed.find(b => b.user_id === id).appeal, null);
+      await appeal();
+      await db.prepare('UPDATE bans SET banned_by = ? WHERE user_id = ?').run(staff.id, id);
+      assert.equal(await emit(mod, 'unban-user', 'error-msg', { userId: id }), 'Unbanned ' + banned.username);
+      assert.ok(!(await emit(mod, 'get-bans', 'ban-list')).some(b => b.user_id === id));
+      assert.equal(await db.prepare('SELECT 1 FROM ban_appeals WHERE user_id = ?').get(id), undefined);
+      assert.ok((await ask(mod, 'get-mod-history', { userId: id })).cases.some(c => c.type === 'unban'));
+
+      // A member deleted since the panel opened has no history row to attach
+      // to. Its foreign-key failure must leave the unban audit committed.
+      const missing = -1;
+      assert.equal(await emit(admin, 'unban-user', 'error-msg', { userId: missing }), 'Unbanned user');
+      assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE action = 'user_unban' AND target_id = ?").get(missing));
+      assert.equal(await db.prepare('SELECT 1 FROM mod_cases WHERE user_id = ?').get(missing), undefined);
+      await db.prepare("INSERT INTO deleted_users (username, deleted_by) VALUES ('CaseFormer', ?)").run(adminAccount.user.id);
+      let exposed = false;
+      mod.once('deleted-users-list', () => { exposed = true; });
+      mod.emit('get-deleted-users');
+      await drain(mod);
+      assert.equal(exposed, false);
+      const deleted = (await emit(admin, 'get-deleted-users', 'deleted-users-list')).find(u => u.username === 'CaseFormer');
+      assert.ok(deleted.deleted_by_name);
+      assert.match(deleted.deleted_at, /Z$/);
     });
   });
   await t.test('a restart preserves identities, settings and the default room', async () => {
