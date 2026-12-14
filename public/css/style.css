@@ -26,7 +26,7 @@
 @import url('/css/style-admin-panels.css?v=4.32.7600');
 @import url('/css/style-channel-types.css?v=4.27.42');
 @import url('/css/style-channel-manager.css?v=4.33.7901');
-@import url('/css/style-gallery-ferry-forums.css?v=4.32.7700');
+@import url('/css/style-gallery-ferry-forums.css?v=4.33.7919');
 @import url('/css/style-forum-close.css?v=4.29.80');
 @import url('/css/style-calendar.css?v=4.31.7410');
 @import url('/css/style-dm-view.css?v=4.29.109');
@@ -35,7 +35,7 @@
 @import url('/css/style-media-grid.css?v=4.24.34');
 @import url('/css/style-emoji-chooser.css?v=4.27.54');
 @import url('/css/style-tooltips.css?v=4.27.51');
-@import url('/css/style-accessibility.css?v=4.22.771');
+@import url('/css/style-accessibility.css?v=4.33.7917');
 
 /* The rules themselves live in the files imported above, in this order. Later
    files win over earlier ones on equal specificity, as they did when this was

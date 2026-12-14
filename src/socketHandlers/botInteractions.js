@@ -146,7 +146,7 @@ module.exports = function register(socket, ctx) {
       what = {
         custom_id: customId,
         component_type: component.type,
-        values: component.type === botComponents.SELECT ? picked.values : undefined,
+        values: component.type === botComponents.SELECT || component.type === botComponents.RADIO ? picked.values : undefined,
         value: control ? picked.value : undefined,
       };
     }

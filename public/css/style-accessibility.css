@@ -102,6 +102,16 @@
 :root[data-text-size]:not([data-text-size="100"]) .code-block pre { font-size: calc(0.8125rem * var(--msg-text-scale, 1)) !important; }
 :root[data-text-size]:not([data-text-size="100"]) :is(.message-input-area textarea, .edit-textarea) { font-size: calc(0.875rem * var(--msg-text-scale, 1)) !important; }
 :root[data-text-size]:not([data-text-size="100"]) .thread-input { font-size: calc(0.8125rem * var(--msg-text-scale, 1)) !important; }
+/* A bot's embed is a sibling of .message-content, not part of it, so the
+   size above never reached it. Each line here is the size the embed rules
+   give that element; the title and anything else without one follow
+   .bot-parts, and a picture placed in the text is sized in em, so it
+   follows the text it sits in. Buttons and dropdowns are controls, left to
+   Larger touch targets as every other control is. */
+:root[data-text-size]:not([data-text-size="100"]) .bot-parts { font-size: calc(1rem * var(--msg-text-scale, 1)); }
+:root[data-text-size]:not([data-text-size="100"]) :is(.bot-embed-desc, .bot-embed-field-value) { font-size: calc(0.875rem * var(--msg-text-scale, 1)) !important; }
+:root[data-text-size]:not([data-text-size="100"]) :is(.bot-embed-author, .bot-embed-field-name) { font-size: calc(0.8rem * var(--msg-text-scale, 1)) !important; }
+:root[data-text-size]:not([data-text-size="100"]) .bot-embed-footer { font-size: calc(0.72rem * var(--msg-text-scale, 1)) !important; }
 /* Compact and Spacious density, and the pop-out DM, start from their own
    message size, so a picked size keeps them as much smaller or bigger as
    they were. The pop-out DM comes last: it is small in every density. */
