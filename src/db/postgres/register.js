@@ -7,6 +7,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { parseBlockedNames, blockedWordIn, REFUSAL } = require('../../blockedNames');
 const { lockAccountNames } = require('../userProfiles');
+const { seedJoinBaseline } = require('../readPositions');
 
 const unavailable = { error: 'Registration could not be completed: invalid username', code: 'username_unavailable' };
 function refuse(status, body) { throw Object.assign(new Error(body.error), { status, body }); }
@@ -60,6 +61,8 @@ async function grantAdminRole(tx, userId) {
 }
 
 async function provision(tx, userId, username) {
+  // Nothing posted before they arrived is unread for them (src/auth.js).
+  await seedJoinBaseline(tx, userId);
   const roles = await tx.prepare("SELECT id, link_channel_access FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();
   for (const role of roles) {
     await tx.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, NULL) ON CONFLICT DO NOTHING').run(userId, role.id);

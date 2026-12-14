@@ -7,7 +7,7 @@ const { ipBanRefusal } = require('../ipBanGuard');
 const { deletableSql } = require('../protectedMessages');
 const { scrubUserMessages } = require('../scrubMessages');
 const { revokeSessions } = require('../auth');
-const moderationReview = require('./moderationReview');
+const registerModerationReview = require('./moderationReview');
 
 // A scrub or purge leaves protected messages, and thread heads holding one,
 // as they are (src/protectedMessages.js).
@@ -40,6 +40,7 @@ function bulkRemoveDetails(summary, accounts) {
 }
 
 module.exports = function register(socket, ctx) {
+  registerModerationReview(socket, ctx);
   const { io, db, state, userHasPermission, getUserEffectiveLevel,
           emitOnlineUsers, broadcastVoiceUsers, getEnrichedChannels, logAudit,
           invalidateIpBanCache, sendChannelMembers, handleVoiceLeave, messageLog } = ctx;
@@ -513,8 +514,6 @@ module.exports = function register(socket, ctx) {
     cb({ success: true, ipBanned, ...(warning && { warning }) });
   });
 
-  moderationReview.registerBanReviews(socket, ctx, _audit);
-
   // ── Delete user (admin purge) ───────────────────────────
   socket.on('delete-user', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -844,8 +843,6 @@ module.exports = function register(socket, ctx) {
     cb({ success: true });
     socket.disconnect(true);
   });
-
-  moderationReview.registerTimeoutsAndLists(socket, ctx, _audit);
 
   // ── IP bans (v3.20.0) ───────────────────────────────────
   // Gated on the separate `ban_ip` permission (admins always have it).

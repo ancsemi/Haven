@@ -181,7 +181,9 @@ _forumLoadLinkPreview(msg) {
   if (!this._forumLinkAsked) this._forumLinkAsked = new Set();
   if (this._forumLinkMeta.has(lead) || this._forumLinkAsked.has(lead)) return;
   this._forumLinkAsked.add(lead);
-  this._linkPreviewData(lead).then(data => {
+  // A forum topic is a channel post, so its link may be kept (#6018).
+  const ch = (this.channels || []).find(c => c.code === this.currentChannel);
+  this._linkPreviewData(lead, { shared: !!ch && !ch.is_dm && !ch.is_group }).then(data => {
     if (!data || (!data.title && !data.image)) return;
     this._forumLinkMeta.set(lead, { title: data.title || null, image: data.image || null });
     if (this._forumLinkMeta.size > 500) this._forumLinkMeta.delete(this._forumLinkMeta.keys().next().value);
@@ -540,6 +542,7 @@ _forumShowMovePicker(ids, done) {
   const desc = document.getElementById('move-msg-desc');
   if (desc) desc.textContent = ids.length === 1 ? t('forum.move_topic_desc', { title: this._forumTitleOf(this._forumTopics.get(ids[0]) || {}) }) : t('forum.move_topics_desc', { n: ids.length });
   list.innerHTML = '';
+  this._setMoveFilterVisible?.(false);
   const fromCode = this.currentChannel;
   for (const ch of this._forumMoveTargets()) {
     const btn = document.createElement('button');

@@ -1,7 +1,9 @@
 // Link previews (Open Graph and oEmbed) and the media proxy, which fetches
 // remote images for clients so their own addresses never reach other sites.
 
+const path = require('path');
 const { verifyToken } = require('../auth');
+const { DATA_DIR } = require('../paths');
 const { youTubeVideoId } = require('../youtubeLink');
 const { absoluteHttpUrl, cleanPreviewUrls } = require('../previewUrls');
 
@@ -10,6 +12,11 @@ module.exports = function registerLinkPreview(deps) {
   // ── Link preview (Open Graph metadata) ──────────────────
   const linkPreviewCache = new Map(); // url → { data, ts }
   const PREVIEW_CACHE_TTL = 30 * 60 * 1000; // 30 min
+  // Previews of links posted in channels, kept across restarts (#6018).
+  const { createLinkPreviewStore, isEmptyPreview } = require('../linkPreviewStore');
+  const savedPreviews = createLinkPreviewStore(path.join(DATA_DIR, 'link-previews.json'));
+  // The member's own device may reuse a preview without asking again.
+  const cacheHeader = (data) => `private, max-age=${isEmptyPreview(data) ? 600 : 86400}`;
   let _previewGateErrorLogged = false;
   const PREVIEW_MAX_SIZE = 256 * 1024; // only read first 256 KB of page
 
@@ -191,7 +198,19 @@ module.exports = function registerLinkPreview(deps) {
     // before the cache lookup. (#5337)
     const cached = linkPreviewCache.get(url);
     if (cached && Date.now() - cached.ts < PREVIEW_CACHE_TTL) {
+      res.set('Cache-Control', cacheHeader(cached.data));
       return res.json(cached.data);
+    }
+    // Only a link the client says was posted in a channel is read from or
+    // written to disk; DM and group chat links stay in memory.
+    const shared = req.query.shared === '1';
+    if (shared) {
+      const saved = savedPreviews.get(url);
+      if (saved) {
+        linkPreviewCache.set(url, { data: saved, ts: Date.now() });
+        res.set('Cache-Control', cacheHeader(saved));
+        return res.json(saved);
+      }
     }
 
     // Cache miss: now apply the per-IP rate limit.
@@ -202,6 +221,17 @@ module.exports = function registerLinkPreview(deps) {
       res.set('Retry-After', '3');
       return res.status(429).json({ error: 'Rate limited, try again shortly' });
     }
+
+    // Every successful answer below goes through here, so each one gets the
+    // cache header and, for a channel link, a place on disk.
+    const sendJson = res.json.bind(res);
+    res.json = (body) => {
+      if (res.statusCode === 200 && body && typeof body === 'object' && !body.error) {
+        res.set('Cache-Control', cacheHeader(body));
+        if (shared) savedPreviews.set(url, body);
+      }
+      return sendJson(body);
+    };
 
     // Validate the initial URL is safe (protocol, hostname, DNS)
     let parsed;

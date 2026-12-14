@@ -202,6 +202,17 @@ async function sendDirect(tokens, title, body, dataPayload, sealed = {}) {
 /**
  * Send FCM notification via an external relay.
  */
+async function readRelayError(resp) {
+  const raw = typeof resp.text === 'function' ? await resp.text().catch(() => '') : '';
+  let msg = raw;
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      msg = typeof parsed?.error === 'string' ? parsed.error : raw;
+    } catch { msg = raw; }
+  }
+  return String(msg || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+}
 async function sendViaRelay(tokens, title, body, dataPayload, sealed) {
   try {
     const resp = await fetch(relayUrl, {
@@ -212,8 +223,11 @@ async function sendViaRelay(tokens, title, body, dataPayload, sealed) {
       },
       body: JSON.stringify({ tokens, title, body, data: dataPayload, sealed }),
     });
-
-    if (!resp.ok) return { success: 0, failure: tokens.length, failedTokens: [] };
+    if (!resp.ok) {
+      const detail = await readRelayError(resp);
+      console.error(`FCM relay error: HTTP ${resp.status}${detail ? `: ${detail}` : ''}`);
+      return { success: 0, failure: tokens.length, failedTokens: [] };
+    }
     return await resp.json();
   } catch (err) {
     console.error('FCM relay error:', err.message);

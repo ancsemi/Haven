@@ -90,6 +90,7 @@ _showUnthreadPicker() {
   if (heading) heading.textContent = t('modals.move_messages.title');
   if (desc) desc.textContent = t(n === 1 ? 'modals.move_messages.unthread_desc_one' : 'modals.move_messages.unthread_desc_many', { n });
   list.innerHTML = '';
+  this._setMoveFilterVisible?.(false);
 
   const ch = this.channels?.find(c => c.code === this.currentChannel);
   const name = ch ? ch.name : '';

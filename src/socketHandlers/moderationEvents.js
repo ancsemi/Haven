@@ -7,7 +7,7 @@ const writeAudit = require('../db/postgres/audit');
 function createModerationEvents(socket, ctx, on) {
   const { db } = ctx;
   const pg = db.kind === 'postgres';
-  function event(name, work, { readOnly = false, onError } = {}) {
+  function event(name, work, { readOnly = false, onError, queue } = {}) {
     on(name, (data, cb) => {
       if (!socket.user) return;
       const done = body => { if (typeof cb === 'function') cb(body); };
@@ -44,10 +44,20 @@ function createModerationEvents(socket, ctx, on) {
         console.warn('[moderation] ' + name + ' failed:', err.message);
         if (onError) return onError(done);
       };
-      try {
-        const result = pg && !readOnly ? serializableSteps(db, run) : transactionSteps(db, run, { readOnly });
-        return pg ? result.then(finish).catch(failed) : finish(result);
-      } catch (err) { return failed(err); }
+      function execute() {
+        try {
+          const result = pg && !readOnly ? serializableSteps(db, run) : transactionSteps(db, run, { readOnly });
+          return pg ? result.then(finish).catch(failed) : finish(result);
+        } catch (err) { return failed(err); }
+      }
+      if (!queue || !Number.isSafeInteger(data?.userId)) return execute();
+      // A member's devices must receive timeout/lift events in the same
+      // order as the changes. Start the next snapshot after live delivery.
+      const userId = data.userId;
+      const previous = queue.get(userId) || Promise.resolve();
+      const next = previous.then(execute, execute);
+      queue.set(userId, next);
+      return next.finally(() => { if (queue.get(userId) === next) queue.delete(userId); });
     });
   }
   const audit = (tx, entry) => {

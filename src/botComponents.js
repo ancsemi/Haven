@@ -5,7 +5,12 @@
 //
 //   embeds:     up to 10 cards with a title, text, fields, pictures, a colour
 //   components: up to 5 action rows (type 1), each holding up to 5 buttons
-//               (type 2) or one dropdown (type 3, Discord's string select)
+//               (type 2), one dropdown (type 3, Discord's string select) or
+//               one radio ("radio", Haven's own, drawn as a row of tabs)
+//
+// An embed also holds widgets: a button, dropdown or radio placed in its text
+// instead of in a row, or one of Haven's own (slider, toggle, countdown,
+// progress bar).
 //
 // Only bots post these: a webhook through its API, a bot account over its
 // own connection. A click or a pick goes back to the bot
@@ -141,18 +146,21 @@ function summary(embeds) {
 // account's embeds and buttons are held to the same rules as its text.
 function plainText({ embeds, components } = {}) {
   const out = [];
+  // A widget is a component in an embed's text, so both go through this.
+  const part = (c) => {
+    out.push(c.label, c.type === checks.PICTURE ? null : c.url, c.placeholder, c.value);
+    for (const o of c.options || []) out.push(o.label, o.description);
+    for (const row of c.rows || []) out.push(...row);
+    if (c.head) out.push(...c.head);
+  };
   for (const e of embeds || []) {
     out.push(e.title, e.description, e.url, e.author?.name, e.author?.url, e.footer?.text);
     for (const f of e.fields || []) out.push(f.name, f.value);
-    for (const w of e.widgets || []) out.push(w.label);
+    for (const w of e.widgets || []) part(w);
   }
-  for (const row of components || []) {
-    for (const c of row.components || []) {
-      out.push(c.label, c.url, c.placeholder, c.value);
-      for (const o of c.options || []) out.push(o.label, o.description);
-    }
-  }
-  return out.filter(Boolean).join('\n');
+  for (const row of components || []) for (const c of row.components || []) part(c);
+  // A slider's value is a number, not a word.
+  return out.filter(s => typeof s === 'string' && s).join('\n');
 }
 
 module.exports = {

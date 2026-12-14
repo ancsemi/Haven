@@ -44,4 +44,19 @@ function join(db, channelId, userId) {
   return db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(channelId, userId);
 }
 
-module.exports = { target, existing, recentCount, create, join };
+async function reserveCode(tx, generateCode, insert) {
+  for (let attempt = 0; attempt < 64; attempt++) {
+    const code = generateCode();
+    const reserved = await tx.prepare(`
+      SELECT 1 FROM server_settings WHERE key IN ('server_code', 'vanity_code') AND value = ?
+      UNION ALL SELECT 1 FROM invite_codes WHERE code = ?
+      LIMIT 1
+    `).get(code, code);
+    if (reserved) continue;
+    const inserted = await insert(code);
+    if (inserted) return { id: inserted.lastInsertRowid, code };
+  }
+  throw new Error('Unable to generate a unique channel code');
+}
+
+module.exports = { target, existing, recentCount, create, join, reserveCode };
