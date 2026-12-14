@@ -45,6 +45,11 @@ function deletableSql(alias = 'm') {
   return `NOT ${keptSql(alias)}`;
 }
 
+function countKept(db, ids) {
+  const ph = ids.map(() => '?').join(',');
+  return db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.channel_id IN (${ph}) AND ${keptSql('m')}`).get(...ids);
+}
+
 /** How many messages in these channels must stay: protected ones, and
  *  thread heads whose protected reply sits elsewhere. A failed check counts
  *  as one, so the caller keeps the channel. */
@@ -52,8 +57,7 @@ function protectedCount(db, channelIds) {
   const ids = (channelIds || []).filter(Number.isInteger);
   if (!ids.length) return 0;
   try {
-    const ph = ids.map(() => '?').join(',');
-    return db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.channel_id IN (${ph}) AND ${keptSql('m')}`).get(...ids).n;
+    return countKept(db, ids).n;
   } catch (err) {
     console.warn('[protected] channel check failed, keeping it:', err.message);
     return 1;
@@ -96,5 +100,5 @@ function installGuard(db) {
 
 module.exports = {
   REFUSAL, THREAD_REFUSAL, CHANNEL_REFUSAL, CONVERSATION_REFUSAL,
-  keptSql, deletableSql, protectionFor, refusal, protectedCount, clearUnprotected, keepChannel, installGuard,
+  keptSql, deletableSql, protectionFor, refusal, countKept, protectedCount, clearUnprotected, keepChannel, installGuard,
 };
