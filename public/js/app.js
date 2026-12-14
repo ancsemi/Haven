@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.32.7001';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.32.7700';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.32.7800';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.33.7916';
 import UIBindMethods   from './modules/app-ui.js?v=4.32.7';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -40,7 +40,7 @@ import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
 import ContextMethods  from './modules/app-context.js?v=4.32.7600';
-import ChannelMethods  from './modules/app-channels.js?v=4.33.7912';
+import ChannelMethods  from './modules/app-channels.js?v=4.33.7916';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
 import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
@@ -49,7 +49,7 @@ import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.33.7901'
 import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.32.7804';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
-import MessageMethods  from './modules/app-messages.js?v=4.32.7700';
+import MessageMethods  from './modules/app-messages.js?v=4.33.7916';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7911';
 import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7914';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';

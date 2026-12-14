@@ -528,6 +528,7 @@ _renderMessages(messages, lastReadMessageId) {
   // formatting after channel-members arrives on first load). (#5273)
   this._lastRenderedMessages = messages;
   this._lastRenderedReadId = lastReadMessageId;
+  this._lastRenderedChannel = this.currentChannel;
   // Track persona names seen in this channel so @PersonaName mentions
   // resolve and ping the persona's owner. (#5349)
   if (!(this._channelPersonas instanceof Map)) this._channelPersonas = new Map();
