@@ -1339,7 +1339,15 @@ html.reduce-motion .forum-unread-dot { animation: none; }
 .bot-btn-s4 { background: var(--danger, #ed4245); }
 .bot-btn-ext { opacity: 0.7; font-size: 0.75rem; }
 .bot-btn:disabled, .bot-btn.disabled { opacity: 0.5; cursor: not-allowed; filter: none; transform: none; }
-.bot-btn.busy, .bot-select.busy { opacity: 0.6; cursor: wait; pointer-events: none; }
+.bot-btn.busy, .bot-select.busy, .bot-radio.busy { opacity: 0.6; cursor: wait; pointer-events: none; }
+/* A radio: one pick drawn as a row of tabs, the picked one in the accent. */
+.bot-radio { display: inline-flex; flex-wrap: wrap; gap: 6px; max-width: 100%; vertical-align: middle; }
+.bot-radio-opt { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-tertiary); color: var(--text-secondary); font: inherit; font-size: 0.85rem; font-weight: 500; cursor: pointer; transition: filter .15s, transform .1s; }
+.bot-radio-opt:hover { filter: brightness(1.15); }
+.bot-radio-opt:active { transform: scale(0.97); }
+.bot-radio-opt[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text, #fff); }
+.bot-radio-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bot-radio-opt:disabled { opacity: 0.5; cursor: not-allowed; filter: none; transform: none; }
 .bot-select { position: relative; width: 100%; max-width: 400px; }
 .bot-select-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input, var(--bg-tertiary)); color: var(--text-secondary); font-size: 0.875rem; cursor: pointer; list-style: none; }
 .bot-select-summary::-webkit-details-marker { display: none; }
@@ -1354,6 +1362,36 @@ html.reduce-motion .forum-unread-dot { animation: none; }
 .bot-select-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 2px; border-top: 1px solid var(--border); margin-top: 4px; }
 .bot-select-done { padding: 4px 12px; border: none; border-radius: var(--radius-sm); background: var(--accent); color: var(--accent-text, #fff); font: inherit; font-size: 0.8rem; cursor: pointer; }
 .bot-select-done:disabled { opacity: 0.5; cursor: not-allowed; }
+/* An open menu is kept on screen by app-bot-components.js, which caps its
+   height and turns it upward when the room is above rather than below. */
+.bot-select.drop-up .bot-select-menu { top: auto; bottom: calc(100% + 4px); }
+/* A button, dropdown or radio placed in an embed's text sits on the line with
+   it, so the dropdown is only as wide as it needs to be instead of taking the
+   width one under the message does, and all three are a size that reads as
+   part of a sentence. */
+.bot-embed .bot-select { display: inline-block; width: auto; max-width: 100%; vertical-align: middle; }
+.bot-embed .bot-select-summary { min-height: 24px; padding: 1px 8px; font-size: 0.8rem; }
+.bot-embed .bot-select-menu { right: auto; width: max-content; min-width: 100%; max-width: 280px; }
+.bot-embed .bot-btn, .bot-embed .bot-radio-opt { min-height: 24px; padding: 1px 10px; font-size: 0.8rem; }
+.bot-embed .bot-btn { vertical-align: middle; }
+/* A picture on the line with the text, in em so it follows the text around
+   it: 1.4em is what a custom emoji measures. Never wider than three times its
+   height, so a wide one cannot stretch the line out. */
+.bot-picture { height: var(--bot-pic, 1.4em); width: auto; max-width: calc(var(--bot-pic, 1.4em) * 3); vertical-align: middle; object-fit: contain; border-radius: 3px; margin: 0 0.0625rem; }
+/* A rule between one group of things and the next, and a plain table: no
+   outer border, a hairline between rows, and the first column in the
+   stronger text colour, since it is the term a row is about. Both take a
+   line of their own wherever the bot places them. */
+.bot-divider { height: 0; margin: 8px 0; border: 0; border-top: 1px solid var(--border); }
+.bot-table { width: 100%; margin: 4px 0; border-collapse: collapse; font-size: inherit; }
+.bot-table th, .bot-table td { padding: 3px 12px 3px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+/* A command or any other code in a cell stays whole: a narrow column was
+   breaking it into "? valu e". Prose beside it still wraps. */
+.bot-table :is(th, td) code { white-space: nowrap; }
+.bot-table th { padding-bottom: 5px; border-bottom: 1px solid var(--border); color: var(--text-primary); font-size: 0.8em; font-weight: 700; white-space: nowrap; }
+.bot-table tbody tr + tr td { border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent); }
+.bot-table td:first-child { color: var(--text-primary); }
+.bot-table :is(th, td):last-child { padding-right: 0; }
 .bot-modal-label { display: block; margin: 0.75rem 0 0.25rem; font-size: 0.75rem; font-weight: 600; color: var(--text-primary); }
 .bot-modal-required { color: var(--danger); }
 .bot-modal .settings-text-input { width: 100%; box-sizing: border-box; font: inherit; font-size: 0.875rem; }

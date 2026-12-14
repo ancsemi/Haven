@@ -1814,17 +1814,25 @@ Content-Type: application/json
 
 **Embeds** (up to 10 per message, 6000 characters across all of them): `title` (256, markdown), `description` (4096, markdown), `url`, `color` (a number, `0xRRGGBB`), `color2` (Haven only: with `color`, the edge is a gradient from `color` at the top to `color2` at the bottom, to match a gradient role), `timestamp` (ISO 8601, shown as a relative time such as "5 minutes ago" in the bottom right, the full date on hover), `author` (`name`, `url`, `icon_url`), `footer` (`text`, `icon_url`), `thumbnail.url`, `image.url`, and up to 25 `fields` (`name` 256, `value` 1024, `inline`). Links must be `http` or `https`. Pictures must be `https` links (shown through the media proxy) or this server's `/uploads/` files. Every part is optional, as on Discord, so a title alone makes a one line embed; an embed needs at least some text or a picture.
 
-**Widgets** (Haven only) sit in an embed's text, on the line with it. List up to 10 in the embed's `widgets`, each with a `custom_id` (letters, numbers, `_` and `-`), and put `{{custom_id}}` where it goes in the `title`, `description` or a field's `value`. Formatting around it works as usual, and a token inside code stays as typed.
+**Widgets** sit in an embed's text, on the line with it. List up to 10 in the embed's `widgets`, each with a `custom_id` (letters, numbers, `_` and `-`), and put `{{custom_id}}` where it goes in the `title`, `description` or a field's `value`. Formatting around it works as usual, and a token inside code stays as typed.
+
+A button, dropdown or radio can sit there instead of in an action row, written exactly as it is below in **Components**. It is drawn small enough to read as part of the sentence, and a click on it reaches the bot the same way. Its `custom_id` is what places it, so a link button needs one here although a row's does not. The others are Haven's own.
 
 ```json
 {
   "title": "Next draw in {{draw}}",
-  "description": "Volume {{volume}}\nNotifications {{notify}}\nEnergy {{energy}} 7/10",
+  "description": "Volume {{volume}}\nNotifications {{notify}}\nEnergy {{energy}} 7/10\nDraws {{mode}} {{draw_now}}",
   "widgets": [
     { "type": "slider", "custom_id": "volume", "min": 0, "max": 100, "step": 5, "value": 40, "label": "Volume" },
     { "type": "toggle", "custom_id": "notify", "checked": true, "label": "Notifications" },
     { "type": "countdown", "custom_id": "draw", "ends_at": "2026-12-01T20:00:00Z" },
-    { "type": "progress", "custom_id": "energy", "value": 7, "max": 10, "color": 2278750, "color2": 3900150 }
+    { "type": "progress", "custom_id": "energy", "value": 7, "max": 10, "color": 2278750, "color2": 3900150 },
+    { "type": "radio", "custom_id": "mode", "options": [
+      { "label": "Daily", "value": "d", "default": true },
+      { "label": "Weekly", "value": "w" }
+    ] },
+    { "type": 2, "style": 3, "custom_id": "draw_now", "label": "Draw now" },
+    { "type": "image", "custom_id": "logo", "url": "https://emoji.example.com/fish.gif", "size": 1.6, "label": "Fishing" }
   ]
 }
 ```
@@ -1833,13 +1841,18 @@ Content-Type: application/json
 - **Toggle**: `checked` (true or false), an optional `label` for screen readers, and `disabled`. It shows as a switch in the reader's theme color. A click flips it at once and the bot gets an interaction with `component_type: "toggle"` and `value` true or false; the bot keeps it by editing the message to that `checked`.
 - **Countdown**: `ends_at` (ISO 8601). It counts down every second on its own (`1d 02:03:04`, `2:03:04`, `3:04`), then shows `0:00`. To add or take off time, the bot edits the embed with a new `ends_at`.
 - **Progress bar**: `value` from 0 to `max` (default 100). It takes the reader's theme color, or `color` (and `color2` for a gradient) when given.
+- **Table**: up to 25 rows of up to 4 cells, for a list of terms and what each one means, which fields only approximate. `rows` is an array of arrays of text, and a row shorter than the rest is filled out rather than refused. `head` is an optional row of column headings, and `align` holds `"left"` (the default), `"center"` or `"right"` for each column. A cell is formatted like the text around it and can hold another widget's `{{custom_id}}`, a picture say, but not another table. The cells count toward the embed's 6000 characters.
+- **Divider**: a rule across the embed, for the break between one group of things and the next. It takes nothing but its `custom_id`. Like a table, it takes a line of its own wherever it is placed, so a token in the middle of a sentence breaks the sentence in two.
+- **Picture**: a picture or GIF on the line with the text, for a bot's own emoji and small icons. `url` is an `https` link, which readers load through the media proxy so their address never reaches the host, or one of this server's `/uploads/` files, the same rule the embed's other pictures follow. `size` is in em, 1 to 3, and 1.4 by default, which is exactly what a custom emoji measures: it follows the reader's message text size, and so does the picture. The optional `label` is its alt text and its tooltip. It is never wider than three times its height, and a picture the reader has hidden leaves its label in the sentence.
 
-**Components** are up to 5 action rows (`"type": 1`). A row holds up to 5 buttons, or one dropdown:
+**Components** are up to 5 action rows (`"type": 1`). A row holds up to 5 buttons, one dropdown, or one radio:
 
 - **Button** (`"type": 2`): `style` 1 primary, 2 secondary, 3 success (green), 4 danger (red), or 5 link; a `label` (80) and/or an `emoji` (`{ "name": "👍" }`, unicode only); `disabled`. Styles 1 to 4 need a `custom_id` (100); a link button needs a `url` instead and just opens it.
 - **Dropdown** (`"type": 3`, Discord's string select): `custom_id`, 1 to 25 `options` (`label`, `value`, optional `description`, `emoji`, `default`), `placeholder` (150), `min_values` (0 to 25, default 1), `max_values` (1 to 25, default 1), `disabled`.
+- **Radio** (`"type": "radio"`, Haven only): one pick out of 2 to 25, drawn as a row of tabs rather than a list, so every choice is on show. `custom_id`, `options` (`label`, `value`, optional `emoji`, and `default` on the one it starts on; there is no room for a `description`), `disabled`. A click sends it at once, and it answers like a dropdown that takes exactly one value, so a bot that reads dropdowns reads a radio with no new code.
 
-Each `custom_id` must be unique within the message. Discord's user, role, channel and mentionable selects, premium buttons and Components V2 layouts are not supported. Embeds, buttons and dropdowns can all be sent with `ephemeral`, for a menu only one person sees and uses.
+Each `custom_id` must be unique within the message, widgets included.
+ Discord's user, role, channel and mentionable selects, premium buttons and Components V2 layouts are not supported. Embeds, buttons and dropdowns can all be sent with `ephemeral`, for a menu only one person sees and uses.
 
 A payload that breaks a rule is refused with `400` and the reason, for example `{ "error": "components[0].components[1].custom_id is required" }`.
 
@@ -1870,7 +1883,8 @@ X-Haven-Signature: sha256=<HMAC of the body with your callback secret>
 }
 ```
 
-`values` is there only for a dropdown. Answer with any `2xx` within 5 seconds; otherwise the person sees "The bot did not answer". Interactions always reach the bot that posted the message, whatever its `subscribed_events`. Then reply with the API you already have:
+`values` is there only for a dropdown or a radio, whose `component_type` is `"radio"` and whose `values` holds the one value picked. A click on a button, dropdown or radio placed in an embed's text looks exactly the same as a click on one in a row.
+ Answer with any `2xx` within 5 seconds; otherwise the person sees "The bot did not answer". Interactions always reach the bot that posted the message, whatever its `subscribed_events`. Then reply with the API you already have:
 
 - a private answer to the person who clicked: POST with `"ephemeral": true, "recipient_id": <interaction.user.id>`
 - a message everyone sees: POST as usual, with `"reply_to": <message_id>` if you like

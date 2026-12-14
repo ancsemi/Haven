@@ -112,7 +112,94 @@ test('widgets sit in the text and are checked', () => {
   bad({ type: 'progress', custom_id: 'a b' }, /letters, numbers/, 'x {{a b}}');
 });
 
+const radio = (extra = {}) => ({ type: 'radio', custom_id: 'tab', options: [{ label: 'Channels', value: 'c', default: true }, { label: 'DMs', value: 'd' }], ...extra });
+
+test('a button, dropdown or radio can sit in the text too, and a radio in a row', () => {
+  const out = parts.clean({ embeds: [{ description: 'Press {{go}}, {{pick}} a colour, on {{tab}}', widgets: [
+    { type: 2, style: 3, label: 'Go', custom_id: 'go' }, select(), radio(),
+  ] }] });
+  assert.equal(out.error, undefined);
+  const [go, pick, tab] = out.embeds[0].widgets;
+  assert.deepEqual([go.type, go.style], [2, 3], 'a button in the text is kept as a button');
+  assert.deepEqual(parts.checkValues(parts.findControl(out.embeds, 'go')), { values: [] });
+  assert.equal(pick.type, 3);
+  assert.deepEqual(parts.checkValues(parts.findControl(out.embeds, 'pick'), ['r']), { values: ['r'] });
+  // A radio answers like a dropdown that takes exactly one value.
+  assert.deepEqual([tab.type, tab.min_values, tab.max_values], ['radio', 1, 1]);
+  assert.deepEqual(parts.checkValues(tab, ['d']), { values: ['d'] });
+  for (const v of [['c', 'd'], [], ['x'], 'c']) assert.ok(parts.checkValues(tab, v).error, JSON.stringify(v));
+
+  // A link button has no custom_id in a row, but in the text it needs one to
+  // say where it goes.
+  const link = parts.clean({ embeds: [{ description: '{{o}}', widgets: [{ type: 2, style: 5, label: 'Open', url: 'https://x.test/', custom_id: 'o' }] }] });
+  assert.equal(link.embeds[0].widgets[0].custom_id, 'o');
+
+  const inRow = parts.clean({ components: [row(radio())] });
+  assert.equal(inRow.error, undefined);
+  assert.equal(parts.findComponent(inRow.components, 'tab').options.length, 2);
+  assert.equal(inRow.components[0].components[0].options[0].description, undefined, 'a tab has no second line');
+
+  const bad = (body, re) => assert.match(parts.clean(body).error || '', re);
+  bad({ components: [row(radio({ options: [{ label: 'A', value: 'a' }] }))] }, /at least two options/);
+  bad({ components: [row(radio(), button('x'))] }, /holds a radio/);
+  bad({ components: [row({ type: 9, custom_id: 'x' })] }, /2 \(button\), 3 \(dropdown\) or "radio"/);
+  bad({ embeds: [{ description: '{{tab}}', widgets: [radio({ options: [{ label: 'A', value: 'a', default: true }, { label: 'B', value: 'b', default: true }] })] }] }, /only one option/);
+  bad({ embeds: [{ description: '{{go}}', widgets: [{ type: 2, custom_id: 'go' }] }] }, /needs a label or an emoji/);
+  bad({ embeds: [{ description: 'no token', widgets: [{ type: 2, label: 'Go', custom_id: 'go' }] }] }, /not placed/);
+  // One set of ids for the message: the widget takes "go", so the button cannot.
+  bad({ embeds: [{ description: '{{go}}', widgets: [{ type: 2, label: 'Go', custom_id: 'go' }] }], components: [row(button('go'))] }, /used twice/);
+});
+
+test('a picture sits in the text at emoji size, and its address is checked like any other', () => {
+  const pic = (extra = {}) => parts.clean({ embeds: [{ description: 'Caught a {{fish}}', widgets: [
+    { type: 'image', custom_id: 'fish', url: 'https://emoji.example.com/fish.gif', ...extra },
+  ] }] });
+  assert.deepEqual(pic({ label: 'Fishing' }).embeds[0].widgets[0], {
+    type: 'image', custom_id: 'fish', url: 'https://emoji.example.com/fish.gif', size: 1.4, label: 'Fishing',
+  }, 'the default is exactly what a custom emoji measures');
+  for (const size of [1, 1.75, 3]) assert.equal(pic({ size }).embeds[0].widgets[0].size, size);
+  for (const size of [0.9, 3.1, 0, -2]) assert.match(pic({ size }).error || '', /size must be from 1 to 3 em/, String(size));
+  assert.match(pic({ size: '2' }).error || '', /must be a number of em/);
+  assert.match(pic({ url: 'http://emoji.example.com/fish.gif' }).error || '', /https link or a \/uploads\//);
+  assert.equal(pic({ url: '/uploads/fish.gif' }).embeds[0].widgets[0].url, '/uploads/fish.gif');
+  assert.match(parts.clean({ embeds: [{ description: '{{f}}', widgets: [{ type: 'image', custom_id: 'f' }] }] }).error || '', /url is required/);
+  assert.match(parts.clean({ embeds: [{ description: 'no token', widgets: [{ type: 'image', custom_id: 'f', url: '/uploads/a.png' }] }] }).error || '', /not placed/);
+  // It only shows, so a click can never name it.
+  assert.equal(parts.findControl(pic().embeds, 'fish'), null);
+});
+
+test('a table and a divider take a line of their own, and cells are text like any other', () => {
+  const made = parts.clean({ embeds: [{ description: 'Commands\n{{rule}}\n{{cmds}}', widgets: [
+    { type: 'divider', custom_id: 'rule' },
+    { type: 'table', custom_id: 'cmds', head: ['', 'Command', 'What it does'], align: ['center', 'left', 'left'],
+      rows: [['{{icon}}', '?sell', 'sell from your Backpack'], ['', '?value']] },
+    { type: 'image', custom_id: 'icon', url: '/uploads/coin.png' },
+  ] }] });
+  assert.equal(made.error, undefined);
+  const [rule, table] = made.embeds[0].widgets;
+  assert.deepEqual(rule, { type: 'divider', custom_id: 'rule' });
+  assert.deepEqual(table.rows[1], ['', '?value', ''], 'a short row is filled out');
+  assert.deepEqual(table.align, ['center', 'left', 'left']);
+  // A widget can be placed in a cell, and a cell is read by AutoMod.
+  assert.equal(parts.findControl(made.embeds, 'cmds'), null, 'neither is clicked');
+  for (const word of ['?sell', 'sell from your Backpack', 'Command']) {
+    assert.ok(parts.plainText({ embeds: made.embeds }).includes(word), word);
+  }
+
+  const bad = (w, re, d = '{{w}}') => assert.match(parts.clean({ embeds: [{ description: d, widgets: [w] }] }).error || '', re);
+  bad({ type: 'table', custom_id: 'w', rows: [] }, /needs at least one row/);
+  bad({ type: 'table', custom_id: 'w', rows: 'x' }, /needs at least one row/);
+  bad({ type: 'table', custom_id: 'w', rows: [['a', 'b', 'c', 'd', 'e']] }, /more than 4 cells/);
+  bad({ type: 'table', custom_id: 'w', rows: Array(26).fill(['a']) }, /more than 25 rows/);
+  bad({ type: 'table', custom_id: 'w', rows: [['a']], align: ['middle'] }, /"left", "center" or "right"/);
+  bad({ type: 'table', custom_id: 'w', rows: [['a']], head: 'x' }, /must be an array of cells/);
+  // Cells count toward what an embed may hold, or a table would be a way
+  // round the 6000 characters.
+  bad({ type: 'table', custom_id: 'w', rows: Array(7).fill(['x'.repeat(1000)]) }, /more than 6000 characters/);
+});
+
 const box = (custom_id, extra = {}) => ({ type: 4, custom_id, label: custom_id, ...extra });
+
 const form = (...boxes) => ({ custom_id: 'f', title: 'Form', components: boxes.map(b => row(b)) });
 
 test('a form keeps Discord\'s shape, its boxes held to the message limit', () => {
@@ -207,14 +294,14 @@ test('a click reaches the bot, signed, and the bot can change the message', asyn
   const arrives = h.next(B, 'new-message', (d) => d.channelCode === code && d.message.is_webhook);
   const posted = await api('', 'POST', {
     embeds: [{ title: 'Lunch?', color: 0x5865F2 }],
-    components: [row(button('yes', { style: 3 }), button('no', { style: 4 })), row(select())],
+    components: [row(button('yes', { style: 3 }), button('no', { style: 4 })), row(select()), row(radio())],
   });
   assert.equal(posted.status, 200);
   const { message_id: mid } = await posted.json();
   const live = await arrives;
   assert.equal(live.message.content, '');
   assert.equal(live.message.embeds[0].title, 'Lunch?');
-  assert.equal(live.message.components.length, 2);
+  assert.equal(live.message.components.length, 3);
 
   // History carries them too.
   const hist = h.next(B, 'message-history', (d) => d && d.channelCode === code);
@@ -237,6 +324,12 @@ test('a click reaches the bot, signed, and the bot can change the message', asyn
 
   assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: mid, customId: 'pick', values: ['b'] }), { ok: true });
   assert.deepEqual(JSON.parse(heard.at(-1).body).interaction.values, ['b']);
+
+  // A radio reaches the bot as its one value, so a bot that reads a dropdown
+  // reads it with no new code.
+  assert.deepEqual(await h.ask(B, 'bot-interaction', { messageId: mid, customId: 'tab', values: ['d'] }), { ok: true });
+  const tab = JSON.parse(heard.at(-1).body).interaction;
+  assert.deepEqual([tab.component_type, tab.values], ['radio', ['d']]);
 
   // Nothing the message does not offer gets through.
   const count = heard.length;
