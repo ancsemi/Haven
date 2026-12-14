@@ -26,6 +26,10 @@ LICENSE
 Start Haven.bat
 start.sh
 
+# Tests (not needed in the container). test/allowPostgresPreview.js lifts
+# the PostgreSQL startup block, so it must never ship in the image.
+test/
+
 # Website (not needed in the container)
 website/
 docs/
