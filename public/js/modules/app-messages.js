@@ -1008,8 +1008,15 @@ _appendMessage(message, forceScroll = false) {
   // recent end is the top of a chat feed and the bottom of a forum feed.
   const MAX_DOM_MESSAGES = 100;
   const trimmed = container.children.length > MAX_DOM_MESSAGES;
+  const hBeforeTrim = container.scrollHeight;
   while (container.children.length > MAX_DOM_MESSAGES) {
     container.removeChild(forumFeed ? container.lastElementChild : container.firstElementChild);
+  }
+  // Messages dropped off the top of a chat feed slid everything under a
+  // reader who had scrolled up, so every new message moved the feed by one.
+  // The list has scroll anchoring off, so the shift is undone by hand.
+  if (trimmed && !forumFeed && !wasAtBottom) {
+    container.scrollTop -= hBeforeTrim - container.scrollHeight;
   }
   // Keep _oldestMsgId in sync with the DOM after trimming
   const edgeEl = forumFeed ? container.lastElementChild : container.firstElementChild;

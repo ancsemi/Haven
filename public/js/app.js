@@ -5,7 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 
 import SocketMethods   from './modules/app-socket.js?v=4.32.7001';
-import SocketChannelMethods from './modules/app-socket-channels.js?v=4.32.7700';
+import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7923';
 import SocketEventMethods from './modules/app-socket-events.js?v=4.33.7916';
 import UIBindMethods   from './modules/app-ui.js?v=4.32.7';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
@@ -49,7 +49,7 @@ import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.33.7901'
 import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.33.7918';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
-import MessageMethods  from './modules/app-messages.js?v=4.33.7916';
+import MessageMethods  from './modules/app-messages.js?v=4.33.7923';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7922';
 import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7914';
 import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';

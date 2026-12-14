@@ -338,7 +338,13 @@ _listenChannelsAndMessages() {
         lastScrollTop = st;
         return;
       }
-      if (dist < 200 && this._noMoreFuture !== false) {
+      // Following new messages takes being within one message or 100px of
+      // the end, whichever is less. 200px used to count, which held on to
+      // readers who had scrolled a few messages up.
+      const lastEl = msgContainer.lastElementChild;
+      const lastH = lastEl ? lastEl.getBoundingClientRect().height : 0;
+      const stickPx = lastH > 0 ? Math.max(2, Math.min(100, lastH)) : 100;
+      if (dist < stickPx && this._noMoreFuture !== false) {
         // Only couple if the DOM contains the actual latest messages.
         // When newer messages have been trimmed, the scroll "bottom" is
         // artificial and re-coupling would yank the user forward.
