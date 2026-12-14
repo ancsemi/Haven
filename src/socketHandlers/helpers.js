@@ -1,5 +1,7 @@
 // ── Pure utilities and constants (no io/db dependency) ──
 
+const { runSync, transactionSteps } = require('../db/transactionSteps');
+
 // Normalize SQLite timestamps to UTC ISO 8601
 // SQLite CURRENT_TIMESTAMP produces UTC without 'Z' suffix;
 // browsers mis-interpret bare datetime strings as local time.
@@ -323,7 +325,15 @@ function stripRoleMentions(content, roleNames) {
 // deleted, whose authors may be several people: the file must still be a
 // recorded attachment that nothing else points at, or a file from before
 // uploads were recorded that nothing points at; it need not be the caller's.
-function releasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = null, anyOwner = false } = {}) {
+function releasableUploads(db, relPaths, ownerIds, options) {
+  const find = tx => findReleasableUploads(tx, relPaths, ownerIds, options);
+  // Ownership and all surviving references must describe the same database
+  // state before releasing a file. This check runs after the deletion commits.
+  if (db.kind === 'postgres') return transactionSteps(db, find, { readOnly: true });
+  return runSync(find(db));
+}
+
+function* findReleasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = null, anyOwner = false } = {}) {
   const owners = new Set((ownerIds || []).filter(id => Number.isInteger(id)));
   // A message with no author (one Ferry carried from Discord) may take the
   // files recorded with no owner: the copies Ferry made of that message's
@@ -333,30 +343,32 @@ function releasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = null,
   const ownership = db.prepare('SELECT user_id, scope FROM upload_ownership WHERE rel_path = ?');
   const before = Number.isInteger(ignoreMessagesAfter) ? ignoreMessagesAfter : Number.MAX_SAFE_INTEGER;
   // A protected message keeps its files whenever it was posted.
-  const inMessages = db.prepare('SELECT 1 FROM messages WHERE instr(content, ?) > 0 AND (id < ? OR is_archived = 1) LIMIT 1');
+  const position = db.kind === 'postgres' ? 'strpos' : 'instr';
+  const inMessages = db.prepare(`SELECT 1 FROM messages WHERE ${position}(content, ?) > 0 AND (id < ? OR is_archived = 1) LIMIT 1`);
   const inProfiles = db.prepare(`
-    SELECT 1 WHERE
-         EXISTS(SELECT 1 FROM users WHERE instr(COALESCE(avatar, ''), @p) > 0 OR instr(COALESCE(border, ''), @p) > 0
-                                       OR instr(COALESCE(banner, ''), @p) > 0)
-      OR EXISTS(SELECT 1 FROM user_personas WHERE instr(COALESCE(avatar, ''), @p) > 0)
-      OR EXISTS(SELECT 1 FROM webhooks WHERE instr(COALESCE(avatar_url, ''), @p) > 0)
-      OR EXISTS(SELECT 1 FROM roles WHERE instr(COALESCE(icon, ''), @p) > 0)
-      OR EXISTS(SELECT 1 FROM server_settings WHERE instr(COALESCE(value, ''), @p) > 0)
-      OR EXISTS(SELECT 1 FROM custom_sounds WHERE filename = @f)
-      OR EXISTS(SELECT 1 FROM custom_emojis WHERE filename = @f)
-      OR EXISTS(SELECT 1 FROM stickers WHERE filename = @f)
-      OR EXISTS(SELECT 1 FROM scheduled_messages WHERE instr(content, @p) > 0)
+    WITH file_ref(p, f) AS (VALUES (CAST(? AS TEXT), CAST(? AS TEXT)))
+    SELECT 1 FROM file_ref WHERE
+         EXISTS(SELECT 1 FROM users WHERE ${position}(COALESCE(avatar, ''), file_ref.p) > 0 OR ${position}(COALESCE(border, ''), file_ref.p) > 0
+                                       OR ${position}(COALESCE(banner, ''), file_ref.p) > 0)
+      OR EXISTS(SELECT 1 FROM user_personas WHERE ${position}(COALESCE(avatar, ''), file_ref.p) > 0)
+      OR EXISTS(SELECT 1 FROM webhooks WHERE ${position}(COALESCE(avatar_url, ''), file_ref.p) > 0)
+      OR EXISTS(SELECT 1 FROM roles WHERE ${position}(COALESCE(icon, ''), file_ref.p) > 0)
+      OR EXISTS(SELECT 1 FROM server_settings WHERE ${position}(COALESCE(value, ''), file_ref.p) > 0)
+      OR EXISTS(SELECT 1 FROM custom_sounds WHERE filename = file_ref.f)
+      OR EXISTS(SELECT 1 FROM custom_emojis WHERE filename = file_ref.f)
+      OR EXISTS(SELECT 1 FROM stickers WHERE filename = file_ref.f)
+      OR EXISTS(SELECT 1 FROM scheduled_messages WHERE ${position}(content, file_ref.p) > 0)
   `);
   const out = [];
   for (const relPath of new Set(relPaths || [])) {
     if (typeof relPath !== 'string' || !relPath || out.length >= 200) continue;
-    const own = ownership.get(relPath);
+    const own = yield ownership.get(relPath);
     if (own ? (own.scope !== 'channel' && own.scope !== 'dm') : !anyOwner) continue;
     if (!anyOwner && (own.user_id === null ? !authorless : !owners.has(own.user_id))) continue;
     const ref = '/uploads/' + relPath;
     try {
-      if (inMessages.get(ref, before)) continue;
-      if (inProfiles.get({ p: ref, f: relPath })) continue;
+      if (yield inMessages.get(ref, before)) continue;
+      if (yield inProfiles.get(ref, relPath)) continue;
     } catch { continue; }
     out.push(relPath);
   }

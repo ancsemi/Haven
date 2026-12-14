@@ -6,7 +6,6 @@ const { removeChannelMember } = require('../channelMemberRemoval');
 const { reachableChannel } = require('./channelAccess');
 const channelStructure = require('./channelStructure');
 const channelManagement = require('./channelManagement');
-const registerDmPurge = require('./dmPurge');
 const channelTypes = require('../channelTypes');
 const directMessages = require('../db/directMessages');
 const {
@@ -1273,6 +1272,4 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to create DM');
     }
   });
-
-  registerDmPurge(socket, ctx, _audit);
 };

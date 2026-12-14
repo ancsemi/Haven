@@ -1,225 +1,138 @@
 'use strict';
 
 const { utcStamp, isInt } = require('./helpers');
+const { utcNow } = require('../modCases');
+const { getActiveMute } = require('../db/messagePosting');
+const createModerationEvents = require('./moderationEvents');
 const { notifyStaffOfTimeout } = require('../staffTimeoutNotice');
 
-function registerBanReviews(socket, ctx, _audit) {
-  const { db, userHasPermission, getUserEffectiveLevel } = ctx;
-
-  // ── Unban user ──────────────────────────────────────────
-  socket.on('unban-user', (data) => {
-    if (!data || typeof data !== 'object') return;
-    // This was admin-only while ban-user, get-bans and dismiss-ban-appeal all
-    // accepted ban_user, so a moderator could ban someone, watch them sit in
-    // the list, reject their appeal, and then be refused the one action that
-    // undoes their own mistake. IP bans have always shared a single permission
-    // for both directions (_canBanIp); user bans now work the same way.
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) {
-      return socket.emit('error-msg', 'You don\'t have permission to unban users');
-    }
-    if (!isInt(data.userId)) return;
-
-    // Mirror the rank guard on ban-user. A moderator can lift a ban they
-    // placed themselves, or one placed by someone below them, but not an
-    // admin's ban or a peer's. Without this, widening the permission would
-    // hand every moderator a quiet way to reverse an admin's decision.
-    if (!socket.user.isAdmin) {
-      const existing = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(data.userId);
-      if (existing && existing.banned_by !== socket.user.id) {
-        const banner = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(existing.banned_by);
-        if (banner && banner.is_admin) {
-          return socket.emit('error-msg', 'You can\'t undo a ban placed by an admin');
-        }
-        if (getUserEffectiveLevel(existing.banned_by) >= getUserEffectiveLevel(socket.user.id)) {
-          return socket.emit('error-msg', 'You can\'t undo a ban placed by someone of equal or higher rank');
-        }
-      }
-    }
-
-    db.prepare('DELETE FROM bans WHERE user_id = ?').run(data.userId);
-    // Any appeal is resolved once the ban is lifted (#5457).
-    db.prepare('DELETE FROM ban_appeals WHERE user_id = ?').run(data.userId);
-    const targetUser = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
-    socket.emit('error-msg', `Unbanned ${targetUser ? targetUser.username : 'user'}`);
-    _audit({ actor: socket.user, action: 'user_unban',
-      target_type: 'user', target_id: data.userId,
-      target_name: targetUser ? targetUser.username : null });
-
-    const bans = db.prepare(`
-      SELECT b.id, b.user_id, b.reason, b.created_at,
-             COALESCE(u.display_name, u.username) as username,
-             ba.appeal as appeal, ba.created_at as appeal_at
-      FROM bans b
-      JOIN users u ON b.user_id = u.id
-      LEFT JOIN ban_appeals ba ON ba.user_id = b.user_id
-      ORDER BY b.created_at DESC
-    `).all();
-    bans.forEach(b => {
-      b.created_at = utcStamp(b.created_at);
-      if (b.appeal_at) b.appeal_at = utcStamp(b.appeal_at);
-    });
-    socket.emit('ban-list', bans);
-  });
-
-  // ── Dismiss a ban appeal without unbanning (#5457) ──────────
-  // Lets an admin clear an appeal they've reviewed and rejected, so the
-  // Banned Users list stops flagging it, while the ban itself stays.
-  socket.on('dismiss-ban-appeal', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) {
-      return socket.emit('error-msg', 'You don\'t have permission to review appeals');
-    }
-    if (!isInt(data.userId)) return;
-    db.prepare('DELETE FROM ban_appeals WHERE user_id = ?').run(data.userId);
-    _audit({ actor: socket.user, action: 'ban_appeal_dismiss',
-      target_type: 'user', target_id: data.userId });
-
-    const bans = db.prepare(`
-      SELECT b.id, b.user_id, b.reason, b.created_at,
-             COALESCE(u.display_name, u.username, '[deleted user]') as username,
-             ba.appeal as appeal, ba.created_at as appeal_at
-      FROM bans b
-      LEFT JOIN users u ON b.user_id = u.id
-      LEFT JOIN ban_appeals ba ON ba.user_id = b.user_id
-      ORDER BY b.created_at DESC
-    `).all();
-    bans.forEach(b => {
-      b.created_at = utcStamp(b.created_at);
-      if (b.appeal_at) b.appeal_at = utcStamp(b.appeal_at);
-    });
-    socket.emit('ban-list', bans);
-  });
+function memberName(tx, userId, changingTimeout = false) {
+  const lock = changingTimeout && tx.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
+  return tx.prepare('SELECT COALESCE(display_name, username) AS username FROM users WHERE id = ?' + lock).get(userId);
 }
 
-function registerTimeoutsAndLists(socket, ctx, _audit) {
-  const { io, db, userHasPermission, getUserEffectiveLevel } = ctx;
+function* banList(tx, includeDeleted = true) {
+  const rows = yield tx.prepare(`
+    SELECT b.id, b.user_id, b.reason, b.created_at,
+           COALESCE(u.display_name, u.username${includeDeleted ? ", '[deleted user]'" : ''}) AS username,
+           ba.appeal, ba.created_at AS appeal_at
+    FROM bans b ${includeDeleted ? 'LEFT JOIN' : 'JOIN'} users u ON b.user_id = u.id
+    LEFT JOIN ban_appeals ba ON ba.user_id = b.user_id ORDER BY b.created_at DESC
+  `).all();
+  for (const row of rows) {
+    row.created_at = utcStamp(row.created_at);
+    if (row.appeal_at) row.appeal_at = utcStamp(row.appeal_at);
+  }
+  return rows;
+}
 
-  // ── Mute / unmute ───────────────────────────────────────
-  socket.on('mute-user', (data) => {
+module.exports = function registerModerationReview(socket, ctx, on = socket.on.bind(socket)) {
+  const { event, audit, notify } = createModerationEvents(socket, ctx, on);
+  const emit = (name, body) => () => socket.emit(name, body);
+  const message = text => emit('error-msg', text);
+
+  // Mutes apply to the whole server. Only server-wide grants and ranks count.
+  event('mute-user', function* (tx, access, data) {
     if (!data || typeof data !== 'object') return;
-    const muteCode = socket.currentChannel;
-    // A mute silences someone in every channel, so it takes mute_user held
-    // server-wide and rank compared server-wide. A channel role (every
-    // channel's creator gets Channel Mod there) used to be enough to mute
-    // anyone ranked below for up to 30 days, everywhere.
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'mute_user')) {
-      return socket.emit('error-msg', 'You don\'t have permission to mute users');
+    if (!(yield* access.can('mute_user'))) return message("You don't have permission to mute users");
+    const userId = data.userId;
+    if (!isInt(userId)) return;
+    if (userId === socket.user.id) return message("You can't mute yourself");
+    if (!access.isAdmin && (yield access.level(userId)) >= (yield access.level(socket.user.id))) {
+      return message("You can't mute a user with equal or higher rank");
     }
-    if (!isInt(data.userId)) return;
-    if (data.userId === socket.user.id) {
-      return socket.emit('error-msg', 'You can\'t mute yourself');
-    }
-
-    if (!socket.user.isAdmin) {
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      const targetLevel = getUserEffectiveLevel(data.userId);
-      if (targetLevel >= myLevel) {
-        return socket.emit('error-msg', 'You can\'t mute a user with equal or higher rank');
-      }
-    }
-
-    const durationMinutes = isInt(data.duration) && data.duration > 0 && data.duration <= 43200
-      ? data.duration : 10;
+    const target = yield memberName(tx, userId, true);
+    if (!target) return message('User not found');
+    const duration = isInt(data.duration) && data.duration > 0 && data.duration <= 43200 ? data.duration : 10;
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
+    const pg = tx.kind === 'postgres';
+    const expires = pg ? `${utcNow(tx)} + CAST(? AS integer) * INTERVAL '1 minute'` : "datetime('now', ?)";
+    yield tx.prepare(`INSERT INTO mutes (user_id, muted_by, reason, expires_at) VALUES (?, ?, ?, ${expires})`)
+      .run(userId, socket.user.id, reason, pg ? duration : `+${duration} minutes`);
+    yield audit(tx, { action: 'user_mute', target_id: userId, target_name: target.username,
+      details: { durationMinutes: duration, reason, channelCode: socket.currentChannel || null } });
+    return () => {
+      notify(userId, 'muted', { duration, reason });
+      socket.emit('error-msg', `Gave ${target.username} a ${duration} min timeout`);
+      const notice = { userId, username: target.username, minutes: duration, reason, by: socket.user };
+      if (pg) return ctx.notifyStaffOfTimeout(notice);
+      notifyStaffOfTimeout(ctx.io, ctx.userHasPermission, notice);
+    };
+  }, { queue: ctx.timeoutChanges, onError: () => socket.emit('error-msg', 'Failed to mute user') });
 
-    const targetUser = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
-    if (!targetUser) return socket.emit('error-msg', 'User not found');
-
-    try {
-      db.prepare(
-        'INSERT INTO mutes (user_id, muted_by, reason, expires_at) VALUES (?, ?, ?, datetime(\'now\', ?))'
-      ).run(data.userId, socket.user.id, reason, `+${durationMinutes} minutes`);
-    } catch (err) {
-      console.error('Mute error:', err);
-      return socket.emit('error-msg', 'Failed to mute user');
-    }
-
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === data.userId) {
-        s.emit('muted', { duration: durationMinutes, reason });
-      }
-    }
-
-    socket.emit('error-msg', `Gave ${targetUser.username} a ${durationMinutes} min timeout`);
-    notifyStaffOfTimeout(io, userHasPermission, { userId: data.userId, username: targetUser.username, minutes: durationMinutes, reason, by: socket.user });
-    _audit({ actor: socket.user, action: 'user_mute',
-      target_type: 'user', target_id: data.userId, target_name: targetUser.username,
-      details: { durationMinutes, reason, channelCode: muteCode || null } });
-  });
-
-  // Anyone who can mute can unmute. Admin-only unmute left a moderator with
-  // mute_user unable to undo their own mute, and nothing in the client ever
-  // sent this event at all, so every mute ran its full timer (#5640).
-  socket.on('unmute-user', (data) => {
+  event('unmute-user', function* (tx, access, data) {
     if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'mute_user')) {
-      return socket.emit('error-msg', 'You don\'t have permission to unmute users');
-    }
-    if (!isInt(data.userId)) return;
-    // The same rule as lifting a ban: not your own mute, not an admin's, and
-    // not one placed by someone of equal or higher rank.
-    if (!socket.user.isAdmin) {
-      if (data.userId === socket.user.id) return socket.emit('error-msg', 'You can\'t unmute yourself');
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      const placers = db.prepare("SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > datetime('now')").all(data.userId);
+    if (!(yield* access.can('mute_user'))) return message("You don't have permission to unmute users");
+    const userId = data.userId;
+    if (!isInt(userId)) return;
+    if (!access.isAdmin && userId === socket.user.id) return message("You can't unmute yourself");
+    const target = yield memberName(tx, userId, true);
+    if (!access.isAdmin) {
+      const myLevel = yield access.level(socket.user.id);
+      const placers = yield tx.prepare(`SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > ${utcNow(tx)}`).all(userId);
       for (const { muted_by: by } of placers) {
         if (!by || by === socket.user.id) continue;
-        const placer = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(by);
-        if (placer && placer.is_admin) return socket.emit('error-msg', 'You can\'t undo a mute placed by an admin');
-        if (getUserEffectiveLevel(by) >= myLevel) return socket.emit('error-msg', 'You can\'t undo a mute placed by someone of equal or higher rank');
+        const placer = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(by);
+        if (placer?.is_admin) return message("You can't undo a mute placed by an admin");
+        if ((yield access.level(by)) >= myLevel) return message("You can't undo a mute placed by someone of equal or higher rank");
       }
     }
+    if (!target) return message('User not found');
+    const active = yield getActiveMute(tx, userId);
+    yield tx.prepare('DELETE FROM mutes WHERE user_id = ?').run(userId);
+    if (!active) return emit('toast', { message: `${target.username} is not muted`, type: 'info' });
+    yield audit(tx, { action: 'user_unmute', target_id: userId, target_name: target.username });
+    return () => {
+      notify(userId, 'unmuted', {});
+      socket.emit('toast', { message: `Unmuted ${target.username}`, type: 'success' });
+    };
+  }, { queue: ctx.timeoutChanges, onError: () => socket.emit('error-msg', 'Failed to unmute user') });
 
-    const targetUser = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
-    if (!targetUser) return socket.emit('error-msg', 'User not found');
-    const wasMuted = db.prepare('SELECT 1 FROM mutes WHERE user_id = ? AND expires_at > datetime(\'now\') LIMIT 1').get(data.userId);
-    db.prepare('DELETE FROM mutes WHERE user_id = ?').run(data.userId);
-    if (!wasMuted) return socket.emit('toast', { message: `${targetUser.username} is not muted`, type: 'info' });
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === data.userId) s.emit('unmuted', {});
+  event('unban-user', function* (tx, access, data) {
+    if (!data || typeof data !== 'object') return;
+    if (!(yield* access.can('ban_user'))) return message("You don't have permission to unban users");
+    const userId = data.userId;
+    if (!isInt(userId)) return;
+    if (!access.isAdmin) {
+      const existing = yield tx.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(userId);
+      if (existing && existing.banned_by !== socket.user.id) {
+        const banner = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(existing.banned_by);
+        if (banner?.is_admin) return message("You can't undo a ban placed by an admin");
+        if ((yield access.level(existing.banned_by)) >= (yield access.level(socket.user.id))) {
+          return message("You can't undo a ban placed by someone of equal or higher rank");
+        }
+      }
     }
-    socket.emit('toast', { message: `Unmuted ${targetUser.username}`, type: 'success' });
-    _audit({ actor: socket.user, action: 'user_unmute',
-      target_type: 'user', target_id: data.userId,
-      target_name: targetUser ? targetUser.username : null });
-  });
+    yield tx.prepare('DELETE FROM bans WHERE user_id = ?').run(userId);
+    yield tx.prepare('DELETE FROM ban_appeals WHERE user_id = ?').run(userId);
+    const target = yield memberName(tx, userId);
+    yield audit(tx, { action: 'user_unban', target_id: userId, target_name: target?.username || null });
+    const bans = yield* banList(tx, false);
+    return () => {
+      socket.emit('error-msg', `Unbanned ${target ? target.username : 'user'}`);
+      socket.emit('ban-list', bans);
+    };
+  }, { onError: () => socket.emit('error-msg', 'Failed to unban user') });
 
-  // ── Ban / deleted-user lists ────────────────────────────
-  socket.on('get-bans', () => {
-    // Anyone with ban permission can view the ban list (mirrors ban-user perm check)
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) {
-      return socket.emit('ban-list', []);
-    }
-    // LEFT JOIN so bans referencing a since-deleted user still appear, plus
-    // any pending appeal text for this ban (#5457).
-    const bans = db.prepare(`
-      SELECT b.id, b.user_id, b.reason, b.created_at,
-             COALESCE(u.display_name, u.username, '[deleted user]') as username,
-             ba.appeal as appeal, ba.created_at as appeal_at
-      FROM bans b
-      LEFT JOIN users u ON b.user_id = u.id
-      LEFT JOIN ban_appeals ba ON ba.user_id = b.user_id
-      ORDER BY b.created_at DESC
-    `).all();
-    bans.forEach(b => {
-      b.created_at = utcStamp(b.created_at);
-      if (b.appeal_at) b.appeal_at = utcStamp(b.appeal_at);
-    });
-    socket.emit('ban-list', bans);
-  });
+  event('dismiss-ban-appeal', function* (tx, access, data) {
+    if (!data || typeof data !== 'object') return;
+    if (!(yield* access.can('ban_user'))) return message("You don't have permission to review appeals");
+    if (!isInt(data.userId)) return;
+    yield tx.prepare('DELETE FROM ban_appeals WHERE user_id = ?').run(data.userId);
+    yield audit(tx, { action: 'ban_appeal_dismiss', target_id: data.userId });
+    return emit('ban-list', yield* banList(tx));
+  }, { onError: () => socket.emit('error-msg', 'Failed to dismiss appeal') });
 
-  socket.on('get-deleted-users', () => {
-    if (!socket.user.isAdmin) return;
-    const rows = db.prepare(`
-      SELECT d.id, d.username, d.display_name, d.reason, d.deleted_at,
-             COALESCE(u.display_name, u.username) as deleted_by_name
-      FROM deleted_users d
-      LEFT JOIN users u ON d.deleted_by = u.id
-      ORDER BY d.deleted_at DESC
-    `).all();
-    rows.forEach(r => { r.deleted_at = utcStamp(r.deleted_at); });
-    socket.emit('deleted-users-list', rows);
-  });
-}
+  event('get-bans', function* (tx, access) {
+    return emit('ban-list', (yield* access.can('ban_user')) ? yield* banList(tx) : []);
+  }, { readOnly: true, onError: () => socket.emit('ban-list', []) });
 
-module.exports = { registerBanReviews, registerTimeoutsAndLists };
+  event('get-deleted-users', function* (tx, access) {
+    if (!access.isAdmin) return;
+    const rows = yield tx.prepare(`SELECT d.id, d.username, d.display_name, d.reason, d.deleted_at,
+        COALESCE(u.display_name, u.username) AS deleted_by_name
+      FROM deleted_users d LEFT JOIN users u ON d.deleted_by = u.id ORDER BY d.deleted_at DESC`).all();
+    for (const row of rows) row.deleted_at = utcStamp(row.deleted_at);
+    return emit('deleted-users-list', rows);
+  }, { readOnly: true });
+};

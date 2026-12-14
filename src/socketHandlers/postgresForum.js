@@ -1,9 +1,10 @@
 'use strict';
 
-// Forum votes, picture votes, topic mutes and the forum unread dot for the
-// PostgreSQL preview. The same events, rules and replies as the SQLite
-// handlers in forumVotes.js, forumPictureVotes.js and forumUnread.js.
-// Opening forum channels themselves (topic lists and posting) comes later.
+// Forum votes, picture votes, topic mutes, the forum unread dot, topic lists
+// and opened topics for the PostgreSQL preview. The same events, rules and
+// replies as the SQLite handlers in forumVotes.js, forumPictureVotes.js,
+// forumUnread.js and the forum parts of get-messages and get-thread-messages
+// in messages.js. Posting topics and replies comes later.
 
 const { MODES, MODE_NAMES } = require('../forumVotes');
 const { countAsync } = require('../forumUnread');
@@ -14,6 +15,7 @@ const { roomForSettings } = require('../db/channelSettings');
 const {
   voteTotals, saveVote, clearVote, setForumVotesMode, voteTarget, messagePlace, isBlogPart,
   topicChannel, muteTopic, unmuteTopic,
+  blogPartIds, blogSettings, topicPage, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
 } = require('../db/forums');
 
 const reply = callback => (typeof callback === 'function' ? callback : () => {});
@@ -73,6 +75,98 @@ function voteValue(data) {
   const messageId = Number.isInteger(data.messageId) && data.messageId > 0 ? data.messageId : null;
   if (!messageId || ![1, -1, 0].includes(data.value)) return { error: 'Invalid vote' };
   return { messageId, value: data.value };
+}
+
+// How a get-messages request in a forum wants its topics, as messages.js
+// reads it: the order ('active' by default, 'created' or 'top'), and up to
+// ten tags matched by 'some' or 'all'.
+function topicList(data) {
+  const limit = Number.isInteger(data.limit) && data.limit > 0 && data.limit <= 100 ? data.limit : 80;
+  return {
+    limit,
+    before: Number.isInteger(data.before) ? data.before : null,
+    after: Number.isInteger(data.after) ? data.after : null,
+    sort: data.sort === 'created' || data.sort === 'top' ? data.sort : 'active',
+    tags: Array.isArray(data.tags) ? data.tags.filter(tag => typeof tag === 'string' && tag.trim()).map(tag => tag.trim().slice(0, 30)).slice(0, 10) : [],
+    tagMode: data.tagMode === 'all' ? 'all' : 'some',
+  };
+}
+
+// Likes, dislikes and the reader's own vote, zero when nobody voted.
+const voteView = row => (row ? { likes: row.likes, dislikes: row.dislikes, mine: row.mine || 0 } : { likes: 0, dislikes: 0, mine: 0 });
+
+// A page of topics, newest first (oldest first after a cursor). The first
+// page leads with the pinned topics; a later page may hand one back again,
+// and the client skips repeats.
+async function forumTopics(db, channel, user, list) {
+  const viewer = { all: user.isAdmin && !channel.is_dm, userId: user.id };
+  const page = await topicPage(db, channel.id, viewer, list);
+  if (list.before || list.after) return page;
+  const pinned = await pinnedTopics(db, channel.id, viewer, list);
+  const seen = new Set(pinned.map(topic => topic.id));
+  return [...pinned, ...page.filter(topic => !seen.has(topic.id))];
+}
+
+function parseTags(raw) {
+  if (!raw) return [];
+  try {
+    const tags = JSON.parse(raw);
+    return Array.isArray(tags) ? tags.filter(tag => typeof tag === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+// What a forum card shows beyond an ordinary message, as messages.js adds
+// it: likes and dislikes with the reader's own vote, whether the reader
+// muted the topic, the unread dot, the comment count in blog mode, and the
+// topic's tags and closed flag. Runs after the shared history fields, so
+// message.thread already holds the reply summary when there is one.
+async function decorateTopics(db, channel, userId, messages) {
+  const ids = messages.map(message => message.id);
+  const votes = new Map();
+  const muted = new Set();
+  const reads = new Map();
+  const comments = new Map();
+  if (ids.length) {
+    for (const row of await topicVotes(db, userId, ids)) votes.set(row.message_id, row);
+    for (const row of await mutedTopics(db, userId, ids)) muted.add(row.topic_id);
+    for (const row of await topicReads(db, userId, ids)) reads.set(row.thread_id, row.last_read_reply_id);
+    if (Number(channel.forum_blog) === 1) {
+      for (const row of await blogCommentCounts(db, ids)) comments.set(row.thread_id, row.n);
+    }
+  }
+  for (const message of messages) {
+    const thread = message.thread || { count: 0, lastReplyAt: null, lastReplyId: 0, participants: [] };
+    const lastId = thread.lastReplyId || 0;
+    const seen = reads.get(message.id);
+    // Unread until opened (your own topics start read), and again whenever a
+    // reply lands after the last one you saw.
+    thread.unread = seen !== undefined ? lastId > seen : (message.user_id !== userId || lastId > 0);
+    if (Number(channel.forum_blog) === 1) thread.comments = comments.get(message.id) || 0;
+    if (muted.has(message.id)) thread.muted = true;
+    message.thread = thread;
+    message.votes = voteView(votes.get(message.id));
+    delete message.score;
+    message.tags = parseTags(message.tags);
+    message.closed = !!message.closed;
+  }
+}
+
+// What an opened forum topic adds to thread-messages, as get-thread-messages
+// in messages.js: whether it is closed, and in blog mode which replies are
+// part of the post (post_part) and the votes on each of its pictures.
+async function topicThreadFields(db, channel, parent, userId, messages) {
+  const fields = { closed: !!parent.closed };
+  const blog = await blogSettings(db, channel.id);
+  if (channel.is_dm || Number(blog?.forum_blog) !== 1) return fields;
+  const parts = new Set((await blogPartIds(db, parent.id)).map(row => row.id));
+  for (const message of messages) message.post_part = parts.has(message.id);
+  const pieces = [parent.id, ...parts];
+  const votes = new Map((await topicVotes(db, userId, pieces)).map(row => [row.message_id, row]));
+  const pieceVotes = {};
+  for (const id of pieces) pieceVotes[id] = voteView(votes.get(id));
+  return { ...fields, blog: true, blogPicsOnly: Number(blog.forum_blog_pics_only) === 1, pieceVotes };
 }
 
 function createPostgresForum({ io, db, permissions, broadcastChannelLists }) {
@@ -241,4 +335,4 @@ function createPostgresForum({ io, db, permissions, broadcastChannelLists }) {
   };
 }
 
-module.exports = { createPostgresForum };
+module.exports = { createPostgresForum, topicList, forumTopics, decorateTopics, topicThreadFields };

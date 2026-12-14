@@ -203,7 +203,10 @@ _listenFeatureEvents() {
       // First load can render messages before members arrive, so the
       // mention regex falls back to login names. Re-render once members
       // are known so display names + valid-mention filtering kick in. (#5273)
-      if (wasEmpty && this._lastRenderedMessages && this._lastRenderedMessages.length) {
+      // Only when the drawn messages are this channel's: the members can
+      // arrive before the history does. (#6017)
+      if (wasEmpty && this._lastRenderedChannel === data.channelCode
+          && this._lastRenderedMessages && this._lastRenderedMessages.length) {
         try { this._renderMessages(this._lastRenderedMessages, this._lastRenderedReadId); } catch (err) { console.warn('[Messages] re-render after the member list arrived failed', err); }
       }
     }

@@ -61,6 +61,9 @@ async switchChannel(code) {
 
   // Each channel keeps its own unsent text (app-drafts.js).
   this._draftStash(this.currentChannel);
+  // The last channel's members would decide which @mentions light up in
+  // this one; start empty so they are drawn again once ours arrive. (#6017)
+  if (this.currentChannel !== code) this.channelMembers = [];
   this.currentChannel = code;
   this._draftRestore(code);
   this._typingRender?.();
@@ -677,9 +680,11 @@ _renderChannels() {
             let bubble = el.querySelector('.channel-badge-bubble');
             if (!bubble) {
               bubble = document.createElement('span');
-              bubble.className = 'channel-badge channel-badge-bubble';
               el.appendChild(bubble);
             }
+            const subCodes = this.channels.filter(c => c.parent_channel_id === ch.id).map(c => c.code);
+            bubble.classList.add('channel-badge', 'channel-badge-bubble');
+            bubble.classList.toggle('mention-badge', this._mentionAmong(subCodes));
             bubble.textContent = subTotal > 99 ? '99+' : subTotal;
           }
         } else {
@@ -694,8 +699,7 @@ _renderChannels() {
     const count = (ch.code in this.unreadCounts) ? this.unreadCounts[ch.code] : (ch.unreadCount || 0);
     if (count > 0) {
       const badge = document.createElement('span');
-      badge.className = 'channel-badge' + (isAnnouncement ? ' announcement-badge' : '');
-      badge.textContent = count > 99 ? '99+' : count;
+      this._paintBadge(badge, ch.code, count, isAnnouncement ? ' announcement-badge' : '');
       el.appendChild(badge);
     }
     // Thread @mention indicator (bell, distinct from unread bubble)
@@ -1129,8 +1133,7 @@ _renderChannels() {
       const count = (ch.code in this.unreadCounts) ? this.unreadCounts[ch.code] : (ch.unreadCount || 0);
       if (count > 0) {
         const bdg = document.createElement('span');
-        bdg.className = 'channel-badge';
-        bdg.textContent = count > 99 ? '99+' : count;
+        this._paintBadge(bdg, ch.code, count);
         el.appendChild(bdg);
       }
       // "..." more button for DM context menu

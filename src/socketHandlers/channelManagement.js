@@ -323,4 +323,4 @@ function registerChannelExpiry(socket, ctx, _canManageSettingsOf, auditChannel) 
   });
 }
 
-module.exports = { UPLOAD_PATH_RE, registerChannelDeletion, registerSubChannelDeletion, registerForumSettings, registerCleanupExemption, registerChannelExpiry };
+module.exports = { registerChannelDeletion, registerSubChannelDeletion, registerForumSettings, registerCleanupExemption, registerChannelExpiry };
