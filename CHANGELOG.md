@@ -35,6 +35,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - A message with two links to the same YouTube video or X post, as a Discord import writes them, shows one player instead of two (#6007).
 - Lists in the message box: Shift+Enter on the last line of a long message now scrolls the box down to the new item, and ending a list with Shift+Enter on an empty item can only ever remove that item.
 - The voice relay's one-click install failed in Docker on a Synology NAS and other systems with an older Linux kernel ("npm error command sh -c node npm-scripts.mjs postinstall"). It now falls back to the ready-made build that runs there, as it already did on kernel 7 (#5997, reported by crptor).
+- A bot's embeds follow the message text size in Settings > Accessibility. That setting names the elements it resizes one at a time, and an embed sits beside the message text rather than inside it, so it stayed one size whatever the reader picked.
 - A bot's dropdown no longer opens off the bottom of the screen. It opens upward when there is more room above it, is never taller than the space it has, and stays where it belongs while the page scrolls or the window changes size.
 - Two parts of the same bot message can no longer share a `custom_id`. It was checked among an embed's widgets and among the action rows, but not across the two, so a widget and a button could both answer to the same name and a click on one be read as the other.
 
