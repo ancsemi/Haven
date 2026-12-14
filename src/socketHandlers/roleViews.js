@@ -199,7 +199,10 @@ function assignmentMembers(db, caller, view, rolePerms) {
       const shared = (joined.get(member.id) || []).map(m => m.channel_id).filter(id =>
         caller.isAdmin || callerLevels.inRoom(rooms.get(id)) > memberLevels.inRoom(rooms.get(id)));
       if (!caller.isAdmin && !shared.length) continue;
-      const currentRoles = memberRoles.map(({ user_id, scope, custom_level, ...role }) => {
+      // A role given twice in the same place is listed once, as before.
+      const once = new Set();
+      const distinct = memberRoles.filter(r => { const k = r.role_id + ':' + (r.channel_id ?? ''); return !once.has(k) && once.add(k); });
+      const currentRoles = distinct.map(({ user_id, scope, custom_level, ...role }) => {
         const effective = new Set(defaults.get(role.role_id));
         for (const o of custom.get(member.id) || []) {
           if (o.role_id !== role.role_id || o.channel_id !== role.channel_id) continue;
