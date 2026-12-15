@@ -330,51 +330,37 @@ function startRgbCycle() {
   let speed    = saved ? saved.speed    : 30;   // 1-100
   let vibrancy = saved ? saved.vibrancy : 75;   // 10-100
 
-  // Full-UI RGB remains intact, but updates are quantized and adaptive.
-  // Under frame pressure we increase update spacing to prevent renderer
-  // starvation, then ramp back up when the frame budget recovers.
-  const BASE_TICK_MS = 80;
-  const MIN_TICK_MS = 70;
-  const MAX_TICK_MS = 220;
-  let adaptiveTickMs = BASE_TICK_MS;
-  let lastFrameTs = 0;
+  // Every color change restyles and repaints the whole window, so the colors
+  // move about six times a second: small enough hue steps to look like a
+  // smooth cycle, at a third of the cost of following the screen's frames.
+  // A timer, not requestAnimationFrame, so nothing runs between changes. The
+  // cycle holds while Haven is hidden or another window has the keyboard
+  // (html.haven-background, app-accessibility.js), as the effects do.
+  const TICK_MS = 160;
   function getStep() { return 0.8 + (speed / 100) * 3.2; }
 
-  // Use rAF instead of setInterval to sync with the browser paint cycle
-  // and automatically pause when the tab/window is hidden.
   const initial = _getRgbPalette(_rgbHue, vibrancy);
   _rgbLastHueInt = initial.h;
   applyCustomVars(initial.palette);
+  _rgbLastTick = performance.now();
 
-  function tick(now) {
-    _rgbRAF = requestAnimationFrame(tick);
-    // Reduce motion holds the current colors, the same way a hidden tab does.
-    if (document.hidden || _motionReduced()) {
-      _rgbLastTick = now;
-      lastFrameTs = now;
-      return;
-    }
-
-    if (lastFrameTs > 0) {
-      const frameDt = now - lastFrameTs;
-      if (frameDt > 34) adaptiveTickMs = Math.min(MAX_TICK_MS, adaptiveTickMs + 10);
-      else if (frameDt < 20) adaptiveTickMs = Math.max(MIN_TICK_MS, adaptiveTickMs - 2);
-    }
-    lastFrameTs = now;
-
+  function tick() {
+    _rgbRAF = setTimeout(tick, TICK_MS);
+    const now = performance.now();
     const elapsed = now - _rgbLastTick;
-    if (elapsed < adaptiveTickMs) return;
     _rgbLastTick = now;
-
-    // Keep user-selected speed visually consistent even when throttled.
-    const speedScale = Math.min(3, elapsed / BASE_TICK_MS);
+    // Reduce motion holds the current colors, the same way a hidden tab does.
+    if (document.hidden || _motionReduced() || document.documentElement.classList.contains('haven-background')) return;
+    // The step is set for 80ms ticks; scale it so the speed slider means
+    // the same. A long gap (a throttled timer) moves at most three steps.
+    const speedScale = Math.min(3, elapsed / 80);
     _rgbHue = (_rgbHue + getStep() * speedScale) % 360;
     const next = _getRgbPalette(_rgbHue, vibrancy);
     if (next.h === _rgbLastHueInt) return;
     _rgbLastHueInt = next.h;
     applyCustomVars(next.palette);
   }
-  _rgbRAF = requestAnimationFrame(tick);
+  _rgbRAF = setTimeout(tick, TICK_MS);
 
   // Mark the document so CSS can suppress transitions during RGB cycling.
   // Without this, every CSS-variable change starts/interrupts background
@@ -397,7 +383,7 @@ function startRgbCycle() {
 }
 
 function stopRgbCycle() {
-  if (_rgbRAF) { cancelAnimationFrame(_rgbRAF); _rgbRAF = null; }
+  if (_rgbRAF) { clearTimeout(_rgbRAF); _rgbRAF = null; }
   _rgbLastTick = 0;
   _rgbLastHueInt = -1;
   _rgbPaletteLut = null;

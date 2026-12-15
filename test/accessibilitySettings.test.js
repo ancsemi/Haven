@@ -218,8 +218,9 @@ test('theme effects stand down under reduced motion and come back after', () => 
   const src = read('public/js/theme.js');
   assert.match(src, /if \(mode === 'none' \|\| _motionReduced\(\)\) return;/);
   assert.match(src, /document\.addEventListener\('haven:reduce-motion-change', \(\) => \{\s*if \(_lastEffectsArgs\) applyEffects\(\.\.\._lastEffectsArgs\);/);
-  // The RGB theme holds its colors instead of cycling.
-  assert.match(src, /if \(document\.hidden \|\| _motionReduced\(\)\)/);
+  // The RGB theme holds its colors instead of cycling, and so it does while
+  // Haven is in the background.
+  assert.match(src, /if \(document\.hidden \|\| _motionReduced\(\) \|\| document\.documentElement\.classList\.contains\('haven-background'\)\) return;/);
 });
 
 test('animated pictures wait for hover when motion is reduced', () => {
