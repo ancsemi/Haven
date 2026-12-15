@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Bots can put a picture or a GIF on the line with an embed's text, for their own emoji and small icons: a widget with `"type": "image"`, a `url` and a `size` in em from 1 to 3, 1.4 by default, which is exactly what a custom emoji measures. It loads the way an embed's other pictures do, through the media proxy, so nobody's address reaches the host it came from. One the reader has hidden leaves its label in the sentence instead of a click-to-show tag several times its size.
 
 ### Changed
+- More of Haven is in Brazilian Portuguese: the link preview size and theater controls, and the channel picker in Move Messages (thanks jepharaujo, #6021, #6022).
 - Uploads are checked by what is in the file, not only its name, so a file has to really be the kind of picture, sound or video it claims to be. Picture metadata removal, key comparisons, the push relay's settings and the Windows installer got stricter checks as well (thanks Amnibro, #6009).
 - The website's macOS download for Haven Desktop now points to the native build (thanks Amnibro, #6011).
 - More of Haven works in the PostgreSQL preview, which is still for testing only and cannot be turned on in normal use: forum channels and topics, forum and picture votes, topic mutes, role and permission views, timeouts, ban review and encrypted group DMs (thanks Slyke and envention-steve, #5781, #6000, #6004, #6005, #6012, #6019, #6020). Some server code was moved into smaller files along the way (#6002).
