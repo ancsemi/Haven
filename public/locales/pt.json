@@ -4083,6 +4083,7 @@
     "customize_quick_title": "Personalizar reações rápidas",
     "customize_quick_hint": "Clique em um espaço e escolha um emoji para substituí-lo.",
     "customize_quick_reset": "Redefinir para automático",
+    "favorites_hint": "Clique com o botão direito em um emoji ou toque nele e segure para salvá-lo aqui. No teclado, pressione Alt+Enter.",
     "skin_tone": "Tom de pele",
     "skin_tones": {
       "default": "Padrão",
@@ -4104,7 +4105,8 @@
       "objects": "Objetos",
       "symbols": "Símbolos",
       "flags": "Bandeiras",
-      "custom": "Personalizados"
+      "custom": "Personalizados",
+      "favorites": "Favoritos"
     }
   },
   "gifs": {
