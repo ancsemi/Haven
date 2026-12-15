@@ -336,6 +336,11 @@
       "embed_medium": "Médio",
       "embed_small": "Pequeno",
       "embed_size_hint": "Tamanho da incorporação (use Configurações ▸ Pré-visualizações de links para desativar)",
+      "embed_size": "Tamanho da prévia",
+      "embed_size_note": "Afeta todas as prévias. Você pode desativá-las em Configurações ▸ Prévias de links.",
+      "embed_theater": "Modo cinema (na largura do chat)",
+      "embed_theater_on": "Sair do modo cinema",
+      "embed_fullscreen": "Tela cheia",
       "collapse": "Recolher",
       "loop": "Repetir",
       "loop_on": "Repetindo (clique para parar)"
