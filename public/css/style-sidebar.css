@@ -98,7 +98,7 @@
 }
 .mentions-btn-unseen { color: var(--accent); }
 .mentions-btn-unseen .mentions-btn-count { animation: mentions-btn-pulse 2.4s ease-in-out infinite; }
-@keyframes mentions-btn-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.85); } }
+@keyframes mentions-btn-pulse { 0%, 100% { animation-timing-function: steps(12, jump-none); opacity: 1; transform: scale(1); } 50% { animation-timing-function: steps(12, jump-none); opacity: 0.45; transform: scale(0.85); } }
 .user-bar-face {
   display: flex;
   align-items: center;
@@ -1063,8 +1063,8 @@
   animation: updatePulse 1.5s ease-in-out infinite;
 }
 @keyframes updatePulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.5; transform: scale(0.8); }
+  0%, 100% { animation-timing-function: steps(8, jump-none); opacity: 1; transform: scale(1); }
+  50% { animation-timing-function: steps(8, jump-none); opacity: 0.5; transform: scale(0.8); }
 }
 @keyframes updateFadeIn {
   from { opacity: 0; transform: translateY(-4px); }

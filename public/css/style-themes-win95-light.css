@@ -843,7 +843,7 @@ html.rgb-cycling *::after {
 .led.pulse { animation: ledPulse 1.5s ease-in-out infinite; }
 
 @keyframes ledPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+  0%, 100% { animation-timing-function: steps(8, jump-none); opacity: 1; }
+  50% { animation-timing-function: steps(8, jump-none); opacity: 0.4; }
 }
 

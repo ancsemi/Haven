@@ -1064,8 +1064,8 @@
 /* Unread dot on a forum card: a topic you have not opened, or new replies since you did (#5641). */
 .forum-unread-dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--accent); margin-right: 0.4rem; vertical-align: middle; position: relative; top: -0.05rem; box-shadow: 0 0 0 2px var(--bg-card); animation: forum-unread-pulse 2.4s ease-out infinite; }
 @keyframes forum-unread-pulse {
-  0% { box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
-  70%, 100% { box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 9px transparent; }
+  0% { animation-timing-function: steps(12, jump-none); box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent); }
+  70%, 100% { animation-timing-function: steps(12, jump-none); box-shadow: 0 0 0 2px var(--bg-card), 0 0 0 9px transparent; }
 }
 html.reduce-motion .forum-unread-dot { animation: none; }
 /* New replies: a glowing ring, the one thing that lights a card's edge. */

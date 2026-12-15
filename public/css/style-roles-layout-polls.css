@@ -110,19 +110,34 @@
   background-size: 200% 100%;
   animation: role-shimmer 5s linear infinite;
 }
-@keyframes role-shimmer {
+@keyframes role-shimmer { from { animation-timing-function: steps(60, jump-none); }
   to { background-position: -200% 0; }
 }
 html.reduce-motion .role-gradient.role-shimmer { animation: none; }
 /* Looping decoration stops while Haven is in the background (hidden, or
-   another window has the keyboard): each of these redraws every frame, and
+   another window has the keyboard): each of these redraws the window, and
    nobody is watching (#5911, app-accessibility.js). It carries on from where
-   it stopped. */
+   it stopped. While it is on screen, each loop's keyframes step about ten
+   times a second instead of at the monitor's refresh rate: a loop that runs
+   smoothly makes the browser redraw the window every frame, forever, and two
+   slow theme effects measured 6% of a large graphics card on an empty page. */
 html.haven-background .role-gradient.role-shimmer,
 html.haven-background [class^="fx-"],
 html.haven-background [class*=" fx-"],
 html.haven-background .sidebar::after,
+html.haven-background .sidebar::before,
+html.haven-background .channel-header::after,
+html.haven-background .sidebar-header::after,
 html.haven-background .channel-voice-user .cvu-live,
+html.haven-background .channel-voice-user.talking .cvu-mic,
+html.haven-background .voice-user-item.talking .user-dot.voice,
+html.haven-background .mentions-btn-count,
+html.haven-background .update-pulse,
+html.haven-background .disk-low-dot,
+html.haven-background .forum-unread-dot,
+html.haven-background .pa-marquee-track,
+html.haven-background .led.pulse,
+html.haven-background .main::after,
 html.haven-background .main::before { animation-play-state: paused; }
 
 /* Role editor: the gradient switches and a sample name in the role's style. */

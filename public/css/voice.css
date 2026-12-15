@@ -62,7 +62,7 @@
 .channel-voice-user .cvu-mic { color: var(--success); }
 .channel-voice-user .cvu-live { margin-left: auto; padding: 0 4px; border: 0; border-radius: 4px; background: none; font-size: 10px; line-height: 16px; cursor: pointer; animation: cvu-live-pulse 1.7s ease-in-out infinite; }
 .channel-voice-user .cvu-live:hover, .channel-voice-user .cvu-live:focus-visible { background: var(--bg-hover); animation: none; }
-@keyframes cvu-live-pulse { 50% { opacity: .45; } }
+@keyframes cvu-live-pulse { from { animation-timing-function: steps(8, jump-none); } 50% { opacity: .45; } }
 html.reduce-motion .channel-voice-user .cvu-live { animation: none; }
 .channel-voice-user .cvu-mic.is-muted,
 .channel-voice-user .cvu-deafen.is-deafened { opacity: 1; }
@@ -271,8 +271,8 @@ html.reduce-motion .channel-voice-user .cvu-live { animation: none; }
 .voice-status-icon.is-deafened { opacity: 1; }
 
 @keyframes voice-pulse {
-  from { filter: drop-shadow(0 0 2px var(--accent)); }
-  to   { filter: drop-shadow(0 0 5px var(--accent)); }
+  from { animation-timing-function: steps(8, jump-none); filter: drop-shadow(0 0 2px var(--accent)); }
+  to   { animation-timing-function: steps(8, jump-none); filter: drop-shadow(0 0 5px var(--accent)); }
 }
 
 .channel-voice-user.talking {

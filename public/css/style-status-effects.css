@@ -468,8 +468,8 @@
   text-shadow: 0 0 2px rgba(0,0,0,0.6);
 }
 @keyframes rgb-btn-cycle {
-  0%   { background-position: 0% 50%; }
-  100% { background-position: 200% 50%; }
+  0%   { animation-timing-function: steps(30, jump-none); background-position: 0% 50%; }
+  100% { animation-timing-function: steps(30, jump-none); background-position: 200% 50%; }
 }
 
 .theme-btn .theme-icon { pointer-events: none; }
@@ -558,8 +558,8 @@
   overflow: hidden;
 }
 @keyframes crt-flicker {
-  0%   { opacity: 0.94; }
-  50%  { opacity: 0.98; }
+  0%   { animation-timing-function: steps(1, end); opacity: 0.94; }
+  50%  { animation-timing-function: steps(1, end); opacity: 0.98; }
   100% { opacity: 1; }
 }
 
@@ -593,12 +593,12 @@
   filter: blur(1px);
 }
 @keyframes ffx-water {
-  0%, 100% { background-position: 0% 0%; }
-  50%      { background-position: 0% 100%; }
+  0%, 100% { animation-timing-function: steps(25, jump-none); background-position: 0% 0%; }
+  50%      { animation-timing-function: steps(25, jump-none); background-position: 0% 100%; }
 }
 @keyframes ffx-wave-bar {
-  0%, 100% { background-position: 0% 50%; }
-  50%      { background-position: 200% 50%; }
+  0%, 100% { animation-timing-function: steps(15, jump-none); background-position: 0% 50%; }
+  50%      { animation-timing-function: steps(15, jump-none); background-position: 200% 50%; }
 }
 
 /* ── Ice: Icicles + frost shimmer ──────────────────── */
@@ -632,8 +632,8 @@
   mask-repeat: repeat-x;
 }
 @keyframes ice-drip {
-  0%, 100% { transform: scaleY(1); opacity: 0.7; }
-  50%      { transform: scaleY(1.3); opacity: 1; }
+  0%, 100% { animation-timing-function: steps(15, jump-none); transform: scaleY(1); opacity: 0.7; }
+  50%      { animation-timing-function: steps(15, jump-none); transform: scaleY(1.3); opacity: 1; }
 }
 [data-theme="ice"] .main { position: relative; }
 [data-theme="ice"] .main::after {
@@ -650,8 +650,8 @@
   animation: ice-shimmer calc(4s * var(--fx-mult, 1)) ease-in-out infinite;
 }
 @keyframes ice-shimmer {
-  0%, 100% { opacity: 0.4; }
-  50%      { opacity: 0.9; }
+  0%, 100% { animation-timing-function: steps(20, jump-none); opacity: 0.4; }
+  50%      { animation-timing-function: steps(20, jump-none); opacity: 0.9; }
 }
 
 /* ── Nord: Snowfall now handled by JS canvas ──────── */
@@ -696,36 +696,36 @@
   animation: ds-ambient calc(5s * var(--fx-mult, 1)) ease-in-out infinite;
 }
 @keyframes ds-ember {
-  0%       { opacity: 0.5; }
-  8%       { opacity: 0.85; }
-  15%      { opacity: 0.35; }
-  22%      { opacity: 0.7; }
-  30%      { opacity: 0.45; }
-  45%      { opacity: 0.9; }
-  52%      { opacity: 0.30; }
-  60%      { opacity: 0.65; }
-  70%      { opacity: 0.85; }
-  78%      { opacity: 0.40; }
-  88%      { opacity: 0.75; }
-  100%     { opacity: 0.5; }
+  0%       { animation-timing-function: steps(4, jump-none); opacity: 0.5; }
+  8%       { animation-timing-function: steps(4, jump-none); opacity: 0.85; }
+  15%      { animation-timing-function: steps(4, jump-none); opacity: 0.35; }
+  22%      { animation-timing-function: steps(4, jump-none); opacity: 0.7; }
+  30%      { animation-timing-function: steps(4, jump-none); opacity: 0.45; }
+  45%      { animation-timing-function: steps(4, jump-none); opacity: 0.9; }
+  52%      { animation-timing-function: steps(4, jump-none); opacity: 0.30; }
+  60%      { animation-timing-function: steps(4, jump-none); opacity: 0.65; }
+  70%      { animation-timing-function: steps(4, jump-none); opacity: 0.85; }
+  78%      { animation-timing-function: steps(4, jump-none); opacity: 0.40; }
+  88%      { animation-timing-function: steps(4, jump-none); opacity: 0.75; }
+  100%     { animation-timing-function: steps(4, jump-none); opacity: 0.5; }
 }
 @keyframes ds-fireline {
-  0%   { opacity: 0.3; filter: blur(4px); height: 0.5rem; }
-  12%  { opacity: 0.55; filter: blur(6px); height: 0.75rem; }
-  28%  { opacity: 0.2; filter: blur(3px); height: 0.375rem; }
-  45%  { opacity: 0.5; filter: blur(5px); height: 0.6875rem; }
-  60%  { opacity: 0.15; filter: blur(3px); height: 0.4375rem; }
-  75%  { opacity: 0.45; filter: blur(6px); height: 0.8125rem; }
-  90%  { opacity: 0.25; filter: blur(4px); height: 0.5625rem; }
-  100% { opacity: 0.35; filter: blur(5px); height: 0.625rem; }
+  0%   { animation-timing-function: steps(4, jump-none); opacity: 0.3; filter: blur(4px); height: 0.5rem; }
+  12%  { animation-timing-function: steps(4, jump-none); opacity: 0.55; filter: blur(6px); height: 0.75rem; }
+  28%  { animation-timing-function: steps(4, jump-none); opacity: 0.2; filter: blur(3px); height: 0.375rem; }
+  45%  { animation-timing-function: steps(4, jump-none); opacity: 0.5; filter: blur(5px); height: 0.6875rem; }
+  60%  { animation-timing-function: steps(4, jump-none); opacity: 0.15; filter: blur(3px); height: 0.4375rem; }
+  75%  { animation-timing-function: steps(4, jump-none); opacity: 0.45; filter: blur(6px); height: 0.8125rem; }
+  90%  { animation-timing-function: steps(4, jump-none); opacity: 0.25; filter: blur(4px); height: 0.5625rem; }
+  100% { animation-timing-function: steps(4, jump-none); opacity: 0.35; filter: blur(5px); height: 0.625rem; }
 }
 @keyframes ds-ambient {
-  0%, 100% { opacity: 0.3; }
-  15%      { opacity: 0.55; }
-  30%      { opacity: 0.2; }
-  50%      { opacity: 0.6; }
-  65%      { opacity: 0.25; }
-  80%      { opacity: 0.5; }
+  0%, 100% { animation-timing-function: steps(8, jump-none); opacity: 0.3; }
+  15%      { animation-timing-function: steps(8, jump-none); opacity: 0.55; }
+  30%      { animation-timing-function: steps(8, jump-none); opacity: 0.2; }
+  50%      { animation-timing-function: steps(8, jump-none); opacity: 0.6; }
+  65%      { animation-timing-function: steps(8, jump-none); opacity: 0.25; }
+  80%      { animation-timing-function: steps(8, jump-none); opacity: 0.5; }
 }
 
 /* ── Bloodborne: Blood vignette pulse ──────────────── */
@@ -736,8 +736,8 @@
   animation: bb-vignette calc(4s * var(--fx-mult, 1)) ease-in-out infinite;
 }
 @keyframes bb-vignette {
-  0%, 100% { opacity: 0.5; }
-  50%      { opacity: 1; }
+  0%, 100% { animation-timing-function: steps(20, jump-none); opacity: 0.5; }
+  50%      { animation-timing-function: steps(20, jump-none); opacity: 1; }
 }
 
 /* ── Matrix: Digital rain shimmer ──────────────────── */
@@ -751,8 +751,8 @@
   animation: matrix-rain calc(1.5s * var(--fx-mult, 1)) linear infinite;
 }
 @keyframes matrix-rain {
-  0%   { transform: translateY(-20px); }
-  100% { transform: translateY(0); }
+  0%   { animation-timing-function: steps(15, jump-none); transform: translateY(-20px); }
+  100% { animation-timing-function: steps(15, jump-none); transform: translateY(0); }
 }
 
 /* ── Cyberpunk: Text-scramble effect on header ─────── */
@@ -776,10 +776,10 @@
   animation: lotr-candle calc(3s * var(--fx-mult, 1)) ease-in-out infinite;
 }
 @keyframes lotr-candle {
-  0%, 100% { opacity: 0.4; }
-  25%      { opacity: 1; }
-  50%      { opacity: 0.6; }
-  75%      { opacity: 0.9; }
+  0%, 100% { animation-timing-function: steps(8, jump-none); opacity: 0.4; }
+  25%      { animation-timing-function: steps(8, jump-none); opacity: 1; }
+  50%      { animation-timing-function: steps(8, jump-none); opacity: 0.6; }
+  75%      { animation-timing-function: steps(8, jump-none); opacity: 0.9; }
 }
 
 /* ── Abyss: Deep ocean pressure vignette ───────────── */
