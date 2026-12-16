@@ -5431,6 +5431,7 @@
     "mute_except_mentions": "Mute except @mentions",
     "unmute_server": "Unmute server",
     "edit_server": "Edit server",
+    "remove_server": "Remove server",
     "server_muted_all": "Muted",
     "server_muted_mentions": "Muted except @mentions",
     "mute_member": "Mute for me",
