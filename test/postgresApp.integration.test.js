@@ -489,14 +489,12 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.equal('score' in byId.get(three), false);
     assert.equal(byId.get(two).pinned, true);
 
-    // An opened topic says whether it is closed; replying stays refused.
+    // An opened topic says whether it is closed.
     const open = parentId => emit(socket, 'get-thread-messages', 'thread-messages', { parentId });
     const closed = await open(two);
     assert.deepEqual([closed.closed, closed.blog, closed.parentContent, closed.messages], [true, false, 'Two body', []]);
     const opened = await open(one);
     assert.deepEqual([opened.closed, opened.blog, opened.pieceVotes, opened.messages.map(message => message.id)], [false, false, undefined, [reply]]);
-    assert.match((await socket.timeout(10000).emitWithAck('send-thread-message', { parentId: one, content: 'not yet' })).error,
-      /not available on this server yet/);
 
     // In blog mode a card counts the comments, not the author's own
     // additions, and an opened post marks which replies belong to it and
@@ -516,6 +514,91 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const stranger = await connect(outsider.token);
     st.after(() => stranger.socket.disconnect());
     assert.match(await emit(stranger.socket, 'get-messages', 'error-msg', { code: forum.code }), /not a member/i);
+  });
+  await t.test('forum members post tagged topics, reply in them, and edit and close them', async st => {
+    const forum = await db.prepare("INSERT INTO channels (name, code, is_forum, forum_tags) VALUES ('Posting forum', 'e9999990', 1, ?) RETURNING id, code")
+      .get(JSON.stringify([{ name: 'news' }, { name: 'help' }]));
+    st.after(() => db.prepare('DELETE FROM channels WHERE id = ?').run(forum.id));
+    const author = await fixtureAccount('ForumPoster');
+    const member = await fixtureAccount('ForumReplier');
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?), (?, ?), (?, ?)')
+      .run(forum.id, author.id, forum.id, member.id, forum.id, adminAccount.user.id);
+    // The author holds the roles a signup gets, which allow editing.
+    await db.prepare('INSERT INTO user_roles (user_id, role_id) SELECT ?, role_id FROM user_roles WHERE user_id = ? AND channel_id IS NULL')
+      .run(author.id, alice.user.id);
+    const [writer, peer, moderator] = (await Promise.all([connect(author.token), connect(member.token), connect(adminAccount.token)]))
+      .map(client => client.socket);
+    st.after(() => [writer, peer, moderator].forEach(client => client.disconnect()));
+    for (const client of [writer, peer, moderator]) await emit(client, 'enter-channel', 'online-users', { code: forum.code });
+    const sendReply = (client, parentId, content, extra = {}) => client.timeout(10000)
+      .emitWithAck('send-thread-message', { parentId, content, ...extra });
+
+    // A new topic keeps a cleaned title, only the forum's own tags, and the
+    // poster's NSFW mark.
+    const { message: topic } = await emit(writer, 'send-message', 'new-message', {
+      code: forum.code, content: 'First post', title: '  Hello \n  world ', tags: ['news', 'bogus', 'news'], nsfw: true,
+    });
+    assert.deepEqual([topic.title, topic.tags, topic.nsfw], ['Hello world', ['news'], true]);
+    assert.deepEqual(await db.prepare('SELECT title, tags, nsfw, thread_id FROM messages WHERE id = ?').get(topic.id),
+      { title: 'Hello world', tags: '["news"]', nsfw: 1, thread_id: null });
+    const plain = (await emit(writer, 'send-message', 'new-message', { code: forum.code, content: 'No title', tags: 'news' })).message;
+    assert.deepEqual([plain.title, plain.tags, plain.nsfw], [undefined, undefined, undefined]);
+
+    const typing = packet(writer, 'user-typing');
+    peer.emit('typing', { code: forum.code });
+    assert.equal((await typing).userId, member.id);
+
+    // The topic's author can edit it like any message.
+    const edited = packet(peer, 'message-edited');
+    writer.emit('edit-message', { messageId: topic.id, channelCode: forum.code, content: 'First post, edited' });
+    assert.equal((await edited).content, 'First post, edited');
+
+    const updated = packet(writer, 'thread-updated');
+    assert.deepEqual(await sendReply(peer, topic.id, 'a reply'), { success: true });
+    assert.equal((await updated).thread.count, 1);
+
+    // Closing a topic stops replies from everyone but moderators.
+    const closing = packet(peer, 'topic-updated');
+    writer.emit('set-topic-meta', { messageId: topic.id, title: 'Renamed', tags: ['help', 'bogus'], closed: true });
+    assert.deepEqual(await closing, { channelCode: forum.code, messageId: topic.id, title: 'Renamed', tags: ['help'], closed: true, nsfw: true });
+    assert.deepEqual(await sendReply(peer, topic.id, 'too late'), { error: 'This topic is closed' });
+    assert.deepEqual(await sendReply(moderator, topic.id, 'a moderator note'), { success: true });
+    assert.match(await emit(peer, 'set-topic-meta', 'error-msg', { messageId: topic.id, title: 'Mine now' }), /permission to edit this topic/);
+    assert.match(await emit(peer, 'set-topic-meta', 'error-msg', { messageId: plain.id + 1000000, title: 'Nothing' }), /Not a forum topic/);
+
+    // A moderator's edit leaves closed and NSFW alone when not sent, and is audited.
+    const retitled = packet(writer, 'topic-updated');
+    moderator.emit('set-topic-meta', { messageId: topic.id, title: 'Moderated' });
+    assert.deepEqual(await retitled, { channelCode: forum.code, messageId: topic.id, title: 'Moderated', tags: [], closed: true, nsfw: true });
+    await drain(moderator);
+    const audit = await db.prepare("SELECT target_id, target_name, details FROM audit_log WHERE action = 'topic_edit'").all();
+    assert.deepEqual(audit.map(row => [row.target_id, row.target_name, JSON.parse(row.details)]),
+      [[topic.id, 'ForumPoster', { channel: 'Posting forum', title: 'Moderated', tags: [], closed: true }]]);
+
+    // In a blog with comments on pictures only, the author's replies are
+    // part of the post, and everyone else comments on a piece of it.
+    await db.prepare('UPDATE channels SET forum_blog = 1, forum_blog_pics_only = 1 WHERE id = ?').run(forum.id);
+    const replyFrom = (client, parentId, content, extra) => {
+      const delivered = packet(writer, 'new-thread-message', data => data.message.content === content);
+      return sendReply(client, parentId, content, extra).then(ack => (ack.error ? ack : delivered));
+    };
+    const post = (await emit(writer, 'send-message', 'new-message', { code: forum.code, content: 'Blog post' })).message;
+    const addition = await replyFrom(writer, post.id, 'more of the post');
+    assert.equal(addition.message.post_part, true);
+    assert.deepEqual(await sendReply(peer, post.id, 'loose comment'),
+      { error: 'In this blog, comments go on a picture: open its comments and write there' });
+    const counted = packet(writer, 'thread-updated', data => data.parentId === post.id && data.thread.count === 2);
+    const comment = await replyFrom(peer, post.id, 'on the first picture', { replyTo: post.id });
+    assert.deepEqual([comment.message.post_part, comment.message.reply_to], [false, post.id]);
+    assert.equal((await counted).thread.comments, 1);
+    const onPiece = await replyFrom(peer, post.id, 'on the addition', { replyTo: addition.message.id });
+    assert.equal(onPiece.message.post_part, false);
+    const answer = await replyFrom(writer, post.id, 'thanks', { replyTo: comment.message.id });
+    assert.equal(answer.message.post_part, false);
+    assert.deepEqual(await db.prepare('SELECT content, blog_comment FROM messages WHERE thread_id = ? ORDER BY id').all(post.id), [
+      { content: 'more of the post', blog_comment: 0 }, { content: 'on the first picture', blog_comment: 0 },
+      { content: 'on the addition', blog_comment: 0 }, { content: 'thanks', blog_comment: 1 },
+    ]);
   });
   await t.test('room threads enforce channel access and posting rules', async st => {
     const role = await db.prepare("INSERT INTO roles (name) VALUES ('Thread gate') RETURNING id").get();

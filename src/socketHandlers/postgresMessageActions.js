@@ -30,7 +30,7 @@ async function lockChannel(tx, user, code, messageId, { pinning = false, require
   if (!user.isAdmin && !await permissions.roleGateAllows(user.id, channel)) {
     throw new Error('This channel needs a role you do not hold');
   }
-  if (channel.is_group || channel.is_forum) throw new Error(unavailable);
+  if (channel.is_group) throw new Error(unavailable);
   return { channel, permissions };
 }
 
@@ -121,8 +121,9 @@ function createPostgresMessageActions(io, db, channelMembers) {
         throw new Error(`Message too long (max ${maxChars} characters)`);
       }
       const trimmed = data.content.trim();
+      // Thread replies are refused above, so in a forum this is a topic.
       const size = sizeRefusal(channel.is_dm ? trimmed : data.content, channel, {
-        maxChars, maxAttachments: saved.max_attachments,
+        maxChars, maxAttachments: saved.max_attachments, forumTopic: !!channel.is_forum,
       });
       if (size) throw new Error(size);
 

@@ -1,20 +1,22 @@
 'use strict';
 
-// Forum votes, picture votes, topic mutes, the forum unread dot, topic lists
-// and opened topics for the PostgreSQL preview. The same events, rules and
-// replies as the SQLite handlers in forumVotes.js, forumPictureVotes.js,
-// forumUnread.js and the forum parts of get-messages and get-thread-messages
-// in messages.js. Posting topics and replies comes later.
+// Forum votes, picture votes, topic mutes, the forum unread dot, topic lists,
+// opened topics, the blog rules for replies and topic titles, tags and
+// closing for the PostgreSQL preview. The same events, rules and replies as
+// the SQLite handlers in forumVotes.js, forumPictureVotes.js, forumUnread.js,
+// forumBlog.js and the forum parts of get-messages, get-thread-messages,
+// send-thread-message and set-topic-meta in messages.js.
 
 const { MODES, MODE_NAMES } = require('../forumVotes');
 const { countAsync } = require('../forumUnread');
 const createPermissions = require('./asyncPermissions');
+const { pickTopicTags, topicTitle } = require('../forumTopics');
 const { getActiveMute } = require('../db/messagePosting');
-const { messageChannelMember } = require('../db/messageManagement');
+const { messageChannel, messageChannelMember } = require('../db/messageManagement');
 const { roomForSettings } = require('../db/channelSettings');
 const {
   voteTotals, saveVote, clearVote, setForumVotesMode, voteTarget, messagePlace, isBlogPart,
-  topicChannel, muteTopic, unmuteTopic,
+  topicChannel, topicForMeta, setTopicMeta, muteTopic, unmuteTopic,
   blogPartIds, blogSettings, topicPage, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
 } = require('../db/forums');
 
@@ -169,7 +171,47 @@ async function topicThreadFields(db, channel, parent, userId, messages) {
   return { ...fields, blog: true, blogPicsOnly: Number(blog.forum_blog_pics_only) === 1, pieceVotes };
 }
 
-function createPostgresForum({ io, db, permissions, broadcastChannelLists }) {
+// Blog mode for a forum, as forumBlog.js blogOn() and picsOnly().
+async function blogMode(db, channel) {
+  if (!channel.is_forum || channel.is_dm) return { on: false, picsOnly: false };
+  const blog = await blogSettings(db, channel.id);
+  const on = Number(blog?.forum_blog) === 1;
+  return { on, picsOnly: on && Number(blog.forum_blog_pics_only) === 1 };
+}
+
+// forumBlog.js commentAllowed(), for a blog with comments on pictures only.
+// The author's own replies are more of the post and always go through.
+// Anyone else answers a piece of the post (the topic or one of the author's
+// additions) or a comment on one. replyTo is already checked to be the topic
+// or a reply in it.
+async function blogCommentAllowed(db, parent, userId, replyTo) {
+  if (parent.user_id != null && parent.user_id === userId) return true;
+  if (!replyTo) return false;
+  if (replyTo === parent.id || await isBlogPart(db, replyTo)) return true;
+  const target = await messagePlace(db, replyTo);
+  if (!target?.reply_to) return false;
+  return target.reply_to === parent.id || !!await isBlogPart(db, target.reply_to);
+}
+
+// forumBlog.js authorComment(): 1 when the topic's author answers something
+// in the thread, or answers the topic from its open comments (asComment).
+// Stored with blog mode off too, as SQLite does. replyTo is already checked.
+function authorComment(parent, userId, replyTo, asComment) {
+  if (!replyTo || parent.user_id == null || parent.user_id !== userId) return 0;
+  if (replyTo === parent.id) return asComment === true ? 1 : 0;
+  return 1;
+}
+
+// The comment count a blog topic's thread-updated carries, as forumBlog.js
+// threadExtras().
+async function blogCommentCount(db, topicId) {
+  const [row] = await blogCommentCounts(db, [topicId]);
+  return row ? row.n : 0;
+}
+
+// postingChecks is postgresPosting.js { postingSettings, checkText }, passed
+// in because that module loads src/auth.js, which keeps a timer running.
+function createPostgresForum({ io, db, permissions, broadcastChannelLists, logAudit = async () => {}, postingChecks }) {
   // Votes on one message are counted and broadcast in commit order, so a
   // later count never reaches viewers before an earlier one.
   const pending = new Map();
@@ -309,6 +351,51 @@ function createPostgresForum({ io, db, permissions, broadcastChannelLists }) {
       await sendUnread(channel);
     });
 
+    // Retitle, retag, close or mark a topic NSFW. The author, or anyone who
+    // may delete messages in the forum (what moderators hold), may do it.
+    on('set-topic-meta', async data => {
+      if (!data || typeof data !== 'object') return;
+      const messageId = data.messageId;
+      if (!Number.isSafeInteger(messageId) || messageId <= 0) return;
+      const result = await db.withTransaction(async tx => {
+        // Channel, then membership, then the topic, the order the other
+        // message writes lock in. Someone outside the forum learns nothing
+        // about the message.
+        const channel = await messageChannel(tx, null, { messageId });
+        if (!channel || !channel.is_forum || channel.is_dm) throw new Error('Not a forum topic');
+        const perms = createPermissions(tx);
+        if (!user.isAdmin && !await forumMember(channel, tx, perms)) throw new Error('Not a forum topic');
+        const topic = await topicForMeta(tx, channel.id, messageId);
+        if (!topic || topic.thread_id) throw new Error('Not a forum topic');
+        const mine = topic.user_id === user.id;
+        if (!mine && !user.isAdmin && !await perms.userHasPermission(user.id, 'delete_message', channel.id)) {
+          throw new Error('You don\'t have permission to edit this topic');
+        }
+        // A title is shown like message text, so it gets the same automod check.
+        const title = topicTitle(data.title);
+        const saved = await postingChecks.postingSettings(tx);
+        if (title && !user.isAdmin && saved.automod_enabled === 'true') {
+          const level = await perms.getUserEffectiveLevel(user.id, channel.id);
+          await postingChecks.checkText(tx, title, user, saved, { surface: 'edit', effectiveLevel: level });
+        }
+        const tags = pickTopicTags(topic.forum_tags, data.tags);
+        const closed = typeof data.closed === 'boolean' ? (data.closed ? 1 : 0) : null;
+        const nsfw = typeof data.nsfw === 'boolean' ? (data.nsfw ? 1 : 0) : null;
+        const row = await setTopicMeta(tx, topic.id, { title, tags: tags.length ? JSON.stringify(tags) : null, closed, nsfw });
+        return { channel, topic, mine, update: { title, tags, closed: !!row.closed, nsfw: !!row.nsfw } };
+      });
+      const { channel, topic, mine, update } = result;
+      io.to('channel:' + channel.code).emit('topic-updated', { channelCode: channel.code, messageId: topic.id, ...update });
+      if (!mine) {
+        const author = topic.user_id == null ? null
+          : await db.prepare('SELECT COALESCE(display_name, username) AS name FROM users WHERE id = ?').get(topic.user_id);
+        await logAudit({
+          actor: user, action: 'topic_edit', target_type: 'message', target_id: topic.id, target_name: author?.name || null,
+          details: { channel: channel.name, title: update.title, tags: update.tags, closed: update.closed },
+        });
+      }
+    });
+
     on('set-topic-mute', async data => {
       if (!data || typeof data !== 'object') return;
       const topicId = Number(data.topicId);
@@ -335,4 +422,7 @@ function createPostgresForum({ io, db, permissions, broadcastChannelLists }) {
   };
 }
 
-module.exports = { createPostgresForum, topicList, forumTopics, decorateTopics, topicThreadFields };
+module.exports = {
+  createPostgresForum, topicList, forumTopics, decorateTopics, topicThreadFields,
+  blogMode, blogCommentAllowed, authorComment, blogCommentCount,
+};
