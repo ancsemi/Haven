@@ -6,7 +6,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const Database = require('better-sqlite3');
+// The app's SQLite driver: it carries the db.sql helpers modCases uses.
+const { SqliteDatabase: Database } = require('../src/db/sqlite');
 
 const modCases = require('../src/modCases');
 const register = require('../src/socketHandlers/modCases');

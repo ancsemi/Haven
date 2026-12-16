@@ -18,8 +18,7 @@ const { IMAGE_MIME_TO_EXT, validateImageMagic, validateAudioMagic, ensureSafeExt
 const ROOT = path.join(__dirname, '..', '..');
 
 function customSound(db, name) {
-  const lock = db.kind === 'postgres' ? ' FOR SHARE' : '';
-  return db.prepare('SELECT 1 FROM custom_sounds WHERE name = ?' + lock).get(name);
+  return db.prepare('SELECT 1 FROM custom_sounds WHERE name = ?' + db.sql.lock('share')).get(name);
 }
 
 function saveSoundVolume(db, name, volume) {
