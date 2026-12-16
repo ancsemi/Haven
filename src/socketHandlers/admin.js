@@ -14,6 +14,7 @@ const {
 } = require('../themeMetadata');
 const memberDefaults = require('../memberDefaults');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
+const { forgetLimit } = require('../idleSignout');
 const { reachableChannel } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
 const readAuditLog = require('../db/auditLog');
@@ -150,7 +151,7 @@ module.exports = function register(socket, ctx) {
       'login_show_icon', 'login_show_banner', 'login_message', 'login_css', // (#5819) the login page's look
       'role_icon_sidebar', 'role_icon_chat', 'role_icon_after_name',
       'auto_backup_enabled', 'auto_backup_interval_hours', 'auto_backup_retention', 'auto_backup_sections',
-      'session_duration_days', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
+      'session_duration_days', 'idle_signout_hours', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
       'default_join_channels', 'registration_token_enabled', 'invites_bypass_registration_token', // (#5344, #5345), registration_token has its own generate/clear handlers
       'admin_password_reset_enabled', // (#5300) admin password reset feature gate
       'guests_enabled', 'guest_channels', // (#5381) Join-as-Guest toggle + per-channel whitelist (CSV of channel ids)
@@ -319,6 +320,7 @@ module.exports = function register(socket, ctx) {
     if (key === 'max_emoji_kb') { const n = parseInt(value); if (isNaN(n) || n < 64 || n > 1024) return; }
     if (key === 'max_sticker_kb') { const n = parseInt(value); if (isNaN(n) || n < 256 || n > 10240) return; }
     if (key === 'session_duration_days') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 365) return; } // 0 = never expire (#5391)
+    if (key === 'idle_signout_hours') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 8760) return; }
     if (key === 'auto_backup_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'auto_backup_interval_hours') { const n = parseInt(value); if (isNaN(n) || ![6, 12, 24, 168, 720].includes(n)) return; }
     if (key === 'auto_backup_retention') { const n = parseInt(value); if (isNaN(n) || n < 1 || n > 50) return; }
@@ -517,6 +519,7 @@ module.exports = function register(socket, ctx) {
     try {
       const save = () => {
         db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run(key, value);
+        if (key === 'idle_signout_hours') forgetLimit();
         if (clearDefaultTheme) {
           db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run('default_theme', '');
         }

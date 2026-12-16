@@ -11,6 +11,7 @@ const { readStatus, dmChannelCodes } = require('./profileStatus');
 const { verifyTokenAsync, generateChannelCode, generateToken } = require('../auth');
 const { sendFcm, isFcmEnabled } = require('../fcm');
 const { devicesInUse } = require('../pushDevices');
+const idleSignout = require('../idleSignout');
 const { DATA_DIR } = require('../paths');
 const HAVEN_VERSION = require('../../package.json').version;
 
@@ -2083,6 +2084,8 @@ function setupSocketHandlers(io, db, opts = {}) {
   const connTracker = new Map();
   const MAX_CONN_PER_MIN = 15;
 
+  idleSignout.start(db, io);
+
   io.use((socket, next) => {
     // Real client IP, not the proxy's. socket.handshake.address is the raw TCP
     // peer and ignores `trust proxy`, so behind nginx/Cloudflare every user
@@ -2267,6 +2270,7 @@ function setupSocketHandlers(io, db, opts = {}) {
         throttledWarn('user IP record failed', err);
       }
 
+      idleSignout.watch(db, socket, token);
       next();
     } catch (err) {
       console.warn('[socket] authentication check failed:', err.message);

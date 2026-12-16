@@ -3454,6 +3454,19 @@
             </select>
           </label>
           <small class="settings-hint" data-i18n="settings.admin.session_duration_hint">How long a login token stays valid before users must sign in again. "Never expire" keeps users logged in until they hit Logout or change their password. Applies to new logins only; existing tokens keep their original expiry until they expire or rotate.</small>
+          <label class="select-row" style="margin-top:6px">
+            <span data-i18n="settings.admin.idle_signout">Sign in again after time away</span>
+            <select id="idle-signout-hours" class="settings-select">
+              <option value="0" data-i18n="settings.admin.idle_signout_off">Off</option>
+              <option value="1" data-i18n="settings.admin.idle_signout_1_hour">1 hour</option>
+              <option value="4" data-i18n="settings.admin.idle_signout_4_hours">4 hours</option>
+              <option value="12" data-i18n="settings.admin.idle_signout_12_hours">12 hours</option>
+              <option value="24" data-i18n="settings.admin.idle_signout_1_day">1 day</option>
+              <option value="72" data-i18n="settings.admin.idle_signout_3_days">3 days</option>
+              <option value="168" data-i18n="settings.admin.idle_signout_7_days">7 days</option>
+            </select>
+          </label>
+          <small class="settings-hint" data-i18n="settings.admin.idle_signout_hint">A device that stays disconnected from this server for longer than this must sign in again, even if its login session has not run out. It protects a lost or stolen phone. Each device is counted on its own, and time the server is down counts as time away.</small>
 
 
           <!-- (#12) SSO / OIDC -->
@@ -5828,7 +5841,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.33.7927"></script>
+  <script type="module" src="/js/app.js?v=4.33.7929"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

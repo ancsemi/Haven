@@ -138,6 +138,12 @@ function initDatabase() {
       PRIMARY KEY (user_id, ip)
     );
     CREATE INDEX IF NOT EXISTS idx_user_ips_last_seen ON user_ips(user_id, last_seen);
+    CREATE TABLE IF NOT EXISTS session_activity (
+      token_key  TEXT    PRIMARY KEY,
+      user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      last_seen  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_activity_user ON session_activity(user_id);
 
     -- ── Auto-moderation (v3.42.0) ──────────────────────────
     -- Domain policy for posted links. mode is 'allow' or 'deny'; deny always
@@ -437,7 +443,8 @@ function initDatabase() {
   insertSetting.run('media_group_layout', 'grid');        // (#5799) pictures sent together: 'grid' or 'stacked' (full size, one under another)
   insertSetting.run('allow_self_purge', 'false');         // (#5686) members may delete every message they wrote, in one go
   insertSetting.run('session_duration_days', '0');       // login token lifetime in days; 0 = never expire (default for new installs, #5391). Existing installs that were seeded with '7' keep that value until the admin changes it.
-  insertSetting.run('published_themes', '[]');             // JSON array of *.theme.css filenames shown in the theme picker
+  insertSetting.run('idle_signout_hours', '0');          // sign in again after this many hours away from the server; 0 = off
+  insertSetting.run('published_themes', '[]');          // JSON array of *.theme.css filenames shown in the theme picker
   insertSetting.run('admin_password_reset_enabled', 'false'); // admin can reset user passwords (#5300), opt-in, defaults off
   insertSetting.run('guests_enabled', 'false');          // (#5381) allow Join-as-Guest on the login page
   insertSetting.run('guest_channels', '');               // (#5381) CSV of channel IDs guests are auto-joined to (empty = none)
