@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 
 ### Added
+- Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
 - Manage channels: one window for moving, tagging and ordering channels. Tick as many channels as you like (Shift+click ticks a range), then move them under another channel or to the top level, give them a tag or remove it, and move them up or down. Nothing changes for anyone until you press Save, and then it all saves at once. Open it from a channel's ⋯ menu or the 📋 button above the channel list; its Sorting button opens the sorting options.
 - Read receipts (#5995). In a DM, Sent, Delivered and Seen show under your last message, with the time it was seen. In channels and group chats, right-click your own message and pick Seen by to list who has read it and when. Both are off until you turn them on in Settings > Chat (Read receipts in DMs and group chats, Read receipts in channels): a DM shows them only when both people have the switch on, and Seen by lists only people who turned it on. Turning a switch off removes you from the lists straight away, and nothing about when you read is kept while it is off.
 - Settings pages list their sections in the menu. Picking a page such as Safety or People & roles opens a short list under it (Moderation, Security, Auto-Mod, Mod Mode); clicking one jumps to it, and the list marks the section you are reading. On a phone the list is a second row under the pages.
@@ -39,6 +40,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Fixed
 - Save, Cancel and the other buttons that finish a window stay pinned to its bottom edge, so they are on screen however long the window is. Edit Profile's Save used to sit below everything else, a long scroll down.
+- Profile theme colors blend the way you would expect. White to red now fades through pink; some browsers drew it through orange. The fade is worked out by Haven, so every browser draws the same colors.
+- Banner color is a clear choice between Match avatar and Pick a color, with the current one lit. Match avatar used to be a button that greyed out whenever it was already on, so it looked broken.
 - The RGB theme costs less and stops while Haven is in the background. It changed every color about 18 times a second whether or not anyone was looking, about a fifth of a processor core even with another window in front. It now changes about six times a second, which still looks like a smooth cycle, and holds its colors while another window has the keyboard.
 - Theme effects and other looping decoration no longer keep the graphics card busy. A glow that pulses forever (Candlelight, Cross Light, the stained glass, embers, frost, an unseen mentions badge, a shimmering role name) made the browser redraw the whole window at the monitor's refresh rate, which measured about 6% of a large graphics card on an empty page and far more in a busy server. They now change about ten times a second, which looks the same and costs close to nothing (0.1%), and more of them pause while Haven is in the background.
 - A role given to someone twice in the same place is listed once in role assignment (#6004).

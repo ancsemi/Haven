@@ -1,7 +1,10 @@
 // Profile themes: two colors a profile card (and its Edit Profile preview)
 // fades between, top to bottom, and the frosted glass that carries the
 // card's text over them. The color math here has no page to touch, so the
-// tests run it as it is.
+// tests run it as it is; only the Edit Profile helpers at the end do.
+
+// How many colors the fade is drawn through, ends included.
+const FADE_STOPS = 9;
 
 export default {
 
@@ -11,15 +14,13 @@ _cleanProfileTheme(theme) {
   return top && bottom ? { top, bottom } : null;
 },
 
-// The colors a profile theme's fade has at t (0 at its top, 1 at its
-// bottom), as sRGB 0 to 1, each way this browser might draw it. With OKLCH
-// gradients (oklch true), as the card asks for: around the color wheel, so
-// opposite colors stay vivid rather than going gray in the middle. When an
-// end is all but gray it has no hue to speak of, and browsers differ on
-// what that means for the blend, so the Oklab blend (what it comes to when
-// that end takes the other's hue) is given too. Without OKLCH, the plain
-// RGB blend the fallback draws.
-_profileThemeColorsAt(top, bottom, t, oklch = true) {
+// The color a profile theme's fade has at t (0 at its top, 1 at its
+// bottom), as sRGB 0 to 1. Two vivid colors blend around the color wheel
+// (OKLCH, the shorter way), so opposite colors stay bright instead of going
+// gray in the middle. When either end is white, black or a gray, it has no
+// hue to travel from, so the blend runs straight (Oklab) and keeps the other
+// end's hue all the way: white to red goes through pink, never orange.
+_profileThemeColorsAt(top, bottom, t) {
   const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
   const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   const mix = (x, y, k) => x.map((v, i) => v + (y[i] - v) * k);
@@ -42,22 +43,25 @@ _profileThemeColorsAt(top, bottom, t, oklch = true) {
       -0.0041960863 * l - 0.7034186147 * m + 1.7076956610 * s]
       .map((c) => Math.min(1, Math.max(0, c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)));
   };
-  // OKLCH: lightness, chroma and hue, the hue taking the shorter way round.
-  // A color with no chroma has no hue, so it takes the other end's.
-  const toOklch = ([L, A, B]) => [L, Math.hypot(A, B), Math.atan2(B, A)];
-  const a = rgb(top), b = rgb(bottom);
-  if (!oklch) return [mix(a, b, t)];
-  const la = toOklab(a), lb = toOklab(b);
-  const ca = toOklch(la), cb = toOklch(lb);
-  const grayEnd = Math.min(ca[1], cb[1]) < 0.02;
-  if (ca[1] < 1e-4) ca[2] = cb[2];
-  if (cb[1] < 1e-4) cb[2] = ca[2];
-  let dh = cb[2] - ca[2];
+  const la = toOklab(rgb(top)), lb = toOklab(rgb(bottom));
+  const ca = Math.hypot(la[1], la[2]), cb = Math.hypot(lb[1], lb[2]);
+  if (Math.min(ca, cb) < 0.04) return fromOklab(mix(la, lb, t));
+  const ha = Math.atan2(la[2], la[1]);
+  let dh = Math.atan2(lb[2], lb[1]) - ha;
   if (dh > Math.PI) dh -= 2 * Math.PI;
   if (dh < -Math.PI) dh += 2 * Math.PI;
-  const [L, C] = mix(ca.slice(0, 2), cb.slice(0, 2), t), h = ca[2] + dh * t;
-  const drawn = fromOklab([L, C * Math.cos(h), C * Math.sin(h)]);
-  return grayEnd ? [drawn, fromOklab(mix(la, lb, t))] : [drawn];
+  const L = la[0] + (lb[0] - la[0]) * t, C = ca + (cb - ca) * t, h = ha + dh * t;
+  return fromOklab([L, C * Math.cos(h), C * Math.sin(h)]);
+},
+
+// The fade as the card draws it: 9 evenly spaced colors from top to bottom,
+// worked out here so every browser draws the same fade (browsers disagree
+// on how to blend white or gray in OKLCH, which turned white to red orange).
+// The stylesheet joins them with short straight blends.
+_profileThemeStops(top, bottom) {
+  const n = FADE_STOPS - 1;
+  const hex = (c) => '#' + c.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
+  return Array.from({ length: n + 1 }, (_, i) => (i === 0 ? top : i === n ? bottom : hex(this._profileThemeColorsAt(top, bottom, i / n))));
 },
 
 // How much tint text on these colors (everything behind it, as sRGB 0 to
@@ -85,26 +89,22 @@ _profileThemeInkNeeds(colors) {
 
 // The glass panel behind a themed card's text, from its two colors: white
 // text on dark glass, or black text on light glass, whichever needs the
-// lighter glass for every point of the fade (in each way this browser might
-// draw it) to keep 4.5:1 contrast, and never under 25% so it always reads
-// as a panel. One text color for the whole card. Gives { ink, alpha }:
-// ink 'light' (white text, black glass) or 'dark' (black text, white glass).
-_profileThemeGlass(top, bottom, oklch) {
+// lighter glass for every point of the fade as drawn (the stops and the
+// straight blends between them) to keep 4.5:1 contrast, and never under 25%
+// so it always reads as a panel. One text color for the whole card. Gives
+// { ink, alpha }: ink 'light' (white text, black glass) or 'dark' (black
+// text, white glass).
+_profileThemeGlass(top, bottom) {
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const stops = this._profileThemeStops(top, bottom).map(rgb);
   const colors = [];
-  for (let i = 0; i <= 32; i++) colors.push(...this._profileThemeColorsAt(top, bottom, i / 32, oklch));
+  for (let i = 0; i < stops.length - 1; i++) {
+    for (let k = 0; k < 4; k++) colors.push(stops[i].map((v, j) => v + (stops[i + 1][j] - v) * (k / 4)));
+  }
+  colors.push(stops[stops.length - 1]);
   const needs = this._profileThemeInkNeeds(colors);
   const ink = needs.dark < needs.light ? 'dark' : 'light';
   return { ink, alpha: Math.max(0.25, needs[ink]) };
-},
-
-// Whether this browser can draw a gradient in OKLCH, asked once. The fade
-// is drawn in OKLCH where it can, and in plain RGB where not.
-_profileThemeOklch() {
-  if (this._profileThemeOklchKnown === undefined) {
-    this._profileThemeOklchKnown = typeof CSS !== 'undefined'
-      && CSS.supports('background', 'linear-gradient(in oklch, red, blue)');
-  }
-  return this._profileThemeOklchKnown;
 },
 
 // Fade a profile card (or the Edit Profile preview) between the member's two
@@ -117,20 +117,98 @@ _applyProfileTheme(el, theme) {
   if (!top || !bottom) {
     el.classList.remove('has-profile-theme');
     el.removeAttribute('data-ink');
-    el.removeAttribute('data-fade');
-    for (const p of ['--profile-theme-top', '--profile-theme-bottom', '--profile-theme-glass']) el.style.removeProperty(p);
+    for (const p of ['--profile-theme-top', '--profile-theme-mid', '--profile-theme-bottom', '--profile-theme-glass']) el.style.removeProperty(p);
     return;
   }
-  const oklch = this._profileThemeOklch();
-  const { ink, alpha } = this._profileThemeGlass(top, bottom, oklch);
+  const { ink, alpha } = this._profileThemeGlass(top, bottom);
   el.classList.add('has-profile-theme');
   el.dataset.ink = ink;
-  // The stylesheet draws the fade in OKLCH only when told to here, so the
-  // fade drawn and the fade the glass was worked out for are always one.
-  el.dataset.fade = oklch ? 'oklch' : 'rgb';
   el.style.setProperty('--profile-theme-top', top);
+  el.style.setProperty('--profile-theme-mid', this._profileThemeStops(top, bottom).slice(1, -1).join(', '));
   el.style.setProperty('--profile-theme-bottom', bottom);
   el.style.setProperty('--profile-theme-glass', String(alpha));
+},
+
+// Mark which of a two-choice switch (a pair of role="radio" buttons) is
+// chosen: both stay clickable and the chosen one is lit.
+_setChoice(firstId, secondId, firstChosen) {
+  for (const [id, on] of [[firstId, firstChosen], [secondId, !firstChosen]]) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-checked', String(on));
+  }
+},
+
+// Use avatar colors: the theme takes the avatar's main color on top and its
+// next most common clearly different color at the bottom (or a darker shade
+// of the main one when the picture is mostly one color). Uses the picture
+// that will be saved: a newly chosen one, else the current avatar.
+async _useAvatarThemeColors() {
+  const note = document.getElementById('profile-theme-note');
+  let picture = null;
+  if (!this._pendingAvatarRemoved) {
+    if (this._pendingAvatarFile) picture = this._pendingAvatarFile;
+    else if (this.user.avatar) {
+      picture = await fetch(this.user.avatar).then((r) => (r.ok ? r.blob() : null)).catch((err) => {
+        console.warn('[ProfileTheme] avatar fetch failed:', err.message);
+        return null;
+      });
+    }
+  }
+  if (!picture) {
+    note.textContent = t(this._pendingAvatarFile || this.user.avatar ? 'modals.edit_profile.theme_from_avatar_failed' : 'modals.edit_profile.theme_from_avatar_none');
+    return;
+  }
+  const palette = await this._sampleAvatarPalette(picture);
+  if (!palette) {
+    note.textContent = t('modals.edit_profile.theme_from_avatar_failed');
+    return;
+  }
+  const [top, second] = palette;
+  const dark = (i) => Math.round(parseInt(top.slice(i, i + 2), 16) * 0.35).toString(16).padStart(2, '0');
+  this._pendingProfileTheme = this._cleanProfileTheme({ top, bottom: second || `#${dark(1)}${dark(3)}${dark(5)}` });
+  this._refreshProfileThemePreview();
+  this._markAvatarUnsaved();
+},
+
+// An avatar's two main colors: pixels binned coarsely (as for the banner's
+// color), the fullest bin first, then the fullest one whose color is
+// clearly different and covers at least 4% of the picture. Gives [main]
+// when nothing else stands out, or null when the picture can't be read.
+async _sampleAvatarPalette(picture) {
+  if (!this._canvasReadsBack()) return null; // scrambled pixels give random colors (#6006)
+  let data;
+  try {
+    const bmp = await createImageBitmap(picture);
+    const D = 48;
+    const canvas = document.createElement('canvas');
+    canvas.width = D; canvas.height = D;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, D, D);
+    bmp.close?.();
+    data = ctx.getImageData(0, 0, D, D).data;
+  } catch (err) {
+    console.warn('[ProfileTheme] avatar could not be read:', err.message);
+    return null;
+  }
+  const bins = new Map();
+  let total = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 128) continue;
+    total++;
+    const key = (data[i] >> 5) << 6 | (data[i + 1] >> 5) << 3 | (data[i + 2] >> 5);
+    const bin = bins.get(key) || { n: 0, r: 0, g: 0, b: 0 };
+    bin.n++; bin.r += data[i]; bin.g += data[i + 1]; bin.b += data[i + 2];
+    bins.set(key, bin);
+  }
+  const ranked = [...bins.values()].sort((a, b) => b.n - a.n)
+    .map((bin) => ({ n: bin.n, c: [bin.r / bin.n, bin.g / bin.n, bin.b / bin.n] }));
+  if (!ranked.length) return null;
+  const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+  const main = ranked[0].c;
+  const other = ranked.find((bin) => bin.n >= total * 0.04 && Math.hypot(...bin.c.map((v, k) => v - main[k])) > 90);
+  return other ? [hex(main), hex(other.c)] : [hex(main)];
 },
 
 };

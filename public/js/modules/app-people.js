@@ -286,21 +286,33 @@ _bindPeople() {
     if (e.key === 'Enter') this._saveRename();
   });
 
-  // Banner color: picking one sets it, Match avatar goes back to following
-  // the avatar. Both wait for Save like the rest of Edit Profile.
-  document.getElementById('banner-color-input').addEventListener('input', (e) => {
+  // Banner color, one of two: Match avatar follows the avatar, Pick a color
+  // uses the swatch beside it (picking in the swatch chooses it too). Both
+  // wait for Save like the rest of Edit Profile.
+  const bannerInput = document.getElementById('banner-color-input');
+  bannerInput.addEventListener('input', (e) => {
     this._pendingBannerColor = this._safeHexColor(e.target.value);
     this._refreshBannerColorPreview();
     this._markAvatarUnsaved();
   });
   document.getElementById('banner-color-auto-btn').addEventListener('click', () => {
+    if (!this._pendingBannerColor) return;
     this._pendingBannerColor = null;
     this._refreshBannerColorPreview();
     this._markAvatarUnsaved();
   });
+  document.getElementById('banner-color-custom-btn').addEventListener('click', () => {
+    if (!this._pendingBannerColor) {
+      this._pendingBannerColor = this._safeHexColor(bannerInput.value);
+      this._refreshBannerColorPreview();
+      this._markAvatarUnsaved();
+    }
+    bannerInput.click();
+  });
 
-  // Profile theme: either swatch turns it on with both colors as shown, No
-  // theme turns it off. Saved with the rest of Edit Profile.
+  // Profile theme, one of two: No theme, or Two colors (either swatch picks
+  // it too, with both colors as shown). Use avatar colors fills the two
+  // colors from the avatar. Saved with the rest of Edit Profile.
   for (const id of ['profile-theme-top', 'profile-theme-bottom']) {
     document.getElementById(id).addEventListener('input', () => {
       this._pendingProfileTheme = this._cleanProfileTheme({
@@ -312,10 +324,21 @@ _bindPeople() {
     });
   }
   document.getElementById('profile-theme-off-btn').addEventListener('click', () => {
+    if (!this._pendingProfileTheme) return;
     this._pendingProfileTheme = null;
     this._refreshProfileThemePreview();
     this._markAvatarUnsaved();
   });
+  document.getElementById('profile-theme-on-btn').addEventListener('click', () => {
+    if (this._pendingProfileTheme) return;
+    this._pendingProfileTheme = this._cleanProfileTheme({
+      top: document.getElementById('profile-theme-top').value,
+      bottom: document.getElementById('profile-theme-bottom').value,
+    });
+    this._refreshProfileThemePreview();
+    this._markAvatarUnsaved();
+  });
+  document.getElementById('profile-theme-avatar-btn').addEventListener('click', () => this._useAvatarThemeColors());
 
   document.getElementById('edit-profile-link-add').addEventListener('click', () => {
     this._pendingProfileLinks.push({ label: '', url: '' });
@@ -469,7 +492,7 @@ async _refreshBannerColorPreview() {
   if (run !== this._bannerPreviewRun) return;
   this._paintProfileBanner(preview, shown);
   document.getElementById('banner-color-input').value = shown;
-  document.getElementById('banner-color-auto-btn').disabled = !picked;
+  this._setChoice('banner-color-auto-btn', 'banner-color-custom-btn', !picked);
   document.getElementById('banner-color-note').textContent =
     t(picked ? 'modals.edit_profile.banner_color_picked' : 'modals.edit_profile.banner_color_following');
 },
@@ -492,7 +515,7 @@ _refreshProfileThemePreview() {
   preview.classList.toggle('theme-off', !on);
   document.getElementById('profile-theme-top').value = theme.top;
   document.getElementById('profile-theme-bottom').value = theme.bottom;
-  document.getElementById('profile-theme-off-btn').disabled = !on;
+  this._setChoice('profile-theme-off-btn', 'profile-theme-on-btn', !on);
   document.getElementById('profile-theme-note').textContent =
     t(on ? 'modals.edit_profile.theme_on_note' : 'modals.edit_profile.theme_off_note');
 },

@@ -1267,8 +1267,11 @@
         <small class="muted-text" id="banner-edit-note" style="display:none;margin-top:-4px;margin-bottom:8px;opacity:0.6" data-i18n="modals.edit_profile.avatar_edit_animated">Animated images can't be edited.</small>
         <h5 class="settings-section-subtitle" data-i18n="modals.edit_profile.banner_color_title">Banner color</h5>
         <div class="banner-color-row">
+          <div class="choice-group" role="radiogroup" data-i18n-aria-label="modals.edit_profile.banner_color_title" aria-label="Banner color">
+            <button type="button" class="choice-opt" id="banner-color-auto-btn" role="radio" aria-checked="true" data-i18n="modals.edit_profile.banner_color_auto">Match avatar</button>
+            <button type="button" class="choice-opt" id="banner-color-custom-btn" role="radio" aria-checked="false" data-i18n="modals.edit_profile.banner_color_custom">Pick a color</button>
+          </div>
           <input type="color" id="banner-color-input" data-i18n-title="modals.edit_profile.banner_color_pick" title="Pick a banner color">
-          <button type="button" class="btn-sm" id="banner-color-auto-btn" data-i18n="modals.edit_profile.banner_color_auto">Match avatar</button>
           <small class="muted-text" id="banner-color-note"></small>
         </div>
         <!-- Profile theme: two colors the whole card fades between, top to bottom -->
@@ -1279,9 +1282,13 @@
           <input type="color" class="profile-theme-swatch" id="profile-theme-bottom" data-i18n-title="modals.edit_profile.theme_bottom" title="Bottom color" data-i18n-aria-label="modals.edit_profile.theme_bottom" aria-label="Bottom color">
         </div>
         <div class="banner-color-row">
-          <button type="button" class="btn-sm" id="profile-theme-off-btn" data-i18n="modals.edit_profile.theme_off">No theme</button>
-          <small class="muted-text" id="profile-theme-note"></small>
+          <div class="choice-group" role="radiogroup" data-i18n-aria-label="modals.edit_profile.theme_title" aria-label="Profile theme">
+            <button type="button" class="choice-opt" id="profile-theme-off-btn" role="radio" aria-checked="true" data-i18n="modals.edit_profile.theme_off">No theme</button>
+            <button type="button" class="choice-opt" id="profile-theme-on-btn" role="radio" aria-checked="false" data-i18n="modals.edit_profile.theme_on">Two colors</button>
+          </div>
+          <button type="button" class="btn-sm" id="profile-theme-avatar-btn" data-i18n="modals.edit_profile.theme_from_avatar">Use avatar colors</button>
         </div>
+        <small class="muted-text profile-theme-note" id="profile-theme-note"></small>
       </div>
 
       <!-- Display Name -->
@@ -5821,7 +5828,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.33.7923"></script>
+  <script type="module" src="/js/app.js?v=4.33.7926"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>
