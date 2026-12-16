@@ -6,6 +6,7 @@ const { utcStamp, isString, sanitizeText, isValidUploadPath, normalizeDisplayNam
 const { generateConnectToken } = require('../auth');
 const { setEnvValue, clearEnvValue, isWritableKey } = require('../envStore');
 const { saveFcmToken } = require('../fcm');
+const { claimPushDevice } = require('../pushDevices');
 const { validHighScore, isKnownGame } = require('../highScores');
 const { badgesForProfile } = require('../badges');
 const { themePreferenceAllowed } = require('../themeMetadata');
@@ -476,6 +477,7 @@ module.exports = function register(socket, ctx) {
             SELECT id FROM push_subscriptions WHERE user_id = ? ORDER BY id DESC LIMIT 10)
         `).run(socket.user.id, socket.user.id);
       })();
+      claimPushDevice(db, socket, { endpoint });
       socket.emit('push-subscribed');
     } catch (err) {
       console.error('Push subscribe error:', err);
@@ -510,6 +512,7 @@ module.exports = function register(socket, ctx) {
       // saveFcmToken claims the token for this account and applies the
       // length and per-account caps.
       saveFcmToken(db, socket.user.id, data.token.trim(), data.scope, data.pushKey);
+      claimPushDevice(db, socket, { token: data.token });
     } catch (err) {
       console.error('FCM token register error:', err);
     }
@@ -529,6 +532,8 @@ module.exports = function register(socket, ctx) {
         db.prepare('UPDATE fcm_tokens SET scope = ? WHERE user_id = ? AND token = ?')
           .run(data.scope, socket.user.id, data.token.trim());
       }
+      // Sent again on every connection, so a new socket knows its device.
+      claimPushDevice(db, socket, { endpoint: data.endpoint, token: data.token });
     } catch (err) {
       console.error('Push scope update error:', err);
     }

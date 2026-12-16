@@ -4,8 +4,8 @@
 //           notifications, volume sliders, status bar
 // ═══════════════════════════════════════════════════════════
 
-import SocketMethods   from './modules/app-socket.js?v=4.32.7001';
-import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7923';
+import SocketMethods   from './modules/app-socket.js?v=4.33.7927';
+import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7927';
 import SocketEventMethods from './modules/app-socket-events.js?v=4.33.7916';
 import UIBindMethods   from './modules/app-ui.js?v=4.32.7';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
@@ -33,6 +33,7 @@ import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
 import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
 import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.33.7926';
+import AttentionMethods from './modules/app-attention.js?v=4.33.7927';
 import AppearanceMethods from './modules/app-appearance.js?v=4.33.7910';
 import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
 import SoundMethods from './modules/app-sounds.js?v=4.25.23';
@@ -46,7 +47,7 @@ import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
 import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
 import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
 import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.33.7901';
-import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.33.7918';
+import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.33.7927';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.33.7923';
@@ -439,6 +440,8 @@ class HavenApp {
     this._setupAvatarUpload();
     this._setupBannerEditor();
 
+    // Before the listeners that ask it whether someone is looking.
+    this._setupAttention();
     this._setupSocketListeners();
     this._setupChannelTypes();
     this._initLinkPolicy?.();
@@ -629,6 +632,7 @@ class HavenApp {
 // ── Merge all method groups onto the prototype ────────────
 Object.assign(HavenApp.prototype,
   SocketMethods,
+  AttentionMethods,
   EmojiChooseMethods,
   SocketChannelMethods,
   SocketEventMethods,

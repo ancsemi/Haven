@@ -391,7 +391,10 @@ _listenSession() {
     this._refreshMediaToken?.();
 
     // Re-join channel after reconnect (server lost our room membership)
-    this.socket.emit('visibility-change', { visible: !document.hidden });
+    // Whether this device is being looked at, and which push device it is,
+    // so the server pushes the right devices (src/pushDevices.js).
+    this._reportAttention?.(true);
+    this._syncPushScope?.();
     this.socket.emit('reply-ping', { on: this._replyPingOn?.() !== false });
     this.voice?.deferChannelGone?.(6000);
     this.socket.emit('get-channels');
@@ -555,7 +558,7 @@ _listenSession() {
     this.socket.emit('get-recovery-notice-state');
   });
   document.addEventListener('visibilitychange', () => {
-    this.socket?.emit('visibility-change', { visible: !document.hidden });
+    // (The server hears about it from app-attention.js.)
     // Track when we went hidden so we can detect long sleeps on resume
     // (PC suspend/lock for hours leaves a "zombie" socket that the client
     // thinks is connected but the server has long since dropped via ping

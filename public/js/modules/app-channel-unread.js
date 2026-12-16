@@ -614,7 +614,7 @@ _resyncDesktopBadgeOnFocus() {
 // else posted. (#phantom-badge-on-focus-return)
 _clearSeenUnread() {
   const code = this.currentChannel;
-  if (document.hidden || !code || !this._coupledToBottom || !this.unreadCounts?.[code]) return;
+  if (!this._isActivelyViewing() || !code || !this._coupledToBottom || !this.unreadCounts?.[code]) return;
   const ch = this.channels?.find(c => c.code === code);
   const latestId = ch?.latestMessageId || this._newestMsgId;
   this.unreadCounts[code] = 0;
@@ -733,6 +733,8 @@ _dismissChannelNotifications(channelCode) {
     try { window.havenDesktop.dismissNotification(channelCode); }
     catch (err) { console.warn('[Notifications] could not dismiss the desktop notification', err); }
   }
+  // The phone app shows its pushes itself; ask it to clear this channel's.
+  this._postToShell?.({ type: 'haven:clear-notifications', channelCode });
 },
 
 /**

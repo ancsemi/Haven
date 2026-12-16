@@ -433,8 +433,8 @@ _listenChannelsAndMessages() {
       // also has to have focus, or the open chat never notified (D#58).
       // Only Desktop versions that hand focus back to the page on alt-tab say
       // so; on older ones the page could lack focus while being looked at.
-      const isActivelyViewing = !document.hidden &&
-        (!window.havenDesktop?.pageFocusFollowsWindow || document.hasFocus());
+      // A locked phone can still show the page (app-attention.js).
+      const isActivelyViewing = this._isActivelyViewing();
 
       // If the user is scrolled into history and the DOM window has been
       // trimmed (doesn't include the latest messages), skip appending;
@@ -528,7 +528,7 @@ _listenChannelsAndMessages() {
       // If this message is for the active DM PiP and the user is actively
       // viewing the app, treat it as read instead of bumping the unread
       // badge. The message is already visible in the floating PiP panel.
-      const _inActivePiP = this._activeDMPip && data.channelCode === this._activeDMPip && !document.hidden;
+      const _inActivePiP = this._activeDMPip && data.channelCode === this._activeDMPip && this._isActivelyViewing();
       // Only count unread for messages from other users. Own message echoes arriving after a
       // channel switch (race condition) would otherwise trigger a ghost badge.
       if (data.message.user_id !== this.user.id) {

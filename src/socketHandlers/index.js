@@ -10,6 +10,7 @@ const webpush = require('web-push');
 const { readStatus, dmChannelCodes } = require('./profileStatus');
 const { verifyTokenAsync, generateChannelCode, generateToken } = require('../auth');
 const { sendFcm, isFcmEnabled } = require('../fcm');
+const { devicesInUse } = require('../pushDevices');
 const { DATA_DIR } = require('../paths');
 const HAVEN_VERSION = require('../../package.json').version;
 
@@ -1380,14 +1381,11 @@ function setupSocketHandlers(io, db, opts = {}) {
   function sendPushNotifications(channelId, channelCode, channelName, senderUserId, senderUsername, messageContent, pushOpts = {}) {
     if (pushOpts && pushOpts.silent) return;
     try {
-      // Someone counts as at a screen, and is not pushed, while one of their
-      // apps is showing and not away. A computer left on with Haven open goes
-      // away after a few idle minutes (auto-away), so their phone is pushed
-      // again instead of staying quiet for as long as that window is open.
-      const activeUserIds = new Set();
-      for (const [, s] of io.sockets.sockets) {
-        if (s.user && s.hasFocus !== false && s.user.status !== 'away') activeUserIds.add(s.user.id);
-      }
+      // Every device is pushed, except one its owner is looking at right
+      // now and except for a channel open on a screen they are looking at
+      // (src/pushDevices.js). Being at the computer no longer keeps the
+      // phone quiet about everything else.
+      const inUse = devicesInUse(io);
 
       // onlyUserIds narrows a push to some members, such as the author of a
       // message someone just started a thread on.
@@ -1467,7 +1465,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       });
 
       for (const sub of subs) {
-        if (activeUserIds.has(sub.user_id)) continue;
+        if (!inUse.wantsPush(sub.user_id, channelCode, { endpoint: sub.endpoint })) continue;
         if (mutedUserIds.has(sub.user_id)) continue;
         if (quietFor.has(sub.user_id)) continue;
         if (sub.scope === 'mentions' && !webPinged.has(sub.user_id)) continue;
@@ -1484,7 +1482,6 @@ function setupSocketHandlers(io, db, opts = {}) {
         `).all(channelId, senderUserId)
           .filter(m => !only || only.has(m.user_id))
           .filter(m => canRead(m.user_id))
-          .filter(m => !activeUserIds.has(m.user_id))
           .filter(m => !mutedUserIds.has(m.user_id))
           .filter(m => !quietFor.has(m.user_id))
           .map(m => m.user_id);
@@ -1493,7 +1490,10 @@ function setupSocketHandlers(io, db, opts = {}) {
           const placeholders = inactiveMembers.map(() => '?').join(',');
           const fcmRows = db.prepare(`SELECT token, user_id, scope, push_p256dh, push_auth FROM fcm_tokens WHERE user_id IN (${placeholders})`).all(...inactiveMembers);
           const fcmPinged = pingedAmong(fcmRows);
-          const devices = fcmRows.filter(r => r.scope !== 'mentions' || fcmPinged.has(r.user_id)).map(r => ({ token: r.token, p256dh: r.push_p256dh, auth: r.push_auth }));
+          const devices = fcmRows
+            .filter(r => inUse.wantsPush(r.user_id, channelCode, { token: r.token }))
+            .filter(r => r.scope !== 'mentions' || fcmPinged.has(r.user_id))
+            .map(r => ({ token: r.token, p256dh: r.push_p256dh, auth: r.push_auth }));
 
           if (devices.length) {
             sendFcm(devices, title, body, { channelCode, tag: `haven-${channelCode}` })
