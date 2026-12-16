@@ -701,7 +701,7 @@
   .welcome-content p { font-size: 0.8125rem; }
 
   /* Modal: wider on phone */
-  .modal { padding: 1.25rem; width: 95%; max-height: 85vh; overflow-y: auto; }
+  .modal { --modal-pad: 1.25rem; padding: var(--modal-pad); width: 95%; max-height: 85vh; overflow-y: auto; }
   .modal h3 { font-size: 1.125rem; }
 
   /* Settings modal: scrollable on phone, hide nav */

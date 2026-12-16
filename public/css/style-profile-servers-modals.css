@@ -500,10 +500,11 @@
 }
 
 .modal {
+  --modal-pad: 1.75rem;
   background: var(--bg-card);
   border: 1px solid var(--border-light);
   border-radius: 0.75rem;
-  padding: 1.75rem;
+  padding: var(--modal-pad);
   width: min(90%, 25rem);   /* 400px at Normal; scales with the font setting */
   max-width: 90vw;
   max-height: 85vh;
@@ -675,6 +676,26 @@
   justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 1.25rem;
+}
+
+/* A window's closing row of buttons (Save, Cancel, Done) never scrolls out
+   of sight: when the window is taller than the screen, the row stays pinned
+   to its bottom edge, over the content scrolling behind it. It reaches out
+   over the window's padding so nothing shows through around it, and takes
+   the window's own background so it fits every theme.
+   test/saveButtonsOnScreen.test.js holds every window to this. */
+.modal > .modal-actions:nth-last-child(1 of .modal-actions) {
+  position: sticky;
+  /* Sticky offsets count from inside the window's padding, so this puts
+     the row's bottom on the window's bottom edge. */
+  bottom: calc(-1 * var(--modal-pad));
+  z-index: 4;
+  margin: 1.25rem calc(-1 * var(--modal-pad)) calc(-1 * var(--modal-pad));
+  padding: 0.75rem var(--modal-pad) var(--modal-pad);
+  background: inherit;
+  border-radius: inherit;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
 }
 
 /* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
