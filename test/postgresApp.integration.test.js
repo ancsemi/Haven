@@ -247,13 +247,20 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       const result = await ack(socket, 'mark-all-read');
       assert.deepEqual(result, { ok: true, channels: 2 });
       assert.equal((await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(alice.user.id, forum.id)).last_read_message_id, empty.id);
+      // Signup starts every account level with the forum's existing topics
+      // (#6013). A reply after that leaves the outsider behind, so a mark
+      // that got through would move their read position.
       peerAccount = (await signup('ReceiptOutsider')).body;
+      await db.prepare("INSERT INTO messages (channel_id, user_id, content, thread_id) VALUES (?, ?, 'later reply', ?)").run(forum.id, alice.user.id, parent.id);
+      const outsiderReads = () => db.prepare('SELECT thread_id, last_read_reply_id FROM thread_reads WHERE user_id = ? ORDER BY thread_id').all(peerAccount.user.id);
+      const baseline = await outsiderReads();
+      assert.deepEqual(baseline, [{ thread_id: parent.id, last_read_reply_id: reply.id }, { thread_id: empty.id, last_read_reply_id: 0 }]);
       const outside = await connect(peerAccount.token);
       try {
         outside.socket.emit('mark-thread-read', { parentId: parent.id });
         outside.socket.emit('mark-forum-read', { code: 'e3333333' });
         await emit(outside.socket, 'get-preferences', 'preferences');
-        assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM thread_reads WHERE user_id = ?').get(peerAccount.user.id)).n, 0);
+        assert.deepEqual(await outsiderReads(), baseline);
         assert.deepEqual(await ack(outside.socket, 'get-thread-read-state', { parentIds: [parent.id] }), { reads: {} });
       } finally { outside.socket.disconnect(); }
     } finally {
