@@ -20,6 +20,7 @@ const { createPostgresProfiles } = require('./postgresProfiles');
 const { registerRoleViews } = require('./roleViews');
 const { createPostgresChannelSettings } = require('./postgresChannelSettings');
 const { createPostgresForum, topicList, forumTopics, decorateTopics } = require('./postgresForum');
+const { createPostgresPolls, decoratePolls } = require('./postgresPolls');
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault, themePreferenceAllowed } = require('../themeMetadata');
 const { cleanChannelOrder, deletableKeys } = require('./users');
@@ -50,6 +51,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   });
   const registerChannelSettings = createPostgresChannelSettings({ io, db, permissions, broadcastChannelLists, logAudit });
   const registerForum = createPostgresForum({ io, db, permissions, broadcastChannelLists });
+  const registerPolls = createPostgresPolls({ io, db, posting, readPositions, channelMembers });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -389,6 +391,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         for (const key of ['created_at', 'edited_at']) if (m[key] && !m[key].endsWith('Z')) m[key] = m[key].replace(' ', 'T') + 'Z';
       }
       if (ch.is_forum) await decorateTopics(db, ch, socket.user.id, messages);
+      await decoratePolls(db, socket.user.id, messages);
       const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
       const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
       socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
@@ -450,6 +453,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
     registerForum(socket, on);
+    registerPolls(socket, on);
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
