@@ -582,8 +582,6 @@ module.exports = function register(socket, ctx) {
 
   channelManagement.registerSubChannelDeletion(socket, ctx, _audit);
 
-  channelManagement.registerForumSettings(socket, ctx, _canManageSettingsOf, auditChannel);
-
   socket.on('toggle-channel-permission', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';

@@ -1910,6 +1910,45 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       await db.exec('DROP TRIGGER reject_creator_role ON user_roles; DROP FUNCTION reject_creator_role()');
     }
   });
+  await t.test('forum settings respect current channel access', async st => {
+    const mod = await fixtureAccount('ExpiryMod');
+    const admin = (await connect(adminAccount.token)).socket;
+    const editor = (await connect(mod.token)).socket;
+    const fixture = "SELECT id FROM channels WHERE name LIKE 'Lifecycle %'";
+    st.after(async () => {
+      for (const s of [admin, editor]) s.disconnect();
+      await db.prepare(`UPDATE messages SET is_archived = 0 WHERE channel_id IN (${fixture})`).run();
+      await db.prepare(`DELETE FROM channels WHERE id IN (${fixture})`).run();
+    });
+    const create = (name, extra) => emit(admin, 'create-channel', 'channel-created', { name: 'Lifecycle ' + name, isPrivate: true, ...extra });
+    const room = id => db.prepare('SELECT * FROM channels WHERE id = ?').get(id);
+    const addMember = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
+    const parent = await create('forum', { isForum: true });
+    await addMember.run(parent.id, mod.id);
+    const role = await db.prepare("INSERT INTO roles (name, scope) VALUES ('Lifecycle manager', 'channel') RETURNING id").get();
+    const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    for (const perm of ['manage_channel_settings', 'manage_sub_channels']) await grant.run(role.id, perm);
+    await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(mod.id, role.id, parent.id);
+
+    await emit(editor, 'get-channels', 'channels-list');
+    const layout = data => editor.timeout(10000).emitWithAck('set-forum-layout', { code: parent.code, ...data });
+    const tags = await emit(editor, 'set-forum-tags', 'forum-tags-updated', {
+      code: parent.code, tags: [' Help ', { name: 'help' }, { name: 'Art', emoji: ' 🎨 ' }],
+    });
+    assert.deepEqual(tags.tags, [{ name: 'Help' }, { name: 'Art', emoji: '🎨' }]);
+    const saved = await layout({ view: 'gallery', shape: '3:4', tile: 20.3, locked: true });
+    assert.equal(saved.success, true);
+    assert.equal(saved.layout.tile, 20.5);
+    assert.deepEqual(JSON.parse((await room(parent.id)).forum_layout), saved.layout);
+    await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(parent.id, mod.id);
+    assert.match((await layout({})).error, /permission/);
+    let leaked = false;
+    editor.on('forum-tags-updated', () => { leaked = true; });
+    await emit(admin, 'set-forum-tags', 'forum-tags-updated', { code: parent.code, tags: [] });
+    await drain(editor);
+    assert.equal(leaked, false);
+    assert.equal((await room(parent.id)).forum_tags, null);
+  });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');
     await stop();

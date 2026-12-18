@@ -6,6 +6,7 @@ const { roomCode, roomForSettings, updateRoomSettings, normalizeCategory, roomTo
 const { messageChannelMember } = require('../db/messageManagement');
 const { CHANNEL_NAME_RE, isInt } = require('./helpers');
 const createPermissions = require('./asyncPermissions');
+const { registerChannelManagement } = require('./channelManagement');
 const writeAudit = require('../db/postgres/audit');
 
 function expiry(data) {
@@ -24,8 +25,9 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
   const generateCode = pg ? ctx.generateChannelCode : ctx.generateUniqueSharedCode;
   const message = text => () => socket.emit('error-msg', text);
 
-  function action(event, failure, change) {
-    on(event, data => {
+  function action(event, failure, change, { acknowledge = false } = {}) {
+    on(event, (data, callback) => {
+      const reply = result => { if (typeof callback === 'function') callback(result); };
       if (!data || typeof data !== 'object') return;
       function* work(tx) {
         const perms = pg ? createPermissions(tx) : ctx;
@@ -41,22 +43,26 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
           }
           actor = { ...actor, isAdmin: !!row.is_admin };
         }
-        return yield* change(tx, actor, perms, data);
+        return yield* change(tx, actor, perms, data, reply);
       }
       const deliver = effect => effect?.();
       const failed = err => {
         console.error(event + ' error:', err);
-        socket.emit('error-msg', failure);
+        if (acknowledge) reply({ error: failure });
+        else socket.emit('error-msg', failure);
       };
       try {
         // SQLite's action, including its best-effort defaults, stays in this
         // socket turn. PostgreSQL retries conflicting hierarchy edits before
         // sending any events, including when two parents trade places.
         if (pg) return serializableSteps(db, work).then(deliver).catch(failed);
-        return deliver(runSync(work(db)));
+        const result = deliver(runSync(work(db)));
+        return result?.catch ? result.catch(failed) : result;
       } catch (err) { failed(err); }
     });
   }
+
+  registerChannelManagement(socket, ctx, { action, canReach, auditSetting, message });
 
   action('create-channel', 'Failed to create channel', function* (tx, actor, perms, data) {
     if (!(yield perms.userHasPermission(actor.id, 'create_channel'))) return message("You don't have permission to create channels");

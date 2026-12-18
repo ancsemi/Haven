@@ -57,6 +57,27 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   let listBroadcastAgain = false;
   const groupState = { groupInviteLog: new Map() };
   const viewers = new Map();
+  // Snapshot recipients while the room and its grants still exist. A stale
+  // Socket.IO subscription alone does not grant access to forum or timer events.
+  async function roomAudience(tx, room) {
+    const sockets = [...(io.sockets.adapter.rooms.get('channel:' + room.code) || [])]
+      .map(id => io.sockets.sockets.get(id)).filter(s => s?.user);
+    const ids = [...new Set(sockets.map(s => s.user.id))];
+    if (!ids.length) return [];
+    const marks = ids.map(() => '?').join(',');
+    const rows = await tx.prepare(`SELECT u.id, u.is_admin, u.password_version FROM users u
+      WHERE u.id IN (${marks}) AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)
+        AND ((u.is_admin = 1 AND ? = 0) OR EXISTS
+          (SELECT 1 FROM channel_members cm WHERE cm.channel_id = ? AND cm.user_id = u.id))`)
+      .all(...ids, room.is_dm, room.id);
+    const allowed = new Map();
+    const perms = createPermissions(tx);
+    for (const row of rows) {
+      if (row.is_admin || await perms.roleGateAllows(row.id, room)) allowed.set(row.id, row.password_version || 1);
+    }
+    return sockets.filter(s => allowed.get(s.user.id) === s.user.pwv).map(s => s.id);
+  }
+
   const floods = new Map();
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
@@ -449,7 +470,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerRoleViews(socket, on, db, permissions);
     registerChannelSettings(socket, on);
     registerChannelStructure(socket, {
-      io, db, broadcastChannelLists, generateChannelCode,
+      io, db, broadcastChannelLists, generateChannelCode, roomAudience,
       creationTopicRefusal: posting.creationTopicRefusal,
     }, on);
     registerModCases(socket, moderation, on);
