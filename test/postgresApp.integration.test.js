@@ -1775,16 +1775,17 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       assert.match(deleted.deleted_at, /Z$/);
     });
   });
-  await t.test('channel and sub-channel creation work through PostgreSQL sockets', async st => {
+  await t.test('channel creation, placement and defaults work through PostgreSQL sockets', async st => {
     const creator = await fixtureAccount('StructureCreator');
     const holder = await fixtureAccount('StructureHolder');
     const other = await fixtureAccount('StructureVisitor');
     const admin = (await connect(adminAccount.token)).socket;
+    const secondAdmin = (await connect(adminAccount.token)).socket;
     const maker = (await connect(creator.token)).socket;
     const member = (await connect(holder.token)).socket;
     const visitor = (await connect(other.token)).socket;
     st.after(async () => {
-      for (const s of [admin, maker, member, visitor]) s.disconnect();
+      for (const s of [admin, secondAdmin, maker, member, visitor]) s.disconnect();
       await db.prepare("DELETE FROM channels WHERE name LIKE 'Structure %' OR name = 'Rolled back structure'").run();
     });
     const addRole = db.prepare('INSERT INTO roles (name, scope) VALUES (?, ?) RETURNING id');
@@ -1852,6 +1853,35 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.deepEqual(await members(priv.id), [adminAccount.user.id, holder.id].sort((a, b) => a - b));
     assert.deepEqual(await db.prepare('SELECT grant_on_promote, revoke_on_demote FROM role_channel_access WHERE channel_id = ? AND role_id = ?').get(priv.id, linked.id),
       { grant_on_promote: 1, revoke_on_demote: 1 });
+
+    assert.match(await emit(maker, 'set-channel-default-notify', 'error-msg', { code: root.code, mode: 'muted' }), /Only the server admin/);
+    await act(admin, 'set-channel-default-notify', { code: root.code, mode: 'mentions' });
+    assert.match((await emit(maker, 'set-channel-afk', 'toast', { code: root.code, subCode: pub.code, timeout: 15 })).message, /15min/);
+    assert.match(await emit(maker, 'set-channel-afk', 'error-msg', { code: root.code, subCode: privateRoom.code, timeout: 10 }), /does not belong/);
+    assert.deepEqual(await db.prepare('SELECT default_notify, afk_sub_code, afk_timeout_minutes FROM channels WHERE id = ?').get(root.id),
+      { default_notify: 'mentions', afk_sub_code: pub.code, afk_timeout_minutes: 15 });
+    await emit(maker, 'set-channel-afk', 'toast', { code: root.code, subCode: '__leave__', timeout: 6 });
+    assert.equal((await db.prepare('SELECT afk_sub_code FROM channels WHERE id = ?').get(root.id)).afk_sub_code, '__leave__');
+
+    const towardsPrivate = initial[0].id === pub.id ? 'down' : 'up';
+    assert.match(await emit(maker, 'move-channel', 'error-msg', { code: pub.code, direction: towardsPrivate }), /permission/);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: priv.code, newParentCode: privateRoom.code }), /not found/);
+    await act(admin, 'move-channel', { code: initial[0].code, direction: 'down' });
+    assert.deepEqual((await children(root)).map(c => c.id), [initial[1].id, initial[0].id]);
+    await db.prepare('UPDATE channels SET position = 4 WHERE parent_channel_id = ?').run(root.id);
+    const lowerId = pub.id < priv.id ? pub : priv;
+    await emit(admin, 'move-channel', 'get-channels', { code: lowerId.code, direction: 'down' });
+    assert.deepEqual((await children(root)).map(c => c.position), [0, 1]);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: privateRoom.code }), /moved under/);
+    assert.deepEqual((await children(privateRoom)).map(c => [c.id, c.category]), [[pub.id, null]]);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: null }), /promoted/);
+    const responses = await Promise.all([
+      emit(admin, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: privateRoom.code }),
+      emit(secondAdmin, 'reparent-channel', 'error-msg', { code: privateRoom.code, newParentCode: pub.code }),
+    ]);
+    assert.equal(responses.filter(s => s.includes('moved under')).length, 1);
+    const parents = await db.prepare('SELECT parent_channel_id FROM channels WHERE id IN (?, ?)').all(pub.id, privateRoom.id);
+    assert.equal(parents.filter(row => row.parent_channel_id === null).length, 1);
 
     // Both ways to assign a category agree on its spelling, even when
     // neither has seen that category before.

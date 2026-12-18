@@ -92,4 +92,37 @@ function* nextPosition(db, parentId) {
   return (row.mp ?? -1) + 1;
 }
 
-module.exports = { insertChannel, assignCreatorRole, addCreatorAndMembers, inheritMembers, inheritRoleAccess, nextPosition };
+function reparentRooms(db, code, newParentCode) {
+  // Opposite moves lock the same pair in id order, before either can reparent it.
+  const lock = db.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
+  return db.prepare(`SELECT id, code, name, parent_channel_id, role_gate FROM channels
+    WHERE is_dm = 0 AND code IN (?, ?) ORDER BY id${lock}`).all(code, newParentCode);
+}
+
+function* moveSibling(db, channel, direction, canMove) {
+  const order = db.kind === 'postgres' ? 'position, id' : 'position';
+  const siblings = channel.parent_channel_id
+    ? yield db.prepare(`SELECT id, position, role_gate FROM channels WHERE parent_channel_id = ? ORDER BY ${order}`).all(channel.parent_channel_id)
+    : yield db.prepare(`SELECT id, position, role_gate FROM channels WHERE parent_channel_id IS NULL AND is_dm = 0 ORDER BY ${order}`).all();
+  const index = siblings.findIndex(s => s.id === channel.id);
+  const neighbor = siblings[index + (direction === 'up' ? -1 : 1)];
+  if (index < 0 || !neighbor) return;
+  const tied = siblings[index].position === neighbor.position;
+  if (canMove) {
+    for (const room of tied ? siblings : [siblings[index], neighbor]) {
+      if (!(yield* canMove(room))) return 'denied';
+    }
+  }
+  const update = db.prepare('UPDATE channels SET position = ? WHERE id = ?');
+  if (tied) {
+    // The first move on a tied list assigns distinct positions and asks the
+    // client to reload. A subsequent click makes the swap.
+    for (const [i, s] of siblings.entries()) yield update.run(i, s.id);
+    return 'reload';
+  }
+  yield update.run(neighbor.position, channel.id);
+  yield update.run(siblings[index].position, neighbor.id);
+  return 'moved';
+}
+
+module.exports = { insertChannel, assignCreatorRole, addCreatorAndMembers, inheritMembers, inheritRoleAccess, nextPosition, reparentRooms, moveSibling };

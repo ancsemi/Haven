@@ -900,8 +900,6 @@ module.exports = function register(socket, ctx) {
       details: { roleGate: stored ? JSON.parse(stored) : null } });
   });
 
-  registerChannelStructure.registerDefaultNotify(socket, ctx, auditChannel);
-
   socket.on('set-notification-type', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
@@ -924,8 +922,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to set notification type');
     }
   });
-
-  registerChannelStructure.registerChannelAfk(socket, ctx, _canManageSettingsOf, auditChannel);
 
   // ── Channel reordering ──────────────────────────────────
   socket.on('reorder-channels', (data) => {
@@ -961,8 +957,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to reorder channels');
     }
   });
-
-  registerChannelStructure.registerChannelMoves(socket, ctx, _canManageSubsOf);
 
   // ── Channel categories ──────────────────────────────────
   socket.on('set-channel-category', (data) => {
