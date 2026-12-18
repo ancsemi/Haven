@@ -75,7 +75,6 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     const addAll = !!data.addAllMembers && !isPrivate && (actor.isAdmin ||
       (yield perms.userHasPermission(actor.id, 'invite_users')) || (yield perms.userHasPermission(actor.id, 'manage_server')));
     const expiresAt = expiry(data);
-    if (pg && expiresAt) return message('Timed channels are not available on this server yet');
     const isCalendar = data.isCalendar ? 1 : 0;
     const isForum = data.isForum && !isCalendar ? 1 : 0;
     const { id, code } = yield* structure.insertChannel(tx, {
@@ -141,7 +140,6 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
 
     const isPrivate = data.isPrivate ? 1 : 0;
     const expiresAt = expiry(data);
-    if (pg && expiresAt) return message('Timed channels are not available on this server yet');
     const position = yield* structure.nextPosition(tx, parent.id);
     const category = yield normalizeCategory(tx, data.category);
     const { id } = yield* structure.insertChannel(tx, {

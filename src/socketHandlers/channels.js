@@ -2,11 +2,9 @@
 
 const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
 const { removeChannelMember } = require('../channelMemberRemoval');
-
 const { reachableChannel } = require('./channelAccess');
-const registerChannelStructure = require('./channelStructure');
-const channelManagement = require('./channelManagement');
 const channelTypes = require('../channelTypes');
+const registerChannelStructure = require('./channelStructure');
 const directMessages = require('../db/directMessages');
 const {
   roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
@@ -540,8 +538,6 @@ module.exports = function register(socket, ctx) {
     emitOnlineUsers(code);
   });
 
-  channelManagement.registerChannelDeletion(socket, ctx, _audit);
-
   // ── Rename channel ──────────────────────────────────────
   socket.on('rename-channel', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -580,8 +576,7 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  channelManagement.registerSubChannelDeletion(socket, ctx, _audit);
-
+  // ── Channel feature toggles ─────────────────────────────
   socket.on('toggle-channel-permission', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
@@ -653,8 +648,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to toggle permission');
     }
   });
-
-  channelManagement.registerCleanupExemption(socket, ctx, auditChannel);
 
   socket.on('toggle-welcome-channel', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -841,8 +834,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to set voice bitrate');
     }
   });
-
-  channelManagement.registerChannelExpiry(socket, ctx, _canManageSettingsOf, auditChannel);
 
   // ── Role gate: who may open this channel, on top of membership ──
   socket.on('set-channel-role-gate', (data, callback) => {

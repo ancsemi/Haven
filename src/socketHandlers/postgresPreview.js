@@ -27,6 +27,8 @@ const { cleanEmojiFavorites } = require('../builtinEmojis');
 const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
 const { savePreference, deletePreference } = require('../db/userPreferences');
 const writeAudit = require('../db/postgres/audit');
+const { sweepExpiredChannels } = require('../db/channelDeletion');
+const { notifyExpiry } = require('./channelManagement');
 const registerChannelStructure = require('./channelStructure');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
@@ -77,6 +79,25 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     }
     return sockets.filter(s => allowed.get(s.user.id) === s.user.pwv).map(s => s.id);
   }
+
+  function forgetRoom(code) {
+    for (const [id, viewed] of viewers) {
+      if (viewed !== code) continue;
+      const socket = io.sockets.sockets.get(id);
+      if (socket?.currentChannel === code) socket.currentChannel = null;
+      viewers.delete(id);
+    }
+    io.in('channel:' + code).socketsLeave('channel:' + code);
+  }
+
+  let activeSweep;
+  const expiryTimer = setInterval(() => {
+    if (activeSweep) return;
+    activeSweep = sweepExpiredChannels(db, result => notifyExpiry({ io, forgetRoom, broadcastChannelLists }, result), roomAudience)
+      .catch(err => console.warn('[postgres-preview] channel expiry failed:', err.code || err.message))
+      .finally(() => { activeSweep = null; });
+  }, 60000);
+  expiryTimer.unref();
 
   const floods = new Map();
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
@@ -470,7 +491,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerRoleViews(socket, on, db, permissions);
     registerChannelSettings(socket, on);
     registerChannelStructure(socket, {
-      io, db, broadcastChannelLists, generateChannelCode, roomAudience,
+      io, db, broadcastChannelLists, generateChannelCode, roomAudience, forgetRoom,
       creationTopicRefusal: posting.creationTopicRefusal,
     }, on);
     registerModCases(socket, moderation, on);
@@ -507,7 +528,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   return {
     state: { channelUsers: viewers }, activity: null,
     logAudit, broadcastChannelLists,
-    close: () => { viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close(); },
+    close: async () => {
+      clearInterval(expiryTimer);
+      await activeSweep;
+      viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close();
+    },
   };
 }
 
