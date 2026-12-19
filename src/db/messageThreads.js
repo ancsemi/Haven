@@ -9,7 +9,7 @@ function threadHistoryVisible(alias) {
 
 function threadParent(db, parentId, { channelId, sending = false } = {}) {
   const scope = channelId === undefined ? '' : `AND m.channel_id = ? AND m.thread_id IS NULL AND ${threadHistoryVisible('m')}`;
-  const lock = db.kind === 'postgres' ? (sending ? 'FOR NO KEY UPDATE OF m' : 'FOR SHARE OF m') : '';
+  const lock = db.sql.lock(sending ? 'noKeyUpdate' : 'share', 'm');
   return db.prepare(`
     SELECT m.id, m.user_id, m.content, m.created_at, m.channel_id, m.thread_id, m.closed,
            c.is_forum, c.code AS channel_code, c.is_dm, m.is_webhook, m.webhook_username, m.imported_from,

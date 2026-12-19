@@ -218,6 +218,7 @@ _showServerMuteMenu(e, { own = false, url = null } = {}) {
     items.push(item('mentions', `@ ${t('mute.mute_except_mentions')}`, current === 'mentions'));
     if (current !== 'off') items.push(item('off', `🔔 ${t('mute.unmute_server')}`, false));
   }
+  if (!own) items.push('<hr class="channel-ctx-sep">', `<button class="channel-ctx-item danger" data-act="remove">🗑️ ${esc(t('mute.remove_server'))}</button>`);
   const menu = document.createElement('div');
   menu.id = 'server-mute-menu';
   menu.className = 'channel-ctx-menu';
@@ -236,6 +237,7 @@ _showServerMuteMenu(e, { own = false, url = null } = {}) {
     if (!act) return;
     close();
     if (act === 'edit') { this._editServer(url); return; }
+    if (act === 'remove') { this._removeServerFromBar(url); return; }
     if (own) { this._setServerMute(act); return; }
     desktop.set(origin, act === 'off' ? null : act)
       .then(() => this._refreshDesktopMutes())

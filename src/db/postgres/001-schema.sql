@@ -173,7 +173,7 @@ CREATE TABLE "channels" (
   "parent_channel_id" BIGINT DEFAULT NULL,
   "position" BIGINT DEFAULT 0,
   "is_private" BIGINT DEFAULT 0,
-  "expires_at" TIMESTAMP(0) WITHOUT TIME ZONE DEFAULT NULL,
+  "expires_at" TIMESTAMP(3) WITHOUT TIME ZONE DEFAULT NULL,
   "is_temp_voice" BIGINT DEFAULT 0,
   "streams_enabled" BIGINT DEFAULT 1,
   "music_enabled" BIGINT DEFAULT 1,
@@ -800,6 +800,13 @@ CREATE TABLE "user_connections" (
   PRIMARY KEY ("user_id", "provider")
 );
 
+CREATE TABLE "session_activity" (
+  "token_key" TEXT NOT NULL,
+  "user_id" BIGINT NOT NULL,
+  "last_seen" BIGINT NOT NULL,
+  PRIMARY KEY ("token_key")
+);
+
 CREATE TABLE "user_ips" (
   "user_id" BIGINT NOT NULL,
   "ip" TEXT NOT NULL,
@@ -1139,6 +1146,8 @@ ALTER TABLE "user_channel_prefs" ADD CONSTRAINT "user_channel_prefs_fk_0" FOREIG
 
 ALTER TABLE "user_connections" ADD CONSTRAINT "user_connections_fk_0" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
+ALTER TABLE "session_activity" ADD CONSTRAINT "session_activity_fk_0" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
+
 ALTER TABLE "user_ips" ADD CONSTRAINT "user_ips_fk_0" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
 ALTER TABLE "user_nicknames" ADD CONSTRAINT "user_nicknames_fk_0" FOREIGN KEY ("target_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
@@ -1293,6 +1302,8 @@ CREATE INDEX idx_user_channel_prefs_user ON user_channel_prefs(user_id);
 CREATE INDEX idx_user_connections_provider ON user_connections(provider);
 
 CREATE INDEX idx_user_ips_last_seen ON user_ips(user_id, last_seen);
+
+CREATE INDEX idx_session_activity_user ON session_activity(user_id);
 
 CREATE INDEX idx_user_personas_user ON user_personas(user_id);
 

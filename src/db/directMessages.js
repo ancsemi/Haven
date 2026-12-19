@@ -21,9 +21,7 @@ function existing(db, userId, targetId) {
 }
 
 function recentCount(db, userId) {
-  const hourAgo = db.kind === 'postgres'
-    ? "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 hour'"
-    : "datetime('now', '-1 hour')";
+  const hourAgo = db.sql.ago(1, 'hours');
   return db.prepare(`
     SELECT COUNT(*) AS n FROM channels
     WHERE created_by = ? AND is_dm = 1 AND COALESCE(is_group, 0) = 0 AND COALESCE(is_self_dm, 0) = 0

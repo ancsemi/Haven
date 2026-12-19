@@ -989,6 +989,10 @@
       "value": "0"
     },
     {
+      "key": "idle_signout_hours",
+      "value": "0"
+    },
+    {
       "key": "published_themes",
       "value": "[]"
     },

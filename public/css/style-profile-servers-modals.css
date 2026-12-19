@@ -247,15 +247,17 @@
   color: var(--danger-text);
   font-size: 0.75rem;
   line-height: 1;
-  display: none;
+  display: flex;
+  visibility: hidden;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   border: 1px solid var(--bg-secondary);
   padding: 0;
+  transition: visibility 0s;
 }
 
-.server-icon.remote:hover .server-remove { display: flex; }
+.server-icon.remote:hover .server-remove { visibility: visible; transition: visibility 0s linear 0.5s; }
 
 /* Server bar drag-and-drop reordering */
 .server-icon.remote[draggable="true"] { cursor: grab; }

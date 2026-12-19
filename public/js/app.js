@@ -23,7 +23,7 @@ import SettingsMethods from './modules/app-settings.js?v=4.32.7802';
 import AdminControlMethods from './modules/app-admin-controls.js?v=4.27.52';
 import AdminReauthMethods from './modules/app-admin-reauth.js?v=4.23.8';
 import ExtensionUpdateMethods from './modules/app-extension-updates.js?v=4.17.18';
-import ServerBarMethods from './modules/app-server-bar.js?v=4.32.8';
+import ServerBarMethods from './modules/app-server-bar.js?v=4.32.9';
 import MobileMethods from './modules/app-mobile.js?v=4.29.50';
 import MediaMethods    from './modules/app-media.js?v=4.31.790';
 import ImageZoomMethods from './modules/app-image-zoom.js?v=4.25.20';
@@ -33,10 +33,11 @@ import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
 import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
 import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.33.7926';
-import AttentionMethods from './modules/app-attention.js?v=4.33.7927';
+import AttentionMethods from './modules/app-attention.js?v=4.33.7929';
+import VoiceCueSoundMethods from './modules/app-voice-cue-sounds.js?v=4.33.7928';
 import AppearanceMethods from './modules/app-appearance.js?v=4.33.7910';
 import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
-import SoundMethods from './modules/app-sounds.js?v=4.25.23';
+import SoundMethods from './modules/app-sounds.js?v=4.33.7928';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
@@ -72,7 +73,7 @@ import MessageContentMethods from './modules/app-message-content.js?v=4.33.7922'
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
 import ThreadMethods from './modules/app-threads.js?v=4.32.7700';
-import AdminMethods    from './modules/app-admin.js?v=4.32.7600';
+import AdminMethods    from './modules/app-admin.js?v=4.32.7601';
 import BrandingMethods from './modules/app-branding.js?v=4.33.7921';
 import MembersAdminMethods from './modules/app-members-admin.js?v=4.31.7401';
 import AutocompleteMethods from './modules/app-autocomplete.js?v=4.32.7704';
@@ -108,7 +109,7 @@ import ModCaseMethods from './modules/app-mod-cases.js?v=4.32.7600';
 import BlockedNameMethods from './modules/app-blocked-names.js?v=4.29.15';
 import CallSettingsMethods from './modules/app-call-settings.js?v=4.29.77';
 import MasterVolumeMethods from './modules/app-master-volume.js?v=4.29.71';
-import ServerMuteMethods from './modules/app-server-mute.js?v=4.24.25';
+import ServerMuteMethods from './modules/app-server-mute.js?v=4.24.26';
 import DmReceiptMethods from './modules/app-dm-receipts.js?v=4.33.7913';
 import ForumUnreadMethods from './modules/app-forum-unread.js?v=4.21.3';
 import ThreadUnreadMethods from './modules/app-thread-unread.js?v=4.31.2';
@@ -451,6 +452,7 @@ class HavenApp {
     this._setupServerBar();
     this._applyGuestMode(); // (#5381) hide DM UI / lock down features for guests
     this._setupNotifications();
+    this._setupVoiceCueSounds();
     this._setupMasterVolume();
     this._setupPushNotifications();
     this._resyncDesktopBadgeOnFocus?.();
@@ -633,6 +635,7 @@ class HavenApp {
 Object.assign(HavenApp.prototype,
   SocketMethods,
   AttentionMethods,
+  VoiceCueSoundMethods,
   EmojiChooseMethods,
   SocketChannelMethods,
   SocketEventMethods,

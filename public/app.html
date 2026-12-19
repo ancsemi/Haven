@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Haven</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.33.7926">
+  <link rel="stylesheet" href="/css/style.css?v=4.33.7928">
   <script src="/js/theme-compat.js?v=4.24.18"></script>
   <script src="/js/theme-init.js?v=4.27.771"></script>
 </head>
@@ -2396,6 +2396,42 @@
               <option value="none">None</option>
             </select>
           </label>
+          <div class="notif-divider"></div>
+          <label class="volume-row">
+            <span data-i18n="settings.sounds_section.cue_vol">Mute Cue Vol</span>
+            <input type="range" id="notif-cue-volume" min="0" max="100" value="50" class="slider-sm">
+          </label>
+          <label class="select-row">
+            <span data-i18n="settings.sounds_section.mic_muted">Mic Muted</span>
+            <select id="notif-mute-sound">
+              <option value="mute_on">Classic</option>
+              <option value="beep">Beep</option>
+              <option value="click">Click</option>
+              <option value="blip">Blip</option>
+              <option value="drop">Drop</option>
+              <option value="ping">Ping</option>
+              <option value="chime">Chime</option>
+              <option value="bell">Bell</option>
+              <option value="alert">Alert</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <label class="select-row">
+            <span data-i18n="settings.sounds_section.mic_unmuted">Mic Unmuted</span>
+            <select id="notif-unmute-sound">
+              <option value="mute_off">Classic</option>
+              <option value="beep">Beep</option>
+              <option value="click">Click</option>
+              <option value="blip">Blip</option>
+              <option value="drop">Drop</option>
+              <option value="ping">Ping</option>
+              <option value="chime">Chime</option>
+              <option value="bell">Bell</option>
+              <option value="alert">Alert</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <small class="settings-hint" style="display:block;margin-bottom:6px" data-i18n="settings.sounds_section.mic_cue_hint">Played when you mute or unmute your microphone. Beep and Click are the easiest to hear over a game. Uploaded sounds from the Sound Manager can be picked too.</small>
           <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
             <button class="btn-sm btn-full btn-accent" id="open-sound-manager-user-btn">🎵 <span data-i18n="settings.sounds_section.sound_manager_btn">Sound Manager</span></button>
             <small class="settings-hint" style="display:block;margin-top:4px" data-i18n="settings.sounds_section.sound_manager_hint">Browse sounds, assign to events, set hotkeys</small>
@@ -3454,6 +3490,19 @@
             </select>
           </label>
           <small class="settings-hint" data-i18n="settings.admin.session_duration_hint">How long a login token stays valid before users must sign in again. "Never expire" keeps users logged in until they hit Logout or change their password. Applies to new logins only; existing tokens keep their original expiry until they expire or rotate.</small>
+          <label class="select-row" style="margin-top:6px">
+            <span data-i18n="settings.admin.idle_signout">Sign in again after time away</span>
+            <select id="idle-signout-hours" class="settings-select">
+              <option value="0" data-i18n="settings.admin.idle_signout_off">Off</option>
+              <option value="1" data-i18n="settings.admin.idle_signout_1_hour">1 hour</option>
+              <option value="4" data-i18n="settings.admin.idle_signout_4_hours">4 hours</option>
+              <option value="12" data-i18n="settings.admin.idle_signout_12_hours">12 hours</option>
+              <option value="24" data-i18n="settings.admin.idle_signout_1_day">1 day</option>
+              <option value="72" data-i18n="settings.admin.idle_signout_3_days">3 days</option>
+              <option value="168" data-i18n="settings.admin.idle_signout_7_days">7 days</option>
+            </select>
+          </label>
+          <small class="settings-hint" data-i18n="settings.admin.idle_signout_hint">A device that stays disconnected from this server for longer than this must sign in again, even if its login session has not run out. It protects a lost or stolen phone. Each device is counted on its own, and time the server is down counts as time away.</small>
 
 
           <!-- (#12) SSO / OIDC -->
@@ -5813,7 +5862,7 @@
   </div>
   <script src="/js/theme.js?v=4.33.7925"></script>
   <script src="/js/theme-gallery.js?v=4.26.1"></script>
-  <script src="/js/notifications.js?v=4.23.7"></script>
+  <script src="/js/notifications.js?v=4.33.7928"></script>
   <script src="/js/servers.js?v=4.32.9"></script>
   <script src="/js/video-stall.js?v=4.31.0"></script>
   <script src="/js/voice-relay.js?v=4.31.0"></script>
@@ -5828,7 +5877,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.33.7927"></script>
+  <script type="module" src="/js/app.js?v=4.33.7931"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

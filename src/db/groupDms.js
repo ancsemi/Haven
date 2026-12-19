@@ -8,7 +8,7 @@ const marks = ids => ids.map(() => '?').join(',');
 
 function channel(tx, code, { groupOnly = false, lock = false } = {}) {
   if (typeof code !== 'string') return null;
-  const lockRow = lock && tx.kind === 'postgres' ? ' FOR UPDATE' : '';
+  const lockRow = lock ? tx.sql.lock('update') : '';
   return tx.prepare(`SELECT id, code, name, is_group, created_by, key_epoch FROM channels
     WHERE code = ? AND is_dm = 1${groupOnly ? ' AND is_group = 1' : ''}${lockRow}`).get(code.trim());
 }
@@ -65,7 +65,7 @@ function listInvites(db, userId) {
 }
 
 function eligibleUsers(tx, ids) {
-  const lock = tx.kind === 'postgres' ? ' FOR SHARE OF u' : '';
+  const lock = tx.sql.lock('share', 'u');
   return tx.prepare(`SELECT u.id, u.public_key, u.signing_key, u.is_guest, COALESCE(u.display_name, u.username) AS username
     FROM users u LEFT JOIN bans b ON b.user_id = u.id WHERE u.id IN (${marks(ids)}) AND b.id IS NULL ORDER BY u.id${lock}`).all(...ids);
 }

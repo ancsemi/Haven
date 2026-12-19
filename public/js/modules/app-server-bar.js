@@ -387,6 +387,14 @@ async _removeServerByUser(url, name, done) {
   }).catch((err) => { console.warn('[Desktop] could not remove from server history', err); });
 },
 
+_removeServerFromBar(url) {
+  this._removeServerByUser(url, this.serverManager.servers.find(s => s.url === url)?.name || url, () => {
+    this._renderServerBar();
+    this._showToast(t('toasts.server_removed'), 'success');
+    this._pushServerListToServer();
+  });
+},
+
 _autoPullServerIcon(url) {
   const status = this.serverManager.statusCache.get(url);
   if (status && status.icon) {
@@ -801,12 +809,7 @@ _renderServerBar() {
     el.addEventListener('click', (e) => {
       if (e.target.classList.contains('server-remove')) {
         e.stopPropagation();
-        const serverName = el.getAttribute('title')?.split('\n')[0] || el.dataset.url;
-        this._removeServerByUser(el.dataset.url, serverName, () => {
-          this._renderServerBar();
-          this._showToast(t('toasts.server_removed'), 'success');
-          this._pushServerListToServer();
-        });
+        this._removeServerFromBar(el.dataset.url);
         return;
       }
       if (window.havenDesktop?.switchServer) {

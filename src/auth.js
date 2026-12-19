@@ -12,6 +12,7 @@ const https = require('https');
 const http = require('http');
 const { agentFor } = require('./outboundProxy');
 const { safeStringEqual } = require('./safeEqual');
+const idleSignout = require('./idleSignout');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -210,7 +211,7 @@ setInterval(() => {
     if (fresh.length === 0) rateLimitStore.delete(ip);
     else rateLimitStore.set(ip, fresh);
   }
-}, 30 * 60 * 1000);
+}, 30 * 60 * 1000).unref?.();
 
 // ── Global registration velocity limiter (opt-in) ───────
 // Caps how many new accounts can be created server-wide per rolling hour, to
@@ -1628,6 +1629,7 @@ function verifyToken(token, opts = {}) {
       if (current === 'gone' || current === 'error') return null;
       if (current !== null && (decoded.pwv || 1) !== current) return null;
     }
+    if (!idleSignout.allowedSync(getDb(), token, decoded)) return null;
     return decoded;
   } catch {
     return null;
@@ -1651,6 +1653,7 @@ async function verifyTokenAsync(token, opts = {}) {
       }
       if (!row || row.bot_disabled || (decoded.pwv || 1) !== (row.password_version || 1)) return null;
     }
+    if (!await idleSignout.allowed(getDb(), token, decoded)) return null;
     return decoded;
   } catch {
     return null; // a bad or expired token: an everyday answer, not worth a log
@@ -2022,7 +2025,7 @@ setInterval(() => {
     if (fresh.length === 0) ssoRateLimitStore.delete(ip);
     else ssoRateLimitStore.set(ip, fresh);
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref?.();
 
 // GET /api/auth/SSO?authCode=X: Consent/authorize page
 // The user must be logged in (valid JWT in localStorage). The page is client-rendered

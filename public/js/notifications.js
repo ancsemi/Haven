@@ -23,6 +23,9 @@ class NotificationManager {
     this.replyVolume = this._loadPref('haven_notif_reply_volume', 0.8);
     this.joinVolume = this._loadPref('haven_notif_join_volume', 0.8);
     this.leaveVolume = this._loadPref('haven_notif_leave_volume', 0.8);
+    // Mute, unmute and deafen cues have their own level; until it is set
+    // they play at the general volume, as they always did.
+    this.cueVolume = this._loadPref('haven_notif_cue_volume', this.volume);
     this.sounds = {
       // A pick saved before #5757 went under the 'message' key, which nothing
       // read back; it still counts until a new pick is saved.
@@ -33,6 +36,10 @@ class NotificationManager {
       join: this._loadPref('haven_notif_join_sound', 'chime'),
       leave: this._loadPref('haven_notif_leave_sound', 'drop'),
       announcement: this._loadPref('haven_notif_announcement_sound', 'announcement'),
+      // The cue for muting and unmuting your microphone: the classic soft
+      // tones unless another sound (built-in or uploaded) is picked.
+      mute: this._loadPref('haven_notif_mute_sound', 'mute_on'),
+      unmute: this._loadPref('haven_notif_unmute_sound', 'mute_off'),
     };
     this._audioCache = {}; // cache Audio objects for custom sounds
   }
@@ -118,6 +125,9 @@ class NotificationManager {
   voice_join() { this._playTone([440, 554, 659], [0.08, 0.08, 0.14], 'sine'); }
   voice_leave(){ this._playTone([659, 554, 440], [0.08, 0.08, 0.14], 'triangle'); }
   stream_start() { this._playTone([523, 784, 1047], [0.06, 0.06, 0.12], 'sine'); }
+  // Sharper cues that cut through a game or music, for mute and unmute.
+  beep()  { this._playTone([1000], [0.14], 'square'); }
+  click() { this._playTone([1800, 900], [0.03, 0.05], 'square'); }
 
   // ── Custom Sound File Playback ──────────────────────────
 
@@ -175,6 +185,10 @@ class NotificationManager {
 
     const sound = this.sounds[event];
     if (!sound || sound === 'none') return;
+    if (event === 'mute' || event === 'unmute') {
+      this._playCue(sound);
+      return;
+    }
 
     // Use per-event volume if set
     const origVol = this.volume;
@@ -188,12 +202,17 @@ class NotificationManager {
       this.volume = this.leaveVolume;
     }
 
-    // Custom uploaded sound (format: "custom:soundname")
+    this._playSound(sound);
+    this.volume = origVol;
+  }
+
+  // A sound by name: a built-in tone, or an uploaded one ("custom:name").
+  _playSound(sound) {
     if (sound.startsWith('custom:')) {
       const name = sound.substring(7);
       // Look up URL from any notification select, or from app's custom sounds cache
       let url = null;
-      const selIds = ['notif-msg-sound', 'notif-sent-sound', 'notif-mention-sound', 'notif-reply-sound', 'notif-join-sound', 'notif-leave-sound'];
+      const selIds = ['notif-msg-sound', 'notif-sent-sound', 'notif-mention-sound', 'notif-reply-sound', 'notif-join-sound', 'notif-leave-sound', 'notif-mute-sound', 'notif-unmute-sound'];
       for (const id of selIds) {
         const sel = document.getElementById(id);
         if (!sel) continue;
@@ -206,20 +225,29 @@ class NotificationManager {
         if (cs) url = cs.url;
       }
       if (url) this._playFile(url);
-      this.volume = origVol;
       return;
     }
-
     // Built-in synth or AIM sound
     if (typeof this[sound] === 'function') this[sound]();
+  }
 
+  // A mute, unmute or deafen cue, at the cue volume.
+  _playCue(sound) {
+    if (!sound || sound === 'none') return;
+    const origVol = this.volume;
+    this.volume = this.cueVolume;
+    this._playSound(sound);
     this.volume = origVol;
   }
 
   /** Play a named tone directly (bypasses event→sound mapping). Used for UI cues. */
   playDirect(toneName) {
+    const cue = /^(mute|deafen)_(on|off)$/.test(toneName);
+    if (cue && !this.voiceActionCuesEnabled) return;
+    // Muting and unmuting play the sound picked for them (Settings > Sounds).
+    if (toneName === 'mute_on' || toneName === 'mute_off') return this._playCue(this.sounds[toneName === 'mute_on' ? 'mute' : 'unmute']);
+    if (cue) return this._playCue(toneName);
     if (this._level() <= 0) return;
-    if (/^(mute|deafen)_(on|off)$/.test(toneName) && !this.voiceActionCuesEnabled) return;
     if (typeof this[toneName] === 'function') this[toneName]();
   }
 
@@ -276,6 +304,11 @@ class NotificationManager {
   setJoinVolume(val) {
     this.joinVolume = Math.max(0, Math.min(1, val));
     this._savePref('haven_notif_join_volume', this.joinVolume);
+  }
+
+  setCueVolume(val) {
+    this.cueVolume = Math.max(0, Math.min(1, val));
+    this._savePref('haven_notif_cue_volume', this.cueVolume);
   }
 
   setLeaveVolume(val) {

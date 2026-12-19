@@ -34,9 +34,10 @@ function voteTarget(db, messageId) {
     FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`).get(messageId);
 }
 
-// Where a message sits: its channel, and the topic it replies to, if any.
+// Where a message sits: its channel, the topic it replies to, if any, and
+// the message it answers.
 function messagePlace(db, messageId) {
-  return db.prepare('SELECT thread_id, channel_id FROM messages WHERE id = ?').get(messageId);
+  return db.prepare('SELECT thread_id, channel_id, reply_to FROM messages WHERE id = ?').get(messageId);
 }
 
 // t is the reply, p the topic: is t part of the blog post (src/forumBlog.js)?
@@ -68,6 +69,22 @@ function blogSettings(db, channelId) {
 function topicChannel(db, topicId) {
   return db.prepare(`SELECT c.id, c.code, c.is_forum, c.role_gate FROM messages m JOIN channels c ON c.id = m.channel_id
     WHERE m.id = ? AND m.thread_id IS NULL`).get(topicId);
+}
+
+// A message in this channel with the forum's tags, for set-topic-meta. On
+// PostgreSQL the message is locked for the update; the caller has already
+// locked the channel and the membership, in that order.
+function topicForMeta(db, channelId, messageId) {
+  const lock = db.kind === 'postgres' ? 'FOR NO KEY UPDATE OF m' : '';
+  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, c.forum_tags
+    FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.channel_id = ? ${lock}`).get(messageId, channelId);
+}
+
+// Title and tags are always replaced. Closed and NSFW change only when
+// given (not null), so an older client leaves them alone.
+function setTopicMeta(db, messageId, { title, tags, closed, nsfw }) {
+  return db.prepare(`UPDATE messages SET title = ?, tags = ?, closed = COALESCE(?, closed), nsfw = COALESCE(?, nsfw)
+    WHERE id = ? RETURNING closed, nsfw`).get(title, tags, closed, nsfw, messageId);
 }
 
 function muteTopic(db, userId, topicId) {
@@ -178,6 +195,6 @@ function blogCommentCounts(db, ids) {
 
 module.exports = {
   voteTotals, saveVote, clearVote, setForumVotesMode,
-  voteTarget, messagePlace, isBlogPart, topicChannel, muteTopic, unmuteTopic,
+  voteTarget, messagePlace, isBlogPart, topicChannel, topicForMeta, setTopicMeta, muteTopic, unmuteTopic,
   blogPartIds, blogSettings, topicPage, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
 };

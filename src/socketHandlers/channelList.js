@@ -4,6 +4,7 @@
 // get-channels uses the async list; SQLite's membership repair stays in its
 // original synchronous block until async transactions cover those writes.
 
+const { utcStamp } = require('./helpers');
 const { groupHistoryFloor, groupHistoryFloorAsync } = require('../groupHistory');
 const forumUnread = require('../forumUnread');
 const { unreadMentionsQuery } = require('../mentionFilter');
@@ -584,6 +585,7 @@ module.exports = function createChannelLists({ db, userHasPermission, roleGateAl
     }
 
     for (const ch of channels) {
+      if (ch.expires_at) ch.expires_at = new Date(utcStamp(ch.expires_at)).toISOString();
       // DM channels route by code internally but the code is a pure implementation
       // detail. Never expose it as a copyable value: strip all code-related fields
       // so no client surface can accidentally reveal or share it.
