@@ -7,8 +7,8 @@
 // Haven's page "showing" behind the lock screen, and then marked everything
 // read while it sat in a pocket, so the computer's notifications and unread
 // badges vanished before anyone saw them. On a phone it therefore also takes
-// a touch, scroll or key press in the last two minutes. Haven Desktop also
-// needs its window focused, since it keeps drawing while covered.
+// a touch, scroll or key press in the last two minutes. Elsewhere the window
+// has to have focus: one sitting behind another window is not being read.
 
 // How long a phone counts as looked at after its last touch.
 const PHONE_LOOK_MS = 2 * 60 * 1000;
@@ -25,9 +25,12 @@ _isPhoneDevice() {
 
 _isActivelyViewing() {
   if (document.hidden) return false;
-  if (window.havenDesktop?.pageFocusFollowsWindow && !document.hasFocus()) return false;
   if (this._isPhoneDevice()) return Date.now() - (this._lastInputAt || 0) < PHONE_LOOK_MS;
-  return true;
+  // A window behind another one, or minimised, is not being read, so the
+  // open chat still notifies (#6036). Desktop versions before 1.4.38 did not
+  // hand focus to the page, so there focus says nothing.
+  if (window.havenDesktop && !window.havenDesktop.pageFocusFollowsWindow) return true;
+  return document.hasFocus();
 },
 
 // Tell the server whether this device is being looked at, when that changes
