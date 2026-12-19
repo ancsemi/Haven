@@ -2,6 +2,11 @@
 
 const { isString, sanitizeText } = require('../socketHandlers/helpers');
 
+function roomCode(raw) {
+  const code = typeof raw === 'string' ? raw.trim() : '';
+  return /^[a-f0-9]{8}$/i.test(code) ? code : null;
+}
+
 function roomForSettings(db, code, columns = '*') {
   return db.prepare(`SELECT ${columns} FROM channels WHERE code = ? AND is_dm = 0${db.sql.lock('noKeyUpdate')}`).get(code);
 }
@@ -60,6 +65,6 @@ function roomPositionUpdate(db) {
 }
 
 module.exports = {
-  roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
+  roomCode, roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
   roomsForReorder, roomPositionUpdate,
 };

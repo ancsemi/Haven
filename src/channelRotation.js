@@ -1,5 +1,7 @@
 'use strict';
 
+const { deleteChannelRows } = require('./db/channelDeletion');
+const { transactionSteps } = require('./db/transactionSteps');
 const { protectedCount, keepChannel } = require('./protectedMessages');
 
 function persistChannelCodeRotation(db, channelId, oldCode, newCode) {
@@ -120,13 +122,7 @@ function createTempChannelDeleteCallback({ db, io, state, channelId, log = conso
         io.to(`channel:${code}`).emit('channel-messages-cleared', { code, reason: 'auto-clear' });
         return false;
       }
-      db.transaction(() => {
-        db.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)').run(channel.id);
-        db.prepare('DELETE FROM pinned_messages WHERE channel_id = ?').run(channel.id);
-        db.prepare('DELETE FROM messages WHERE channel_id = ?').run(channel.id);
-        db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(channel.id);
-        db.prepare('DELETE FROM channels WHERE id = ?').run(channel.id);
-      })();
+      transactionSteps(db, tx => deleteChannelRows(tx, channel.id));
       state.botAudioManager?.stopChannel(code, 'channel-deleted');
       clearChannelRuntimeState(state, code);
       const audience = typeof io.except === 'function' ? io.except('bot-sockets') : io;
