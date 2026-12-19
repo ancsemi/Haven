@@ -472,6 +472,8 @@ _applyServerSettings() {
       // admin picks something else. (#5391)
       sessionDur.value = this.serverSettings.session_duration_days ?? '0';
     }
+    const idleSignout = document.getElementById('idle-signout-hours');
+    if (idleSignout) idleSignout.value = this.serverSettings.idle_signout_hours ?? '0';
     const maxMsgChars = document.getElementById('max-message-chars');
     if (maxMsgChars) {
       maxMsgChars.value = this.serverSettings.max_message_chars || '2000';
@@ -976,6 +978,7 @@ _snapshotAdminSettings() {
     max_poll_options: this.serverSettings.max_poll_options || '10',
     blocked_upload_extensions: this.serverSettings.blocked_upload_extensions || '',
     session_duration_days: this.serverSettings.session_duration_days || '7',
+    idle_signout_hours: this.serverSettings.idle_signout_hours || '0',
     max_message_chars: this.serverSettings.max_message_chars || '2000',
     auto_away_visible_minutes: this.serverSettings.auto_away_visible_minutes || '5',
     auto_away_hidden_minutes: this.serverSettings.auto_away_hidden_minutes || '2',
@@ -1217,6 +1220,12 @@ _saveAdminSettings() {
     changed = true;
   }
 
+  const idleSignoutHours = String(Math.max(0, Math.min(8760, parseInt(document.getElementById('idle-signout-hours')?.value) || 0)));
+  if (idleSignoutHours !== (snap.idle_signout_hours ?? '0')) {
+    this.socket.emit('update-server-setting', { key: 'idle_signout_hours', value: idleSignoutHours });
+    changed = true;
+  }
+
   const maxMsgChars = String(Math.max(200, Math.min(100000, parseInt(document.getElementById('max-message-chars')?.value) || 2000)));
   if (maxMsgChars !== (snap.max_message_chars || '2000')) {
     this.socket.emit('update-server-setting', { key: 'max_message_chars', value: maxMsgChars });
@@ -1454,6 +1463,8 @@ _cancelAdminSettings() {
     if (but) but.value = (snap.blocked_upload_extensions || '').split(',').filter(Boolean).join(', ');
     const sdd = document.getElementById('session-duration-days');
     if (sdd) sdd.value = snap.session_duration_days ?? '0';
+    const iso = document.getElementById('idle-signout-hours');
+    if (iso) iso.value = snap.idle_signout_hours ?? '0';
     const mmc = document.getElementById('max-message-chars');
     if (mmc) mmc.value = snap.max_message_chars || '2000';
     const uba = document.getElementById('update-banner-admin-only');

@@ -12,6 +12,7 @@ const https = require('https');
 const http = require('http');
 const { agentFor } = require('./outboundProxy');
 const { safeStringEqual } = require('./safeEqual');
+const idleSignout = require('./idleSignout');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -1628,6 +1629,7 @@ function verifyToken(token, opts = {}) {
       if (current === 'gone' || current === 'error') return null;
       if (current !== null && (decoded.pwv || 1) !== current) return null;
     }
+    if (!idleSignout.allowedSync(getDb(), token, decoded)) return null;
     return decoded;
   } catch {
     return null;
@@ -1651,6 +1653,7 @@ async function verifyTokenAsync(token, opts = {}) {
       }
       if (!row || row.bot_disabled || (decoded.pwv || 1) !== (row.password_version || 1)) return null;
     }
+    if (!await idleSignout.allowed(getDb(), token, decoded)) return null;
     return decoded;
   } catch {
     return null; // a bad or expired token: an everyday answer, not worth a log
