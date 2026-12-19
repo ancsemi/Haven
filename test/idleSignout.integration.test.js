@@ -87,3 +87,12 @@ test('turning the limit on cannot sign out a bot or webhook token', async () => 
   assert.strictEqual(idle.limitOf({ value: '8761' }), 0);
   assert.strictEqual(idle.limitOf({ value: '1' }), HOUR);
 });
+test('the synchronous check does not refuse a session it cannot read on PostgreSQL', async () => {
+  const idle = require('../src/idleSignout');
+  idle.forgetLimit();
+  const row = (sql) => (sql.includes('server_settings') ? { value: '1' } : { last_seen: Date.now() });
+  const pg = { async: { prepare: (sql) => ({ get: async () => row(sql) }) }, prepare: (sql) => ({ get: () => Promise.resolve(row(sql)) }) };
+  assert.strictEqual(await idle.allowed(pg.async, 'tok', { id: 7, iat: Math.floor(Date.now() / 1000) }), true);
+  assert.strictEqual(idle.allowedSync(pg, 'tok', { id: 7, iat: 1 }), true);
+  idle.forgetLimit();
+});

@@ -29,7 +29,11 @@ function allowedSync(db, token, user, now = Date.now()) {
     if (isPromise(row)) return true;
     cache = { at: now, row };
   }
-  return !limitOf(cache.row) || within(cache.row, db.prepare(SEEN_SQL).get(keyOf(token)), user, now);
+  if (!limitOf(cache.row)) return true;
+  // PostgreSQL answers with a promise, which this synchronous check cannot
+  // read; verifyTokenAsync makes the real check there.
+  const seen = db.prepare(SEEN_SQL).get(keyOf(token));
+  return isPromise(seen) || within(cache.row, seen, user, now);
 }
 async function touch(db, token, userId, now = Date.now()) {
   await drv(db).prepare('INSERT INTO session_activity (token_key, user_id, last_seen) VALUES (?, ?, ?) ON CONFLICT(token_key) DO UPDATE SET last_seen = excluded.last_seen').run(keyOf(token), userId, now);
