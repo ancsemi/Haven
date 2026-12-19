@@ -10,8 +10,7 @@ const REPLY_CONTEXT_SELECT = `
   FROM messages m LEFT JOIN users u ON m.user_id = u.id`;
 
 function getActiveMute(db, userId) {
-  const now = db.kind === 'postgres' ? "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" : "datetime('now')";
-  return db.prepare(`SELECT expires_at FROM mutes WHERE user_id = ? AND expires_at > ${now}
+  return db.prepare(`SELECT expires_at FROM mutes WHERE user_id = ? AND expires_at > ${db.sql.now()}
     ORDER BY expires_at DESC LIMIT 1`).get(userId);
 }
 

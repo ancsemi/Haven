@@ -147,8 +147,7 @@ function cleanBirthday(value) {
 }
 
 function birthdayForUpdate(db, userId) {
-  const lock = db.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
-  return db.prepare('SELECT birthday, birthday_set_at, birthday_hide_year, birthday_hidden FROM users WHERE id = ?' + lock).get(userId);
+  return db.prepare('SELECT birthday, birthday_set_at, birthday_hide_year, birthday_hidden FROM users WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(userId);
 }
 
 function birthdayChange(row, data, birthday) {

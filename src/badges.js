@@ -266,8 +266,7 @@ function readBadgeInput(db, data, current = null) {
 // ── Reading ───────────────────────────────────────────────
 
 function getBadge(db, id) {
-  const lock = db.kind === 'postgres' ? ' FOR SHARE' : '';
-  return Number.isInteger(id) ? db.prepare('SELECT * FROM badges WHERE id = ?' + lock).get(id) : null;
+  return Number.isInteger(id) ? db.prepare('SELECT * FROM badges WHERE id = ?' + db.sql.lock('share')).get(id) : null;
 }
 
 function setBadgeHidden(db, userId, badgeId, hidden) {

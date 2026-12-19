@@ -14,6 +14,10 @@ const TYPES = ['warn', 'note', 'kick', 'mute', 'unmute', 'ban', 'unban'];
 // Points add up over this many days, then drop off.
 const POINTS_DAYS = 90;
 
+// The current UTC time to the second (db.sql.now()), kept for callers that
+// import it from here.
+const utcNow = db => db.sql.now();
+
 function ensureTable(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS mod_cases (
@@ -37,10 +41,6 @@ function ensureTable(db) {
 // Keep synchronous values for SQLite's moderation and auto-mod callers.
 function mapResult(db, result, project) {
   return db.kind === 'postgres' ? result.then(project) : project(result);
-}
-
-function utcNow(db) {
-  return db.kind === 'postgres' ? "date_trunc('second', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" : "datetime('now')";
 }
 
 function add(db, { userId, actor, type, reason = null, severity = 0, durationMinutes = null }) {
@@ -102,7 +102,7 @@ function list(db, userId, { forSelf = false } = {}) {
 }
 
 function points(db, userId) {
-  const cutoff = db.kind === 'postgres' ? `${utcNow(db)} - INTERVAL '${POINTS_DAYS} days'` : `datetime('now', '-${POINTS_DAYS} days')`;
+  const cutoff = db.sql.ago(POINTS_DAYS, 'days');
   const row = db.prepare(`SELECT COALESCE(SUM(severity), 0) AS n FROM mod_cases
     WHERE user_id = ? AND revoked_at IS NULL AND created_at > ${cutoff}`).get(userId);
   return mapResult(db, row, r => Number(r?.n || 0));
@@ -113,7 +113,7 @@ function get(db, id) {
 }
 
 function revoke(db, id, byName) {
-  const result = db.prepare(`UPDATE mod_cases SET revoked_at = ${utcNow(db)}, revoked_by = ? WHERE id = ? AND revoked_at IS NULL`)
+  const result = db.prepare(`UPDATE mod_cases SET revoked_at = ${db.sql.now()}, revoked_by = ? WHERE id = ? AND revoked_at IS NULL`)
     .run(String(byName || '').slice(0, 64) || null, id);
   return mapResult(db, result, r => r.changes > 0);
 }
@@ -125,7 +125,7 @@ function unseenWarnings(db, userId) {
 }
 
 function markSeen(db, userId, id) {
-  const updated = db.prepare(`UPDATE mod_cases SET seen_at = ${utcNow(db)} WHERE id = ? AND user_id = ? AND seen_at IS NULL`).run(id, userId);
+  const updated = db.prepare(`UPDATE mod_cases SET seen_at = ${db.sql.now()} WHERE id = ? AND user_id = ? AND seen_at IS NULL`).run(id, userId);
   if (db.kind === 'postgres') return updated;
 }
 
