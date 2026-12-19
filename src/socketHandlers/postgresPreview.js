@@ -10,7 +10,7 @@ const createChannelLists = require('./channelList');
 const { parseBorderTransform, profileLinksFromRow, utcStamp, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
-const { createPostgresPosting } = require('./postgresPosting');
+const { createPostgresPosting, postingSettings, checkText } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, emitThreadRead, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
@@ -49,7 +49,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
   });
   const registerChannelSettings = createPostgresChannelSettings({ io, db, permissions, broadcastChannelLists, logAudit });
-  const registerForum = createPostgresForum({ io, db, permissions, broadcastChannelLists });
+  const registerForum = createPostgresForum({
+    io, db, permissions, broadcastChannelLists, logAudit, postingChecks: { postingSettings, checkText },
+  });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -337,7 +339,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       const code = data?.code;
       if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return;
       const channel = await accessible(socket, code);
-      if (channel.is_group || channel.is_forum || (!channel.is_dm && socket.currentChannel !== code)) return;
+      if (channel.is_group || (!channel.is_dm && socket.currentChannel !== code)) return;
       const members = await channelMembers(db, channel, permissions);
       if (!members.some(member => member.id === socket.user.id)) return;
       const allowed = new Set(members.map(member => member.id));

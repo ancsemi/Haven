@@ -11,6 +11,7 @@ const { waitMessage } = require('./postingWait');
 const createPermissions = require('./asyncPermissions');
 const { REPLY_CONTEXT_SELECT, getActiveMute, muteNotice, insertMessage } = require('../db/messagePosting');
 const directMessages = require('../db/directMessages');
+const { pickTopicTags, topicTitle } = require('../forumTopics');
 
 const unavailable = 'This message feature is not available on this server yet';
 
@@ -203,12 +204,14 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
         FOR SHARE OF c, cm
       `).get(user.id, code);
       if (!channel) throw new Error('Not a member of this channel');
-      if (channel.is_group || channel.is_forum) throw new Error('This channel type is not available on this server yet');
+      if (channel.is_group) throw new Error('This channel type is not available on this server yet');
 
       const saved = await postingSettings(tx);
       let content = picked.content.trim();
+      // A top-level message in a forum is a topic, written in New Post.
       const size = sizeRefusal(picked.content, channel, {
         maxChars: parseInt(saved.max_message_chars, 10) || 2000, maxAttachments: saved.max_attachments,
+        forumTopic: !!channel.is_forum,
       });
       if (size) throw new Error(size);
 
@@ -220,6 +223,16 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       const permissions = createPermissions(tx);
       const level = await checkChannelPosting(tx, socket, channel, permissions, saved);
       if (level === null) return null;
+
+      // Forum topics carry a title, a pick of the forum's tags and the
+      // poster's NSFW mark. All three are ignored outside forums, so a stale
+      // client cannot tag chat.
+      let topic = null;
+      if (channel.is_forum) {
+        const title = topicTitle(data.title);
+        if (title) await checkText(tx, title, user, saved, { surface: 'message', effectiveLevel: level });
+        topic = { title, tags: pickTopicTags(channel.forum_tags, data.tags), nsfw: data.nsfw === true };
+      }
 
       let breakChain = 0;
       if (!channel.is_dm) {
@@ -248,12 +261,14 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       const row = await insertMessage(tx, {
         channelId: channel.id, userId: user.id, content, replyTo: reply?.id ?? null,
         silent: picked.silent ? 1 : 0, breakChain,
+        topicTitle: topic?.title ?? null, topicTags: topic?.tags.length ? JSON.stringify(topic.tags) : null, topicNsfw: topic?.nsfw ? 1 : 0,
       });
       const members = await channelMembers(tx, channel, permissions);
       return {
         slowKey, channelId: channel.id, memberIds: new Set(members.map(member => member.id)),
         message: {
           id: row.lastInsertRowid, content, created_at: utcStamp(row.created_at),
+          title: topic?.title || undefined, tags: topic?.tags.length ? topic.tags : undefined, nsfw: topic?.nsfw || undefined,
           username: user.displayName, user_id: user.id,
           avatar: user.avatar, avatar_shape: user.avatar_shape, border: user.border,
           borderTransform: user.borderTransform, animateProfile: user.animate_profile,
