@@ -1,0 +1,58 @@
+name: Tests
+
+# The whole test suite on every pull request to main, and on main itself.
+# PostgreSQL tests skip unless HAVEN_TEST_POSTGRES_URL is set, so this job
+# runs a PostgreSQL service and sets it: SQLite and PostgreSQL are both
+# tested in one run. Each PostgreSQL test makes and drops its own schema.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to the same pull request replaces the run still in progress.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test suite (SQLite and PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: haventest
+          POSTGRES_DB: haven_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d haven_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      HAVEN_TEST_POSTGRES_URL: postgres://postgres:haventest@127.0.0.1:5432/haven_test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      # The version the Docker image runs (Dockerfile).
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run tests
+        run: npm test
