@@ -607,6 +607,80 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       { content: 'on the addition', blog_comment: 0 }, { content: 'thanks', blog_comment: 1 },
     ]);
   });
+  await t.test('polls are created, voted on and shown in history as each member sees them', async st => {
+    const channel = await db.prepare("INSERT INTO channels (name, code) VALUES ('Polls', 'e0011001') RETURNING id, code").get();
+    st.after(() => db.prepare('DELETE FROM channels WHERE id = ?').run(channel.id));
+    const author = await fixtureAccount('PollAuthor');
+    const member = await fixtureAccount('PollVoter');
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?), (?, ?), (?, ?)')
+      .run(channel.id, author.id, channel.id, member.id, channel.id, adminAccount.user.id);
+    const [creator, voter, moderator] = (await Promise.all([connect(author.token), connect(member.token), connect(adminAccount.token)]))
+      .map(client => client.socket);
+    st.after(() => [creator, voter, moderator].forEach(client => client.disconnect()));
+    for (const client of [creator, voter, moderator]) await emit(client, 'enter-channel', 'online-users', { code: channel.code });
+    const update = (client, messageId, total) => packet(client, 'poll-updated', data => data.messageId === messageId && (total === undefined || data.totalVotes === total));
+    const cast = async (client, event, messageId, optionIndex, watcher = creator) => {
+      const seen = update(watcher, messageId);
+      client.emit(event, { messageId, optionIndex });
+      return seen;
+    };
+
+    // Blank answers and pictures that are not uploads here are dropped, and
+    // @everyone is defused for someone who may not ping everyone.
+    const { message: poll } = await emit(creator, 'send-message', 'new-message', { code: channel.code, content: 'before the poll' })
+      .then(() => emit(creator, 'create-poll', 'new-message', {
+        question: ' Lunch @everyone? ', options: ['Pizza', '  ', 'Tacos', 'Soup'],
+        images: ['/uploads/a.png', '/uploads/b.png', 'javascript:alert(1)', '/uploads/c.png'], columns: 3,
+      }));
+    assert.equal(poll.content, '📊 Poll: Lunch @​everyone?');
+    assert.deepEqual(poll.poll, {
+      question: 'Lunch @​everyone?', options: ['Pizza', 'Tacos', 'Soup'], multiVote: false, anonymous: false,
+      images: ['/uploads/a.png', null, '/uploads/c.png'], columns: 3, votes: { 0: [], 1: [], 2: [] }, totalVotes: 0,
+    });
+    const stored = await db.prepare('SELECT content, poll_data FROM messages WHERE id = ?').get(poll.id);
+    assert.deepEqual(JSON.parse(stored.poll_data).options, ['Pizza', 'Tacos', 'Soup']);
+    creator.emit('create-poll', { question: 'One answer only', options: ['Yes'] });
+    await drain(creator);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND poll_data IS NOT NULL').get(channel.id)).n, 1);
+
+    // A single-choice poll moves the vote; taking it back empties it.
+    const named = { user_id: member.id, username: 'PollVoter' };
+    assert.deepEqual(await cast(voter, 'vote-poll', poll.id, 0),
+      { channelCode: channel.code, messageId: poll.id, totalVotes: 1, votes: { 0: [named], 1: [], 2: [] } });
+    assert.deepEqual((await cast(voter, 'vote-poll', poll.id, 2)).votes, { 0: [], 1: [], 2: [named] });
+    assert.deepEqual((await cast(voter, 'unvote-poll', poll.id, 2)).totalVotes, 0);
+    voter.emit('vote-poll', { messageId: poll.id, optionIndex: 3 });
+    await drain(voter);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM poll_votes WHERE message_id = ?').get(poll.id)).n, 0);
+
+    // In an anonymous poll each member sees only their own name.
+    const { message: secret } = await emit(creator, 'create-poll', 'new-message', {
+      question: 'Which days?', options: ['Monday', 'Tuesday'], multiVote: true, anonymous: true,
+    });
+    await cast(voter, 'vote-poll', secret.id, 0);
+    await cast(voter, 'vote-poll', secret.id, 1);
+    const voterView = update(voter, secret.id, 3);
+    const creatorView = await cast(moderator, 'vote-poll', secret.id, 0);
+    const blank = { user_id: 0, username: '' };
+    assert.deepEqual([creatorView.totalVotes, creatorView.votes], [3, { 0: [blank, blank], 1: [blank] }]);
+    assert.deepEqual((await voterView).votes, { 0: [named, blank], 1: [named] });
+
+    const history = (await emit(voter, 'get-messages', 'message-history', { code: channel.code })).messages;
+    const byId = new Map(history.map(message => [message.id, message]));
+    assert.equal('poll_data' in byId.get(secret.id), false);
+    assert.deepEqual(byId.get(secret.id).poll, {
+      question: 'Which days?', options: ['Monday', 'Tuesday'], multiVote: true, anonymous: true,
+      votes: { 0: [named, blank], 1: [named] }, totalVotes: 3,
+    });
+    assert.equal(byId.get(poll.id).poll.totalVotes, 0);
+    assert.equal(history.find(message => message.content === 'before the poll').poll, undefined);
+
+    // Someone removed from the channel can no longer vote.
+    await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channel.id, member.id);
+    voter.emit('unvote-poll', { messageId: secret.id, optionIndex: 0 });
+    await drain(voter);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM poll_votes WHERE message_id = ? AND user_id = ?').get(secret.id, member.id)).n, 2);
+  });
   await t.test('room threads enforce channel access and posting rules', async st => {
     const role = await db.prepare("INSERT INTO roles (name) VALUES ('Thread gate') RETURNING id").get();
     st.after(() => db.prepare('DELETE FROM roles WHERE id = ?').run(role.id));
