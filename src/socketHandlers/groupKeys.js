@@ -89,8 +89,7 @@ function registerGroupKeys(socket, io, { event, reply, error, socketsOf }) {
 
     // A key reset on another connection must wait until the wrapper's check
     // and write have both finished.
-    const lock = tx.kind === 'postgres' ? ' FOR SHARE' : '';
-    const pinned = yield tx.prepare('SELECT public_key FROM users WHERE id = ?' + lock).get(recipientId);
+    const pinned = yield tx.prepare('SELECT public_key FROM users WHERE id = ?' + tx.sql.lock('share')).get(recipientId);
     if (!pinned?.public_key || pinned.public_key !== data.recipientPublicKey) {
       let existing = null;
       try { existing = pinned?.public_key ? JSON.parse(pinned.public_key) : null; } catch { /* invalid stored key */ }

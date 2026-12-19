@@ -33,8 +33,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!isInt(userId) || !userId || userId === socket.user.id) return refuse('Member not found');
     // Warnings for one member each return their new points total. Make a
     // competing writer wait for the first commit before it needs to retry.
-    const lock = tx.kind === 'postgres' ? ' FOR NO KEY UPDATE' : '';
-    const target = yield tx.prepare('SELECT id, username, is_admin FROM users WHERE id = ?' + lock).get(userId);
+    const target = yield tx.prepare('SELECT id, username, is_admin FROM users WHERE id = ?' + tx.sql.lock('noKeyUpdate')).get(userId);
     if (!target) return refuse('Member not found');
     if (!(yield* outranks(access, target))) {
       return refuse(warning ? "You can't warn someone at or above your own rank" : "You can't add notes on someone at or above your own rank");

@@ -13,12 +13,12 @@ const { takeSilent } = require('../silentMessages');
 const { sizeRefusal } = require('../messageLimits');
 const { toReplyContext, utcStamp } = require('./helpers');
 const { postingSettings } = require('./postgresPosting');
-const { topicThreadFields } = require('./postgresForum');
+const { isBlogPart } = require('../db/forums');
+const { topicThreadFields, blogMode, blogCommentAllowed, authorComment, blogCommentCount } = require('./postgresForum');
 
-// Forum topics can be opened and read; replying in them comes later.
-function checkThreadChannel(channel, { reading = false } = {}) {
+function checkThreadChannel(channel) {
   if (channel.is_dm) throw new Error('Threads are not available in DMs');
-  if ((channel.is_forum && !reading) || channel.is_group) throw new Error('This channel type is not available on this server yet');
+  if (channel.is_group) throw new Error('This channel type is not available on this server yet');
 }
 
 async function checkAccess(tx, user, channel, permissions) {
@@ -87,7 +87,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       // channel switch. Lock the room and membership before the message.
       const channel = await messageChannel(tx, null, { messageId: parentId });
       if (!channel) return;
-      checkThreadChannel(channel, { reading: true });
+      checkThreadChannel(channel);
       await checkAccess(tx, socket.user, channel, createPermissions(tx));
       const parent = await threadParent(tx, parentId, { channelId: channel.id });
       if (!parent) return;
@@ -140,6 +140,12 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         // thread take the same parent lock before any of them can insert.
         const parent = await threadParent(tx, parentId, { channelId: channel.id, sending: true });
         if (!parent) return;
+        // A closed forum topic takes no more replies, except from moderators
+        // (delete_message, the same people who may close it) and admins.
+        if (channel.is_forum && parent.closed && !user.isAdmin &&
+            !await permissions.userHasPermission(user.id, 'delete_message', channel.id)) {
+          throw new Error('This topic is closed');
+        }
         const saved = await postingSettings(tx);
         const why = sizeRefusal(picked.content, channel, {
           maxChars: parseInt(saved.max_message_chars, 10) || 2000, maxAttachments: saved.max_attachments,
@@ -151,19 +157,29 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         if (!content) return;
 
         // Outside a blog, replying to the parent itself is a plain thread
-        // reply. Keep banners only for another reply in the same thread.
+        // reply. In a blog it is a comment on the post's first picture.
+        // Keep banners otherwise only for another reply in the same thread.
+        const blog = await blogMode(tx, channel);
         let reply;
-        if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0 && data.replyTo !== parentId) {
-          reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id);
+        if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0) {
+          if (data.replyTo !== parentId) reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id);
+          else if (blog.on) [reply] = await threadReplyContexts(tx, [parentId], parentId, channel.id);
+        }
+        const replyTo = reply?.id ?? null;
+        if (blog.picsOnly && !await blogCommentAllowed(tx, parent, user.id, replyTo)) {
+          throw new Error('In this blog, comments go on a picture: open its comments and write there');
         }
         const slowKey = posting.checkSlowMode(user, channel, level);
-        const replyTo = reply?.id ?? null;
         const row = await insertThreadReply(tx, {
           channelId: channel.id, userId: user.id, parentId, content, replyTo, silent: picked.silent ? 1 : 0,
+          blogComment: authorComment(parent, user.id, replyTo, data.asComment),
         });
         await advanceThreadRead(tx, user.id, parentId, row.lastInsertRowid);
         const summaries = await threadSummaries(tx, [parentId], channel.id);
         const thread = summaries.get(parentId);
+        // In a blog the server, not the sender, says whether this is part of
+        // the post or a comment, and the topic card counts the comments.
+        if (blog.on) thread.comments = await blogCommentCount(tx, parentId);
         const members = await channelMembers(tx, channel, permissions);
         const memberIds = new Set(members.map(member => member.id));
         const followers = (await threadNotify.followerIds(tx, parentId, channel.id)).filter(id => memberIds.has(id));
@@ -177,6 +193,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
             borderTransform: user.borderTransform, animateProfile: user.animate_profile || 'trigger',
             reply_to: replyTo, replyContext: toReplyContext(reply), reactions: [], edited_at: null,
             thread_id: parentId, silent: picked.silent || undefined,
+            post_part: blog.on ? !!await isBlogPart(tx, row.lastInsertRowid) : undefined,
           },
         };
       });

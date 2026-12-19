@@ -66,7 +66,7 @@ class PostgresDatabase {
   constructor({ url, pool } = {}) {
     this.kind = 'postgres';
     // Identifiers are schema-owned, not request values.
-    this.sql = { caseInsensitiveEqual: column => `LOWER("${String(column).replace(/"/g, '""')}") = LOWER(?)` };
+    this.sql = { caseInsensitiveEqual: column => `LOWER("${String(column).replace(/"/g, '""')}") = LOWER(?)`, ...require('./dialect').postgres };
     this.async = this;
     if (!pool && !String(url || '').trim()) throw new Error('A PostgreSQL URL is required');
     this._url = url;

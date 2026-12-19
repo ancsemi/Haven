@@ -211,7 +211,7 @@ setInterval(() => {
     if (fresh.length === 0) rateLimitStore.delete(ip);
     else rateLimitStore.set(ip, fresh);
   }
-}, 30 * 60 * 1000);
+}, 30 * 60 * 1000).unref?.();
 
 // ── Global registration velocity limiter (opt-in) ───────
 // Caps how many new accounts can be created server-wide per rolling hour, to
@@ -2025,7 +2025,7 @@ setInterval(() => {
     if (fresh.length === 0) ssoRateLimitStore.delete(ip);
     else ssoRateLimitStore.set(ip, fresh);
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref?.();
 
 // GET /api/auth/SSO?authCode=X: Consent/authorize page
 // The user must be logged in (valid JWT in localStorage). The page is client-rendered

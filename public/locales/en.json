@@ -2085,7 +2085,11 @@
       "popup_custom_minutes": "Minutes between pop-ups",
       "popup_limit_hint": "Throttle how often desktop/browser notification pop-ups appear, so a burst of messages or a flaky connection can't keep popping the app up. Notification sounds and unread badges are unaffected. Never also turns off push notifications on this device.",
       "join_vol": "Join Vol",
-      "leave_vol": "Leave Vol"
+      "leave_vol": "Leave Vol",
+      "cue_vol": "Mute Cue Vol",
+      "mic_muted": "Mic Muted",
+      "mic_unmuted": "Mic Unmuted",
+      "mic_cue_hint": "Played when you mute or unmute your microphone. Beep and Click are the easiest to hear over a game. Uploaded sounds from the Sound Manager can be picked too."
     },
     "push_section": {
       "title": "Push Notifications",
@@ -5440,6 +5444,7 @@
     "mute_except_mentions": "Mute except @mentions",
     "unmute_server": "Unmute server",
     "edit_server": "Edit server",
+    "remove_server": "Remove server",
     "server_muted_all": "Muted",
     "server_muted_mentions": "Muted except @mentions",
     "mute_member": "Mute for me",
