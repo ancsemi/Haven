@@ -299,7 +299,8 @@ for (const backend of ['sqlite', 'postgres']) {
         const token = jwt.sign({ id: users.alice, username: 'alice', pwv: 1 }, process.env.JWT_SECRET);
         const gate = gates[gates.length - 1];
         const check = async value => {
-          const socket = { handshake: { auth: { token: value }, address: '127.0.0.1', headers: {} } };
+          // A real socket has on(): the middleware watches for its disconnect (idleSignout.js).
+          const socket = { handshake: { auth: { token: value }, address: '127.0.0.1', headers: {} }, on() {} };
           const error = await new Promise(resolve => gate(socket, resolve));
           return { error, socket };
         };
