@@ -2,11 +2,9 @@
 
 const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
 const { removeChannelMember } = require('../channelMemberRemoval');
-
 const { reachableChannel } = require('./channelAccess');
-const channelStructure = require('./channelStructure');
-const channelManagement = require('./channelManagement');
 const channelTypes = require('../channelTypes');
+const registerChannelStructure = require('./channelStructure');
 const directMessages = require('../db/directMessages');
 const {
   roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
@@ -114,45 +112,7 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Create channel (permission-based) ─────────────────
-  // (#5461) Assign the configured "channel creator role" to a non-admin who
-  // just created a channel, scoped to that channel. The role is configurable
-  // in Admin → Roles: '' / 'default' keeps the pre-5461 behavior (the
-  // highest-level channel-scoped role), 'none' disables the auto-grant, and a
-  // numeric id assigns that specific role. Admins already have full power
-  // everywhere, so they are never auto-assigned anything. Applies to both
-  // top-level channels and sub-channels for consistency.
-  function assignChannelCreatorRole(userId, channelId) {
-    try {
-      const creator = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-      if (creator && creator.is_admin) return;
-
-      const row = db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get();
-      const setting = row && typeof row.value === 'string' ? row.value.trim() : '';
-      if (setting === 'none') return; // admin disabled the auto-grant
-
-      let roleId = null;
-      if (setting === '' || setting === 'default') {
-        const def = db.prepare(
-          "SELECT id FROM roles WHERE scope = 'channel' ORDER BY level DESC LIMIT 1"
-        ).get();
-        roleId = def ? def.id : null;
-      } else {
-        const rid = parseInt(setting, 10);
-        const exists = isNaN(rid) ? null : db.prepare('SELECT id FROM roles WHERE id = ?').get(rid);
-        roleId = exists ? exists.id : null;
-      }
-      if (!roleId) return;
-
-      db.prepare(
-        'INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, NULL)'
-      ).run(userId, roleId, channelId);
-    } catch (e) {
-      console.warn('assignChannelCreatorRole failed:', e && e.message);
-    }
-  }
-
-  channelStructure.registerChannelCreation(socket, ctx, _audit, assignChannelCreatorRole);
+  registerChannelStructure(socket, ctx);
 
   // ── Create temporary voice channel (#163) ───────────────
   socket.on('create-temp-channel', (data) => {
@@ -578,8 +538,6 @@ module.exports = function register(socket, ctx) {
     emitOnlineUsers(code);
   });
 
-  channelManagement.registerChannelDeletion(socket, ctx, _audit);
-
   // ── Rename channel ──────────────────────────────────────
   socket.on('rename-channel', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -618,12 +576,7 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  channelStructure.registerSubChannelCreation(socket, ctx, _audit, assignChannelCreatorRole);
-
-  channelManagement.registerSubChannelDeletion(socket, ctx, _audit);
-
-  channelManagement.registerForumSettings(socket, ctx, _canManageSettingsOf, auditChannel);
-
+  // ── Channel feature toggles ─────────────────────────────
   socket.on('toggle-channel-permission', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
@@ -695,8 +648,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to toggle permission');
     }
   });
-
-  channelManagement.registerCleanupExemption(socket, ctx, auditChannel);
 
   socket.on('toggle-welcome-channel', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -884,8 +835,6 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  channelManagement.registerChannelExpiry(socket, ctx, _canManageSettingsOf, auditChannel);
-
   // ── Role gate: who may open this channel, on top of membership ──
   socket.on('set-channel-role-gate', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
@@ -940,8 +889,6 @@ module.exports = function register(socket, ctx) {
       details: { roleGate: stored ? JSON.parse(stored) : null } });
   });
 
-  channelStructure.registerDefaultNotify(socket, ctx, auditChannel);
-
   socket.on('set-notification-type', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
@@ -964,8 +911,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to set notification type');
     }
   });
-
-  channelStructure.registerChannelAfk(socket, ctx, _canManageSettingsOf, auditChannel);
 
   // ── Channel reordering ──────────────────────────────────
   socket.on('reorder-channels', (data) => {
@@ -1001,8 +946,6 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', 'Failed to reorder channels');
     }
   });
-
-  channelStructure.registerChannelMoves(socket, ctx, _canManageSubsOf);
 
   // ── Channel categories ──────────────────────────────────
   socket.on('set-channel-category', (data) => {

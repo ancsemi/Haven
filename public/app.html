@@ -2396,6 +2396,42 @@
               <option value="none">None</option>
             </select>
           </label>
+          <div class="notif-divider"></div>
+          <label class="volume-row">
+            <span data-i18n="settings.sounds_section.cue_vol">Mute Cue Vol</span>
+            <input type="range" id="notif-cue-volume" min="0" max="100" value="50" class="slider-sm">
+          </label>
+          <label class="select-row">
+            <span data-i18n="settings.sounds_section.mic_muted">Mic Muted</span>
+            <select id="notif-mute-sound">
+              <option value="mute_on">Classic</option>
+              <option value="beep">Beep</option>
+              <option value="click">Click</option>
+              <option value="blip">Blip</option>
+              <option value="drop">Drop</option>
+              <option value="ping">Ping</option>
+              <option value="chime">Chime</option>
+              <option value="bell">Bell</option>
+              <option value="alert">Alert</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <label class="select-row">
+            <span data-i18n="settings.sounds_section.mic_unmuted">Mic Unmuted</span>
+            <select id="notif-unmute-sound">
+              <option value="mute_off">Classic</option>
+              <option value="beep">Beep</option>
+              <option value="click">Click</option>
+              <option value="blip">Blip</option>
+              <option value="drop">Drop</option>
+              <option value="ping">Ping</option>
+              <option value="chime">Chime</option>
+              <option value="bell">Bell</option>
+              <option value="alert">Alert</option>
+              <option value="none">None</option>
+            </select>
+          </label>
+          <small class="settings-hint" style="display:block;margin-bottom:6px" data-i18n="settings.sounds_section.mic_cue_hint">Played when you mute or unmute your microphone. Beep and Click are the easiest to hear over a game. Uploaded sounds from the Sound Manager can be picked too.</small>
           <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
             <button class="btn-sm btn-full btn-accent" id="open-sound-manager-user-btn">🎵 <span data-i18n="settings.sounds_section.sound_manager_btn">Sound Manager</span></button>
             <small class="settings-hint" style="display:block;margin-top:4px" data-i18n="settings.sounds_section.sound_manager_hint">Browse sounds, assign to events, set hotkeys</small>
@@ -5813,7 +5849,7 @@
   </div>
   <script src="/js/theme.js?v=4.33.7925"></script>
   <script src="/js/theme-gallery.js?v=4.26.1"></script>
-  <script src="/js/notifications.js?v=4.23.7"></script>
+  <script src="/js/notifications.js?v=4.33.7928"></script>
   <script src="/js/servers.js?v=4.32.9"></script>
   <script src="/js/video-stall.js?v=4.31.0"></script>
   <script src="/js/voice-relay.js?v=4.31.0"></script>
@@ -5828,7 +5864,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.33.7928"></script>
+  <script type="module" src="/js/app.js?v=4.33.7930"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

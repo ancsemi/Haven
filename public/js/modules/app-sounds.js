@@ -762,9 +762,13 @@ _bindSoundReorder(grid, rerender) {
 },
 
 _updateSoundSelects(sounds) {
-  // Update ALL 5 notification selects with custom sounds
-  const selects = ['notif-msg-sound', 'notif-sent-sound', 'notif-mention-sound', 'notif-join-sound', 'notif-leave-sound'];
-  selects.forEach(id => {
+  // Every notification sound picker, and the event whose sound it picks.
+  const eventOf = {
+    'notif-msg-sound': 'message', 'notif-sent-sound': 'sent', 'notif-mention-sound': 'mention',
+    'notif-reply-sound': 'reply', 'notif-join-sound': 'join', 'notif-leave-sound': 'leave',
+    'notif-mute-sound': 'mute', 'notif-unmute-sound': 'unmute',
+  };
+  Object.keys(eventOf).forEach(id => {
     const sel = document.getElementById(id);
     if (!sel) return;
 
@@ -811,8 +815,10 @@ _updateSoundSelects(sounds) {
       sel.insertBefore(customGroup, noneOpt);
     }
 
-    // Restore value
-    sel.value = currentVal;
+    // Show the saved pick. An uploaded sound has no option until this runs,
+    // so the picker showed blank after a reload while the sound still played.
+    sel.value = this.notifications?.sounds?.[eventOf[id]] || currentVal;
+    if (!sel.value) sel.value = currentVal;
   });
 },
 

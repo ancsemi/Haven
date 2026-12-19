@@ -58,7 +58,7 @@ class SqliteDatabase extends Database {
 
     // Column names come from Haven's schema. Keep SQLite's NOCASE index
     // usable while PostgreSQL expresses the same comparison with LOWER().
-    this.sql = { caseInsensitiveEqual: column => `${quoteIdentifier(column)} = ? COLLATE NOCASE` };
+    this.sql = { caseInsensitiveEqual: column => `${quoteIdentifier(column)} = ? COLLATE NOCASE`, ...require('./dialect').sqlite };
 
     // Keep one connection and cache for both interfaces, so awaited reads see
     // the same data as legacy writes. Prepare inside each async method so

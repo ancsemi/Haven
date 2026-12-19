@@ -217,7 +217,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     await emit(socket, 'get-preferences', 'preferences');
     assert.equal((await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(alice.user.id, room.id)).last_read_message_id, newer.id);
     const unsupported = packet(socket, 'error-msg');
-    socket.emit('create-channel', { name: 'unconverted' });
+    socket.emit('create-temp-channel', { name: 'unconverted' });
     assert.match(await unsupported, /not available/);
     assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'unconverted'").get(), undefined);
     socket.disconnect();
@@ -247,13 +247,20 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       const result = await ack(socket, 'mark-all-read');
       assert.deepEqual(result, { ok: true, channels: 2 });
       assert.equal((await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(alice.user.id, forum.id)).last_read_message_id, empty.id);
+      // Signup starts every account level with the forum's existing topics
+      // (#6013). A reply after that leaves the outsider behind, so a mark
+      // that got through would move their read position.
       peerAccount = (await signup('ReceiptOutsider')).body;
+      await db.prepare("INSERT INTO messages (channel_id, user_id, content, thread_id) VALUES (?, ?, 'later reply', ?)").run(forum.id, alice.user.id, parent.id);
+      const outsiderReads = () => db.prepare('SELECT thread_id, last_read_reply_id FROM thread_reads WHERE user_id = ? ORDER BY thread_id').all(peerAccount.user.id);
+      const baseline = await outsiderReads();
+      assert.deepEqual(baseline, [{ thread_id: parent.id, last_read_reply_id: reply.id }, { thread_id: empty.id, last_read_reply_id: 0 }]);
       const outside = await connect(peerAccount.token);
       try {
         outside.socket.emit('mark-thread-read', { parentId: parent.id });
         outside.socket.emit('mark-forum-read', { code: 'e3333333' });
         await emit(outside.socket, 'get-preferences', 'preferences');
-        assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM thread_reads WHERE user_id = ?').get(peerAccount.user.id)).n, 0);
+        assert.deepEqual(await outsiderReads(), baseline);
         assert.deepEqual(await ack(outside.socket, 'get-thread-read-state', { parentIds: [parent.id] }), { reads: {} });
       } finally { outside.socket.disconnect(); }
     } finally {
@@ -489,14 +496,12 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.equal('score' in byId.get(three), false);
     assert.equal(byId.get(two).pinned, true);
 
-    // An opened topic says whether it is closed; replying stays refused.
+    // An opened topic says whether it is closed.
     const open = parentId => emit(socket, 'get-thread-messages', 'thread-messages', { parentId });
     const closed = await open(two);
     assert.deepEqual([closed.closed, closed.blog, closed.parentContent, closed.messages], [true, false, 'Two body', []]);
     const opened = await open(one);
     assert.deepEqual([opened.closed, opened.blog, opened.pieceVotes, opened.messages.map(message => message.id)], [false, false, undefined, [reply]]);
-    assert.match((await socket.timeout(10000).emitWithAck('send-thread-message', { parentId: one, content: 'not yet' })).error,
-      /not available on this server yet/);
 
     // In blog mode a card counts the comments, not the author's own
     // additions, and an opened post marks which replies belong to it and
@@ -516,6 +521,91 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const stranger = await connect(outsider.token);
     st.after(() => stranger.socket.disconnect());
     assert.match(await emit(stranger.socket, 'get-messages', 'error-msg', { code: forum.code }), /not a member/i);
+  });
+  await t.test('forum members post tagged topics, reply in them, and edit and close them', async st => {
+    const forum = await db.prepare("INSERT INTO channels (name, code, is_forum, forum_tags) VALUES ('Posting forum', 'e9999990', 1, ?) RETURNING id, code")
+      .get(JSON.stringify([{ name: 'news' }, { name: 'help' }]));
+    st.after(() => db.prepare('DELETE FROM channels WHERE id = ?').run(forum.id));
+    const author = await fixtureAccount('ForumPoster');
+    const member = await fixtureAccount('ForumReplier');
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?), (?, ?), (?, ?)')
+      .run(forum.id, author.id, forum.id, member.id, forum.id, adminAccount.user.id);
+    // The author holds the roles a signup gets, which allow editing.
+    await db.prepare('INSERT INTO user_roles (user_id, role_id) SELECT ?, role_id FROM user_roles WHERE user_id = ? AND channel_id IS NULL')
+      .run(author.id, alice.user.id);
+    const [writer, peer, moderator] = (await Promise.all([connect(author.token), connect(member.token), connect(adminAccount.token)]))
+      .map(client => client.socket);
+    st.after(() => [writer, peer, moderator].forEach(client => client.disconnect()));
+    for (const client of [writer, peer, moderator]) await emit(client, 'enter-channel', 'online-users', { code: forum.code });
+    const sendReply = (client, parentId, content, extra = {}) => client.timeout(10000)
+      .emitWithAck('send-thread-message', { parentId, content, ...extra });
+
+    // A new topic keeps a cleaned title, only the forum's own tags, and the
+    // poster's NSFW mark.
+    const { message: topic } = await emit(writer, 'send-message', 'new-message', {
+      code: forum.code, content: 'First post', title: '  Hello \n  world ', tags: ['news', 'bogus', 'news'], nsfw: true,
+    });
+    assert.deepEqual([topic.title, topic.tags, topic.nsfw], ['Hello world', ['news'], true]);
+    assert.deepEqual(await db.prepare('SELECT title, tags, nsfw, thread_id FROM messages WHERE id = ?').get(topic.id),
+      { title: 'Hello world', tags: '["news"]', nsfw: 1, thread_id: null });
+    const plain = (await emit(writer, 'send-message', 'new-message', { code: forum.code, content: 'No title', tags: 'news' })).message;
+    assert.deepEqual([plain.title, plain.tags, plain.nsfw], [undefined, undefined, undefined]);
+
+    const typing = packet(writer, 'user-typing');
+    peer.emit('typing', { code: forum.code });
+    assert.equal((await typing).userId, member.id);
+
+    // The topic's author can edit it like any message.
+    const edited = packet(peer, 'message-edited');
+    writer.emit('edit-message', { messageId: topic.id, channelCode: forum.code, content: 'First post, edited' });
+    assert.equal((await edited).content, 'First post, edited');
+
+    const updated = packet(writer, 'thread-updated');
+    assert.deepEqual(await sendReply(peer, topic.id, 'a reply'), { success: true });
+    assert.equal((await updated).thread.count, 1);
+
+    // Closing a topic stops replies from everyone but moderators.
+    const closing = packet(peer, 'topic-updated');
+    writer.emit('set-topic-meta', { messageId: topic.id, title: 'Renamed', tags: ['help', 'bogus'], closed: true });
+    assert.deepEqual(await closing, { channelCode: forum.code, messageId: topic.id, title: 'Renamed', tags: ['help'], closed: true, nsfw: true });
+    assert.deepEqual(await sendReply(peer, topic.id, 'too late'), { error: 'This topic is closed' });
+    assert.deepEqual(await sendReply(moderator, topic.id, 'a moderator note'), { success: true });
+    assert.match(await emit(peer, 'set-topic-meta', 'error-msg', { messageId: topic.id, title: 'Mine now' }), /permission to edit this topic/);
+    assert.match(await emit(peer, 'set-topic-meta', 'error-msg', { messageId: plain.id + 1000000, title: 'Nothing' }), /Not a forum topic/);
+
+    // A moderator's edit leaves closed and NSFW alone when not sent, and is audited.
+    const retitled = packet(writer, 'topic-updated');
+    moderator.emit('set-topic-meta', { messageId: topic.id, title: 'Moderated' });
+    assert.deepEqual(await retitled, { channelCode: forum.code, messageId: topic.id, title: 'Moderated', tags: [], closed: true, nsfw: true });
+    await drain(moderator);
+    const audit = await db.prepare("SELECT target_id, target_name, details FROM audit_log WHERE action = 'topic_edit'").all();
+    assert.deepEqual(audit.map(row => [row.target_id, row.target_name, JSON.parse(row.details)]),
+      [[topic.id, 'ForumPoster', { channel: 'Posting forum', title: 'Moderated', tags: [], closed: true }]]);
+
+    // In a blog with comments on pictures only, the author's replies are
+    // part of the post, and everyone else comments on a piece of it.
+    await db.prepare('UPDATE channels SET forum_blog = 1, forum_blog_pics_only = 1 WHERE id = ?').run(forum.id);
+    const replyFrom = (client, parentId, content, extra) => {
+      const delivered = packet(writer, 'new-thread-message', data => data.message.content === content);
+      return sendReply(client, parentId, content, extra).then(ack => (ack.error ? ack : delivered));
+    };
+    const post = (await emit(writer, 'send-message', 'new-message', { code: forum.code, content: 'Blog post' })).message;
+    const addition = await replyFrom(writer, post.id, 'more of the post');
+    assert.equal(addition.message.post_part, true);
+    assert.deepEqual(await sendReply(peer, post.id, 'loose comment'),
+      { error: 'In this blog, comments go on a picture: open its comments and write there' });
+    const counted = packet(writer, 'thread-updated', data => data.parentId === post.id && data.thread.count === 2);
+    const comment = await replyFrom(peer, post.id, 'on the first picture', { replyTo: post.id });
+    assert.deepEqual([comment.message.post_part, comment.message.reply_to], [false, post.id]);
+    assert.equal((await counted).thread.comments, 1);
+    const onPiece = await replyFrom(peer, post.id, 'on the addition', { replyTo: addition.message.id });
+    assert.equal(onPiece.message.post_part, false);
+    const answer = await replyFrom(writer, post.id, 'thanks', { replyTo: comment.message.id });
+    assert.equal(answer.message.post_part, false);
+    assert.deepEqual(await db.prepare('SELECT content, blog_comment FROM messages WHERE thread_id = ? ORDER BY id').all(post.id), [
+      { content: 'more of the post', blog_comment: 0 }, { content: 'on the first picture', blog_comment: 0 },
+      { content: 'on the addition', blog_comment: 0 }, { content: 'thanks', blog_comment: 1 },
+    ]);
   });
   await t.test('room threads enforce channel access and posting rules', async st => {
     const role = await db.prepare("INSERT INTO roles (name) VALUES ('Thread gate') RETURNING id").get();
@@ -1774,6 +1864,336 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       assert.ok(deleted.deleted_by_name);
       assert.match(deleted.deleted_at, /Z$/);
     });
+  });
+  await t.test('channel creation, placement and defaults work through PostgreSQL sockets', async st => {
+    const creator = await fixtureAccount('StructureCreator');
+    const holder = await fixtureAccount('StructureHolder');
+    const other = await fixtureAccount('StructureVisitor');
+    const admin = (await connect(adminAccount.token)).socket;
+    const secondAdmin = (await connect(adminAccount.token)).socket;
+    const maker = (await connect(creator.token)).socket;
+    const member = (await connect(holder.token)).socket;
+    const visitor = (await connect(other.token)).socket;
+    st.after(async () => {
+      for (const s of [admin, secondAdmin, maker, member, visitor]) s.disconnect();
+      await db.prepare("DELETE FROM channels WHERE name LIKE 'Structure %' OR name = 'Rolled back structure'").run();
+    });
+    const addRole = db.prepare('INSERT INTO roles (name, scope) VALUES (?, ?) RETURNING id');
+    const inviter = await addRole.get('Structure builder', 'server');
+    const manager = await addRole.get('Structure manager', 'channel');
+    const linked = await addRole.get('Structure subscriber', 'server');
+    const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    for (const perm of ['create_channel', 'invite_users']) await grant.run(inviter.id, perm);
+    for (const perm of ['manage_sub_channels', 'manage_channel_settings']) await grant.run(manager.id, perm);
+    const assign = db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)');
+    await assign.run(creator.id, inviter.id);
+    await assign.run(holder.id, linked.id);
+    const was = await db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get();
+    await setting('channel_creator_role', String(manager.id));
+    st.after(() => was ? setting('channel_creator_role', was.value) : db.prepare("DELETE FROM server_settings WHERE key = 'channel_creator_role'").run());
+    const create = (sock, name, opts) => emit(sock, 'create-channel', 'channel-created', { name, ...opts });
+    async function act(sock, event, data) {
+      const errors = [];
+      const collect = text => errors.push(text);
+      sock.on('error-msg', collect);
+      try {
+        sock.emit(event, data);
+        await drain(sock);
+        assert.deepEqual(errors, [], event);
+      } finally { sock.off('error-msg', collect); }
+    }
+    const children = parent => db.prepare('SELECT id, code, name, position, category FROM channels WHERE parent_channel_id = ? ORDER BY position, id').all(parent.id);
+    const members = async id => (await db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY user_id').all(id)).map(r => r.user_id);
+
+    const invited = packet(member, 'channel-created');
+    const root = await create(maker, 'Structure root', { addAllMembers: true, readOnly: true, announcement: true,
+      mediaEnabled: false, voiceEnabled: false, topic: '  House rules  ', slowMode: 4000 });
+    assert.deepEqual(await invited, root);
+    assert.deepEqual(await db.prepare('SELECT topic, read_only, notification_type, media_enabled, voice_enabled, slow_mode_interval FROM channels WHERE id = ?').get(root.id),
+      { topic: 'House rules', read_only: 1, notification_type: 'announcement', media_enabled: 0, voice_enabled: 0, slow_mode_interval: 3600 });
+    assert.ok((await members(root.id)).includes(other.id));
+    assert.ok(await db.prepare('SELECT 1 FROM user_roles WHERE user_id = ? AND channel_id = ? AND role_id = ?').get(creator.id, root.id, manager.id));
+    const words = await db.prepare("SELECT value FROM server_settings WHERE key = 'automod_words'").get();
+    try {
+      await setting('automod_words', JSON.stringify([{ name: 'channel filter', words: ['structurefilter'], strikes: 1 }]));
+      const filtered = packet(maker, 'automod-refused');
+      const refusal = await emit(maker, 'create-channel', 'error-msg', { name: 'Structure filtered', topic: 'structurefilter' });
+      assert.match(refusal, /word this server does not allow/);
+      assert.deepEqual(await filtered, { surface: 'channel' });
+      assert.deepEqual(await db.prepare("SELECT topic FROM channels WHERE name = 'Structure filtered'").get(), { topic: '' });
+    } finally {
+      if (words) await setting('automod_words', words.value);
+      else await db.prepare("DELETE FROM server_settings WHERE key = 'automod_words'").run();
+    }
+    const privateRoom = await create(maker, 'Structure private', { isPrivate: true, addAllMembers: true });
+    assert.deepEqual(await members(privateRoom.id), [creator.id]);
+    assert.match(await emit(visitor, 'create-sub-channel', 'error-msg', { parentCode: privateRoom.code, name: 'Hidden' }), /Parent channel not found/);
+    assert.match(await emit(member, 'create-sub-channel', 'error-msg', { parentCode: root.code, name: 'Refused' }), /permission/);
+
+    await db.prepare('INSERT INTO role_channel_access (role_id, channel_id, grant_on_promote, revoke_on_demote) VALUES (?, ?, 1, 1)').run(linked.id, root.id);
+    const makeChild = (sock, name, opts) => act(sock, 'create-sub-channel', { parentCode: root.code, name, ...opts });
+    await Promise.all([makeChild(maker, 'Structure public child', { category: 'Notes' }),
+      makeChild(admin, 'Structure private child', { isPrivate: true, category: 'notes' })]);
+    const initial = await children(root);
+    assert.deepEqual(initial.map(c => c.position), [0, 1]);
+    const pub = initial.find(c => c.name === 'Structure public child');
+    const priv = initial.find(c => c.name === 'Structure private child');
+    assert.equal(pub.category, priv.category);
+    assert.deepEqual(await members(pub.id), await members(root.id));
+    assert.deepEqual(await members(priv.id), [adminAccount.user.id, holder.id].sort((a, b) => a - b));
+    assert.deepEqual(await db.prepare('SELECT grant_on_promote, revoke_on_demote FROM role_channel_access WHERE channel_id = ? AND role_id = ?').get(priv.id, linked.id),
+      { grant_on_promote: 1, revoke_on_demote: 1 });
+
+    assert.match(await emit(maker, 'set-channel-default-notify', 'error-msg', { code: root.code, mode: 'muted' }), /Only the server admin/);
+    await act(admin, 'set-channel-default-notify', { code: root.code, mode: 'mentions' });
+    assert.match((await emit(maker, 'set-channel-afk', 'toast', { code: root.code, subCode: pub.code, timeout: 15 })).message, /15min/);
+    assert.match(await emit(maker, 'set-channel-afk', 'error-msg', { code: root.code, subCode: privateRoom.code, timeout: 10 }), /does not belong/);
+    assert.deepEqual(await db.prepare('SELECT default_notify, afk_sub_code, afk_timeout_minutes FROM channels WHERE id = ?').get(root.id),
+      { default_notify: 'mentions', afk_sub_code: pub.code, afk_timeout_minutes: 15 });
+    await emit(maker, 'set-channel-afk', 'toast', { code: root.code, subCode: '__leave__', timeout: 6 });
+    assert.equal((await db.prepare('SELECT afk_sub_code FROM channels WHERE id = ?').get(root.id)).afk_sub_code, '__leave__');
+
+    const towardsPrivate = initial[0].id === pub.id ? 'down' : 'up';
+    assert.match(await emit(maker, 'move-channel', 'error-msg', { code: pub.code, direction: towardsPrivate }), /permission/);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: priv.code, newParentCode: privateRoom.code }), /not found/);
+    await act(admin, 'move-channel', { code: initial[0].code, direction: 'down' });
+    assert.deepEqual((await children(root)).map(c => c.id), [initial[1].id, initial[0].id]);
+    await db.prepare('UPDATE channels SET position = 4 WHERE parent_channel_id = ?').run(root.id);
+    const lowerId = pub.id < priv.id ? pub : priv;
+    await emit(admin, 'move-channel', 'get-channels', { code: lowerId.code, direction: 'down' });
+    assert.deepEqual((await children(root)).map(c => c.position), [0, 1]);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: privateRoom.code }), /moved under/);
+    assert.deepEqual((await children(privateRoom)).map(c => [c.id, c.category]), [[pub.id, null]]);
+    assert.match(await emit(maker, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: null }), /promoted/);
+    const responses = await Promise.all([
+      emit(admin, 'reparent-channel', 'error-msg', { code: pub.code, newParentCode: privateRoom.code }),
+      emit(secondAdmin, 'reparent-channel', 'error-msg', { code: privateRoom.code, newParentCode: pub.code }),
+    ]);
+    assert.equal(responses.filter(s => s.includes('moved under')).length, 1);
+    const parents = await db.prepare('SELECT parent_channel_id FROM channels WHERE id IN (?, ?)').all(pub.id, privateRoom.id);
+    assert.equal(parents.filter(row => row.parent_channel_id === null).length, 1);
+
+    // Both ways to assign a category agree on its spelling, even when
+    // neither has seen that category before.
+    await Promise.all([
+      makeChild(maker, 'Structure category child', { category: 'Shared shelf' }),
+      emit(admin, 'set-channel-category', 'toast', { code: privateRoom.code, category: 'shared shelf' }),
+    ]);
+    const categories = await db.prepare("SELECT category FROM channels WHERE name IN ('Structure category child', 'Structure private')").all();
+    assert.equal(categories.length, 2);
+    assert.equal(categories[0].category, categories[1].category);
+
+    await db.exec(`CREATE FUNCTION reject_creator_role() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test creator role failure'; END $$;
+      CREATE TRIGGER reject_creator_role BEFORE INSERT ON user_roles FOR EACH ROW EXECUTE FUNCTION reject_creator_role()`);
+    try {
+      let created = false;
+      const seen = () => { created = true; };
+      maker.once('channel-created', seen);
+      assert.match(await emit(maker, 'create-channel', 'error-msg', { name: 'Rolled back structure', addAllMembers: true }), /Failed to create channel/);
+      await drain(maker);
+      maker.off('channel-created', seen);
+      assert.equal(created, false);
+      assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'Rolled back structure'").get(), undefined);
+      assert.equal(await db.prepare("SELECT id FROM audit_log WHERE target_name = 'Rolled back structure'").get(), undefined);
+    } finally {
+      await db.exec('DROP TRIGGER reject_creator_role ON user_roles; DROP FUNCTION reject_creator_role()');
+    }
+  });
+  await t.test('channel deletion, expiry and forum settings use the PostgreSQL server', async st => {
+    const owner = adminAccount.user.id;
+    const mod = await fixtureAccount('ExpiryMod');
+    const admin = (await connect(adminAccount.token)).socket;
+    const second = (await connect(adminAccount.token)).socket;
+    const editor = (await connect(mod.token)).socket;
+    const fixture = "SELECT id FROM channels WHERE name LIKE 'Lifecycle %'";
+    st.after(async () => {
+      for (const s of [admin, second, editor]) s.disconnect();
+      await db.prepare(`UPDATE messages SET is_archived = 0 WHERE channel_id IN (${fixture})`).run();
+      await db.prepare(`DELETE FROM channels WHERE id IN (${fixture})`).run();
+    });
+    const create = (name, extra) => emit(admin, 'create-channel', 'channel-created', { name: 'Lifecycle ' + name, isPrivate: true, ...extra });
+    const room = id => db.prepare('SELECT * FROM channels WHERE id = ?').get(id);
+    const addMember = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
+    const message = (ch, content, archived = 0, thread = null) => db.prepare(
+      'INSERT INTO messages (channel_id, user_id, content, is_archived, thread_id) VALUES (?, ?, ?, ?, ?) RETURNING id'
+    ).get(ch.id, owner, content, archived, thread);
+    async function sub(parent, suffix, extra) {
+      const name = 'Lifecycle ' + suffix;
+      admin.emit('create-sub-channel', { parentCode: parent.code, name, ...extra });
+      await drain(admin);
+      return db.prepare('SELECT * FROM channels WHERE name = ?').get(name);
+    }
+    const parent = await create('forum', { isForum: true, temporary: true, duration: 2 });
+    const child = await sub(parent, 'timed child', { temporary: true, duration: 1 });
+    assert.ok(child.expires_at);
+    const lists = packet(admin, 'channels-list', rows => rows.some(c => c.code === child.code));
+    admin.emit('get-channels');
+    const rows = await lists;
+    assert.equal(rows.find(c => c.id === parent.id).expires_at, parent.expires_at);
+    assert.match(rows.find(c => c.id === child.id).expires_at, /Z$/);
+
+    await addMember.run(parent.id, mod.id);
+    await addMember.run(child.id, mod.id);
+    const role = await db.prepare("INSERT INTO roles (name, scope) VALUES ('Lifecycle manager', 'channel') RETURNING id").get();
+    const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
+    for (const perm of ['manage_channel_settings', 'manage_sub_channels']) await grant.run(role.id, perm);
+    await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(mod.id, role.id, parent.id);
+    const timer = (s, ch, hours, mode, response = 'toast') => emit(s, 'set-channel-expiry', response, { code: ch.code, hours, mode });
+    assert.match(await timer(editor, parent, 1, 'delete', 'error-msg'), /permission to delete/);
+    assert.match(await emit(editor, 'toggle-cleanup-exempt', 'error-msg', { code: parent.code }), /Only admins/);
+    const toggle = s => emit(s, 'toggle-cleanup-exempt', 'toast', { code: parent.code });
+    await Promise.all([toggle(admin), toggle(second)]);
+    assert.equal((await room(parent.id)).cleanup_exempt, 0);
+    await toggle(admin);
+    await grant.run(role.id, 'delete_channel');
+    assert.match(await timer(editor, parent, 2, 'delete', 'error-msg'), /exempt from cleanup/);
+    assert.match((await timer(editor, parent, 999, 'clear')).message, /every 720h/);
+    assert.equal((await room(parent.id)).auto_delete_interval_hours, 720);
+    assert.match((await timer(editor, parent, 0, 'delete')).message, /removed/);
+    assert.equal((await room(parent.id)).expires_at, null);
+
+    await emit(editor, 'get-channels', 'channels-list');
+    const layout = data => editor.timeout(10000).emitWithAck('set-forum-layout', { code: parent.code, ...data });
+    const tags = await emit(editor, 'set-forum-tags', 'forum-tags-updated', {
+      code: parent.code, tags: [' Help ', { name: 'help' }, { name: 'Art', emoji: ' 🎨 ' }],
+    });
+    assert.deepEqual(tags.tags, [{ name: 'Help' }, { name: 'Art', emoji: '🎨' }]);
+    const saved = await layout({ view: 'gallery', shape: '3:4', tile: 20.3, locked: true });
+    assert.equal(saved.success, true);
+    assert.equal(saved.layout.tile, 20.5);
+    assert.deepEqual(JSON.parse((await room(parent.id)).forum_layout), saved.layout);
+    await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(parent.id, mod.id);
+    assert.match((await layout({})).error, /permission/);
+    let leaked = false;
+    editor.on('forum-tags-updated', () => { leaked = true; });
+    await emit(admin, 'set-forum-tags', 'forum-tags-updated', { code: parent.code, tags: [] });
+    await drain(editor);
+    assert.equal(leaked, false);
+    assert.equal((await room(parent.id)).forum_tags, null);
+
+    const elsewhere = await create('elsewhere');
+    const head = await message(child, 'head');
+    const reply = await message(elsewhere, 'saved reply', 1, head.id);
+    assert.match(await emit(editor, 'delete-sub-channel', 'error-msg', { code: child.code }), /protected messages/);
+    assert.match(await emit(admin, 'delete-channel', 'error-msg', { code: parent.code }), /protected messages/);
+    const dm = await db.prepare("INSERT INTO channels (code, name, is_dm) VALUES ('a12ed000', 'Lifecycle DM', 1) RETURNING id, code").get();
+    assert.match(await emit(admin, 'delete-channel', 'error-msg', { code: dm.code }), /Channel not found/);
+    assert.ok(await room(dm.id));
+    await db.prepare('UPDATE messages SET is_archived = 0 WHERE id = ?').run(reply.id);
+    assert.equal(await emit(editor, 'delete-sub-channel', 'error-msg', { code: child.code }), 'Sub-channel deleted');
+    assert.equal(await room(child.id), undefined);
+    const nested = await sub(parent, 'nested');
+    const files = ['lifecycle-owned.png', 'lifecycle-shared.png', 'lifecycle-foreign.png'];
+    for (const name of files) {
+      fs.writeFileSync(path.join(data, 'uploads', name), 'fixture');
+      await db.prepare("INSERT INTO upload_ownership (rel_path, user_id, scope) VALUES (?, ?, 'channel')").run(name, name === files[2] ? mod.id : owner);
+    }
+    await message(nested, files.map(f => '/uploads/' + f).join(' '));
+    await message(elsewhere, '/uploads/' + files[1]);
+    await db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) SELECT id, channel_id, user_id FROM messages WHERE channel_id = ?').run(nested.id);
+    await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) SELECT id, user_id, 'x' FROM messages WHERE channel_id = ?").run(nested.id);
+    // A late failure on the parent rolls back its children's rows as well.
+    await db.exec(`CREATE FUNCTION reject_lifecycle_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test delete failure'; END $$;
+      CREATE TRIGGER reject_lifecycle_delete BEFORE DELETE ON channels FOR EACH ROW
+      WHEN (OLD.id = ${parent.id}) EXECUTE FUNCTION reject_lifecycle_delete()`);
+    try {
+      assert.equal(await emit(admin, 'delete-channel', 'error-msg', { code: parent.code }), 'Failed to delete channel');
+      assert.ok(await room(nested.id));
+      assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(nested.id)).n, 1);
+      assert.equal(await db.prepare("SELECT id FROM audit_log WHERE action = 'channel_delete' AND target_id = ?").get(nested.id), undefined);
+      assert.equal(fs.existsSync(path.join(data, 'uploads', files[0])), true);
+    } finally {
+      await db.exec('DROP TRIGGER reject_lifecycle_delete ON channels; DROP FUNCTION reject_lifecycle_delete()');
+    }
+    const deleted = packet(admin, 'channel-deleted', e => e.code === parent.code);
+    admin.emit('delete-channel', { code: parent.code });
+    await deleted;
+    assert.equal(await room(nested.id), undefined);
+    assert.equal(await room(parent.id), undefined);
+    assert.equal(fs.existsSync(path.join(data, 'uploads', 'deleted-attachments', files[0])), true);
+    for (const name of files.slice(1)) assert.equal(fs.existsSync(path.join(data, 'uploads', name)), true);
+    const audits = await db.prepare("SELECT target_id, details FROM audit_log WHERE action = 'channel_delete' AND target_id IN (?, ?, ?) ORDER BY id").all(child.id, parent.id, nested.id);
+    assert.deepEqual(audits.map(x => x.target_id), [child.id, parent.id, nested.id]);
+    assert.equal(JSON.parse(audits[2].details).deleted_with_parent, parent.code);
+
+    const recurring = await create('recurring');
+    const permanent = await create('protected');
+    const expired = await create('expired', { temporary: true, duration: 1 });
+    const orphan = await sub(expired, 'surviving child');
+    const once = await create('old clear');
+    await timer(admin, recurring, 3, 'clear');
+    await timer(admin, permanent, 1, 'delete');
+    const keep = await message(recurring, 'keep', 1);
+    const drop = await message(recurring, 'discard');
+    const thread = await message(permanent, 'head');
+    await message(elsewhere, 'protected reply', 1, thread.id);
+    await message(permanent, 'discard');
+    await message(once, 'clear once');
+    for (const row of [keep, drop]) {
+      await db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)').run(row.id, recurring.id, owner);
+      await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, 'x')").run(row.id, owner);
+    }
+    await db.prepare("UPDATE channels SET auto_delete_mode = 'clear', auto_delete_interval_hours = NULL WHERE id = ?").run(once.id);
+    await db.prepare('UPDATE channels SET is_temp_voice = 1 WHERE id = ?').run(permanent.id);
+    const receipts = [];
+    admin.on('channel-deleted', e => receipts.push(e));
+    admin.on('channel-messages-cleared', e => receipts.push(e));
+    await db.prepare('UPDATE channels SET expires_at = ? WHERE id IN (?, ?, ?, ?)').run(new Date(Date.now() - 60000).toISOString(),
+      recurring.id, permanent.id, expired.id, once.id);
+    // The actual server's minute timer covers a recurring clear, an older
+    // row with no repeat interval, and deletion with and without protection.
+    for (let i = 0; i < 140 && receipts.length < 4; i++) await wait(500);
+    assert.deepEqual(receipts.map(e => [e.code, e.reason]).sort(), [
+      [recurring.code, 'auto-clear'], [permanent.code, 'auto-clear'], [expired.code, 'expired'], [once.code, 'auto-clear'],
+    ].sort());
+    assert.equal(await room(expired.id), undefined);
+    assert.equal((await room(orphan.id)).parent_channel_id, null);
+    assert.equal((await room(once.id)).expires_at, null);
+    assert.equal((await room(permanent.id)).is_temp_voice, 0);
+    assert.equal((await room(permanent.id)).expires_at, null);
+    const rearmed = (await room(recurring.id)).expires_at;
+    assert.ok(Math.abs(Date.parse(rearmed.replace(' ', 'T') + 'Z') - Date.now() - 3 * 3600000) < 60000);
+    const remaining = await db.prepare('SELECT id FROM messages WHERE channel_id IN (?, ?, ?) ORDER BY id').all(recurring.id, permanent.id, once.id);
+    assert.deepEqual(remaining.map(m => m.id), [keep.id, thread.id]);
+    for (const table of ['pinned_messages', 'reactions']) {
+      const refs = await db.prepare(`SELECT message_id FROM ${table} WHERE message_id IN (?, ?)`).all(keep.id, drop.id);
+      assert.deepEqual(refs, [{ message_id: keep.id }]);
+    }
+
+    const { sweepExpiredChannels } = require('../src/db/channelDeletion');
+    const raced = await create('racing timer');
+    const past = new Date(Date.now() - 60000).toISOString();
+    const arm = () => db.prepare("UPDATE channels SET expires_at = ?, auto_delete_mode = 'clear', auto_delete_interval_hours = 1 WHERE id = ?").run(past, raced.id);
+    const observed = [];
+    const sweep = () => sweepExpiredChannels(db, result => observed.push(result.channel.id));
+    await arm();
+    await Promise.all([sweep(), sweep()]);
+    assert.deepEqual(observed, [raced.id]);
+
+    await arm();
+    const sentinel = await message(raced, 'saved after cancelling');
+    let pending;
+    try {
+      await db.withTransaction(async tx => {
+        await tx.prepare('UPDATE channels SET expires_at = NULL WHERE id = ?').run(raced.id);
+        const { pid } = await tx.prepare('SELECT pg_backend_pid() AS pid').get();
+        pending = sweep();
+        // Wait until the sweep found the old expiry and is waiting on our
+        // update. On release it must recheck the timer and keep the message.
+        for (let i = 0; i < 150; i++) {
+          const waiting = await db.prepare('SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)) LIMIT 1').get(pid);
+          if (waiting) return;
+          await wait(20);
+        }
+        assert.fail('expiry worker never waited for the timer update');
+      });
+    } finally {
+      await pending;
+    }
+    assert.deepEqual(observed, [raced.id]);
+    assert.ok(await db.prepare('SELECT id FROM messages WHERE id = ?').get(sentinel.id));
   });
   await t.test('a restart preserves identities, settings and the default room', async () => {
     const before = await db.prepare('SELECT value FROM server_settings WHERE key = ?').get('server_fingerprint');

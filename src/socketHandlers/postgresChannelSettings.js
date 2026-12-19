@@ -2,22 +2,18 @@
 
 const { CHANNEL_NAME_RE } = require('./helpers');
 const createPermissions = require('./asyncPermissions');
+const { serializableSteps } = require('../db/transactionSteps');
 const { channelMembers } = require('./postgresPresence');
 const { postingSettings, checkText } = require('./postgresPosting');
 const { COLUMN } = require('../channelTypes');
 const { messageChannelMember } = require('../db/messageManagement');
 const {
-  roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
+  roomCode, roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
   roomsForReorder, roomPositionUpdate,
 } = require('../db/channelSettings');
 const readAuditLog = require('../db/auditLog');
 
 const postingFunctions = { text: 'Text chat', read_only: 'Read-only mode', reactions: 'Reactions' };
-
-function roomCode(value) {
-  const code = typeof value === 'string' ? value.trim() : '';
-  return /^[a-f0-9]{8}$/i.test(code) ? code : null;
-}
 
 async function canReach(tx, user, room, permissions) {
   return user.isAdmin || (!!await messageChannelMember(tx, room.id, user.id) &&
@@ -69,12 +65,12 @@ function createPostgresChannelSettings({ io, db, permissions, broadcastChannelLi
       const code = roomCode(data?.code);
       if (!code) return;
       return inRoomOrder(code, async () => {
-        const { room, change } = await db.withTransaction(async tx => {
+        const { room, change } = await serializableSteps(db, function* (tx) {
           // Posting takes a shared lock on this row, so the new rules apply
           // to sends in the order their transactions are committed.
-          const room = await roomForSettings(tx, code);
+          const room = yield roomForSettings(tx, code);
           if (!room) throw new Error('Channel not found');
-          return { room, change: await update(tx, room, createPermissions(tx)) };
+          return { room, change: yield update(tx, room, createPermissions(tx)) };
         });
         if (!change) return;
         if (change.audit) await logAudit({
@@ -166,8 +162,7 @@ function createPostgresChannelSettings({ io, db, permissions, broadcastChannelLi
       if (!await canReach(tx, user, room, perms) || !await canOrganize(user, room.parent_channel_id, perms)) {
         throw new Error("You don't have permission to set categories");
       }
-      // Canonical casing is shared across rooms. Serialize its lookup and write.
-      await tx.prepare("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':haven_channel_categories'))").get();
+      // The serializable lookup also sees categories assigned by sub-channel creation.
       const category = await normalizeCategory(tx, data.category, room.id);
       await updateRoomSettings(tx, room.id, { category });
       return { toast: category ? `Category set to "${category}"` : 'Category removed' };

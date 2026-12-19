@@ -33,10 +33,11 @@ import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
 import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
 import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.33.7926';
-import AttentionMethods from './modules/app-attention.js?v=4.33.7927';
+import AttentionMethods from './modules/app-attention.js?v=4.33.7929';
+import VoiceCueSoundMethods from './modules/app-voice-cue-sounds.js?v=4.33.7928';
 import AppearanceMethods from './modules/app-appearance.js?v=4.33.7910';
 import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
-import SoundMethods from './modules/app-sounds.js?v=4.25.23';
+import SoundMethods from './modules/app-sounds.js?v=4.33.7928';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
@@ -451,6 +452,7 @@ class HavenApp {
     this._setupServerBar();
     this._applyGuestMode(); // (#5381) hide DM UI / lock down features for guests
     this._setupNotifications();
+    this._setupVoiceCueSounds();
     this._setupMasterVolume();
     this._setupPushNotifications();
     this._resyncDesktopBadgeOnFocus?.();
@@ -633,6 +635,7 @@ class HavenApp {
 Object.assign(HavenApp.prototype,
   SocketMethods,
   AttentionMethods,
+  VoiceCueSoundMethods,
   EmojiChooseMethods,
   SocketChannelMethods,
   SocketEventMethods,

@@ -74,3 +74,25 @@ test('a page only counts as read while someone is looking, and a phone needs a r
   // document.hidden, which a locked phone gets wrong.
   assert.doesNotMatch(src('app-socket.js'), /'visibility-change', \{ visible: !document\.hidden \}/);
 });
+
+test('an open chat in a window behind others, or minimised, is not being read (#6036)', async () => {
+  const { pathToFileURL } = require('node:url');
+  const mod = (await import(pathToFileURL(path.join(__dirname, '..', 'public/js/modules/app-attention.js')).href)).default;
+  const look = ({ hidden = false, focus = true, desktop, phone = false, touchedAgo = 0 }) => {
+    global.document = { hidden, hasFocus: () => focus };
+    global.window = desktop === undefined ? {} : { havenDesktop: desktop };
+    return mod._isActivelyViewing.call({ ...mod, _phoneDevice: phone, _lastInputAt: Date.now() - touchedAgo });
+  };
+  try {
+    assert.strictEqual(look({}), true, 'browser in front');
+    assert.strictEqual(look({ focus: false }), false, 'browser behind another window');
+    assert.strictEqual(look({ hidden: true }), false, 'minimised');
+    assert.strictEqual(look({ focus: false, desktop: { pageFocusFollowsWindow: true } }), false, 'Desktop unfocused');
+    assert.strictEqual(look({ focus: false, desktop: {} }), true, 'old Desktop: focus says nothing');
+    assert.strictEqual(look({ phone: true, focus: false }), true, 'phone just touched');
+    assert.strictEqual(look({ phone: true, touchedAgo: 10 * 60 * 1000 }), false, 'phone untouched for minutes');
+  } finally {
+    delete global.document;
+    delete global.window;
+  }
+});

@@ -3,7 +3,7 @@
 const { utcStamp } = require('../socketHandlers/helpers');
 
 function messageChannel(db, code, { messageId = null, pinning = false } = {}) {
-  const lock = db.kind === 'postgres' ? (pinning ? 'FOR NO KEY UPDATE OF c' : 'FOR SHARE OF c') : '';
+  const lock = db.sql.lock(pinning ? 'noKeyUpdate' : 'share', 'c');
   return db.prepare(`
     SELECT c.id, c.code, c.name, c.is_dm, c.is_group, c.is_forum, c.role_gate, c.reactions_enabled,
            c.read_only, c.text_enabled, c.slow_mode_interval
@@ -14,13 +14,12 @@ function messageChannel(db, code, { messageId = null, pinning = false } = {}) {
 }
 
 function messageChannelMember(db, channelId, userId) {
-  const lock = db.kind === 'postgres' ? 'FOR SHARE' : '';
-  return db.prepare(`SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ? ${lock}`)
+  return db.prepare(`SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?${db.sql.lock('share')}`)
     .get(channelId, userId);
 }
 
 function messageForAction(db, channelId, messageId, { historyOnly = false, deleting = false } = {}) {
-  const lock = db.kind === 'postgres' ? (deleting ? 'FOR UPDATE OF m' : 'FOR NO KEY UPDATE OF m') : '';
+  const lock = db.sql.lock(deleting ? 'update' : 'noKeyUpdate', 'm');
   const roleMenu = db.kind === 'postgres'
     ? ', EXISTS (SELECT 1 FROM role_menus rm WHERE rm.message_id = m.id) AS role_menu'
     : '';
