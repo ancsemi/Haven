@@ -239,10 +239,9 @@ _listenFeatureEvents() {
       if (arrow) arrow.classList.remove('collapsed');
       localStorage.setItem('haven_dm_collapsed', false);
     }
-    // Open the new/existing DM as a PiP overlay rather than switching the
-    // active channel. Single-click on the sidebar entry, the "Message [User]"
-    // button, and right-click → DM all funnel through here.
-    this._openDMPiP?.(data.code);
+    // The "Message [User]" button and right-click → DM funnel through here:
+    // the floating window, or the full view if Settings > Chat says so.
+    this._openDmPreferred?.(data.code);
     // Scroll the DM channel into view in the sidebar
     const dmEl = document.querySelector(`.channel-item[data-code="${data.code}"]`);
     if (dmEl) dmEl.scrollIntoView({ behavior: this._scrollBehavior(), block: 'nearest' });

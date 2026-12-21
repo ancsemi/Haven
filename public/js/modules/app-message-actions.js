@@ -288,7 +288,7 @@ _bindMessageClicks() {
     e.stopPropagation();
     const ch = (this.channels || []).find(c => c.code === code);
     if (ch && ch.is_dm) {
-      this._openDMPiP?.(code);
+      this._openDmPreferred?.(code);
     } else {
       this.switchChannel?.(code);
     }

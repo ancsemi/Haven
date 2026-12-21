@@ -1158,12 +1158,7 @@ _renderChannels() {
         // Users can flip this in Settings → Chat: when "Open DMs in
         // fullscreen on single click" is on, single-click switches to the
         // full DM and double-click opens the PiP. (#5295)
-        if (localStorage.getItem('haven_dm_fullscreen_default') === 'true') {
-          this._closeDMPiP?.();
-          this.switchChannel(ch.code);
-        } else {
-          this._openDMPiP?.(ch.code);
-        }
+        this._openDmPreferred?.(ch.code);
         // On mobile, the sidebar covers the chat. Close it so the user
         // can actually see the DM they just picked.
         this._closeMobilePanels?.();

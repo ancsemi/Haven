@@ -505,6 +505,17 @@ _bindThreadAndDmPanels() {
   document.querySelectorAll('.pip-input-resizer').forEach(handle => this._bindInputResizer(handle));
 },
 
+// Open a DM the way the person chose in Settings > Chat: the full view when
+// "Open DMs in fullscreen" is on, otherwise the floating window. Every way
+// of opening a DM goes through here, not only a click in the sidebar (#6037).
+_openDmPreferred(code) {
+  if (localStorage.getItem('haven_dm_fullscreen_default') !== 'true') return this._openDMPiP(code);
+  const ch = (this.channels || []).find(c => c.code === code);
+  if (!ch || !ch.is_dm) return;
+  this._closeDMPiP?.();
+  if (code !== this.currentChannel) this.switchChannel(code);
+},
+
 // ── DM Picture-in-Picture (overlay panel, like thread PiP) ──
 // Opens a floating, draggable, resizable panel that hosts a DM
 // without leaving the user's current channel. The DM panel is its

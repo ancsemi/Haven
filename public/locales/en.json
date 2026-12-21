@@ -1993,7 +1993,7 @@
       "emote_words": "Turn emote names into emotes when I send",
       "emote_words_hint": "A word that is exactly a custom emote's name, capitals included, is sent as that emote, with no colons. Code, links and mentions are left alone. Only changes this device.",
       "dm_fullscreen": "Open DMs in fullscreen on single click",
-      "dm_fullscreen_hint": "Single-click a DM to open it in the full pane instead of a floating PiP. Double-click opens the PiP.",
+      "dm_fullscreen_hint": "DMs open in the full pane instead of the small floating window, whether you click one in the sidebar, a Message button or a link. Double-click a DM in the sidebar for the floating window.",
       "mouse_nav": "Mouse side buttons go back and forward",
       "mouse_nav_hint": "Back closes the thread or pop-out DM you opened, or returns to the channel you came from. Turn this off if a side button is your push to talk or a hotkey in another program: the side buttons then do nothing in Haven.",
       "hover_profile_card": "Show profile card on hover",
