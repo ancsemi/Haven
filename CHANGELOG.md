@@ -70,6 +70,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Two parts of the same bot message can no longer share a `custom_id`. It was checked among an embed's widgets and among the action rows, but not across the two, so a widget and a button could both answer to the same name and a click on one be read as the other.
 - A new account no longer arrives to a sidebar full of red badges. Everything posted before you joined counts as read, in channels and in forum topics alike, so only what happens after you arrive can mark a channel unread. The same goes for a guest, and for a channel you are given access to later: it brings no backlog with it.
 
+## [4.32.1] - 2026-12-22
+
+### Security
+- A round of security fixes across the server, from a full review of the code: game scores, message handling, moderation, roles, sign-in, bots and profiles all got stricter checks. Updating is recommended for everyone.
+- The Shippy Container leaderboard only takes scores from rounds the server can confirm. An admin can remove an entry with the ✕ next to it.
+- Bots made by members who are not the admin follow the same rules as the person who made them: auto-mod applies to what they post, and they can only ping @everyone, @here or a role if that person can.
+
 ## [4.32.0] - 2026-12-08
 
 ### Added
