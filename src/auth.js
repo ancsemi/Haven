@@ -97,6 +97,13 @@ function verifyTotpChallengeToken(token) {
   } catch { return null; }
 }
 
+// The version of the terms the app says was accepted, or '' when it is not a
+// version number at all, which counts as not accepting them.
+function acceptedTerms(raw) {
+  const version = typeof raw === 'string' ? raw.trim() : '';
+  return /^\d{1,3}(\.\d{1,3}){0,2}$/.test(version) ? version : '';
+}
+
 // Wrong passwords, per account. Twenty in 15 minutes closes the account to
 // addresses it has never been used from, so guessing from many addresses gets
 // nowhere. An address the owner has signed in from before is only held to its
@@ -130,6 +137,15 @@ function _notePwFail(userId, ip) {
 function _clearPwFails(userId, ip) {
   const rest = _pwFailsRecent(userId).filter(f => f.ip !== ip);
   if (rest.length) _pwFails.set(userId, rest); else _pwFails.delete(userId);
+}
+// The password check for someone already signed in, under the same limit as
+// signing in. False when it failed, with the answer already sent.
+async function _passwordOk(req, res, user, password, wrong = 'Incorrect password') {
+  if (_pwBlocked(user.id, req.ip)) { res.status(429).json({ error: PW_BLOCKED_MSG }); return false; }
+  if (await bcrypt.compare(password, user.password_hash)) { _clearPwFails(user.id, req.ip); return true; }
+  _notePwFail(user.id, req.ip);
+  res.status(401).json({ error: wrong });
+  return false;
 }
 const PW_BLOCKED_MSG = 'Too many wrong passwords for this account. Wait a few minutes and try again.';
 // For code checks outside login (transfer-admin): the same per-account limit
@@ -356,7 +372,7 @@ router.post('/guest-login', authLimiter, async (req, res) => {
     }
 
     const username = sanitizeString(req.body.username, 20);
-    const eulaVersion = typeof req.body.eulaVersion === 'string' ? req.body.eulaVersion.trim() : '';
+    const eulaVersion = acceptedTerms(req.body.eulaVersion);
     const ageVerified = req.body.ageVerified === true;
     if (!username) return res.status(400).json({ error: 'Username required' });
     if (username.length < 3 || username.length > 20) {
@@ -569,7 +585,7 @@ router.post('/register', authLimiter, async (req, res) => {
   try {
     const username = sanitizeString(req.body.username, 20);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
-    const eulaVersion = typeof req.body.eulaVersion === 'string' ? req.body.eulaVersion.trim() : '';
+    const eulaVersion = acceptedTerms(req.body.eulaVersion);
     const ageVerified = req.body.ageVerified === true;
 
     if (!username || !password) {
@@ -783,7 +799,7 @@ router.post('/login', authLimiter, async (req, res) => {
   try {
     const username = sanitizeString(req.body.username, 20);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
-    const eulaVersion = typeof req.body.eulaVersion === 'string' ? req.body.eulaVersion.trim() : '';
+    const eulaVersion = acceptedTerms(req.body.eulaVersion);
     const ageVerified = req.body.ageVerified === true;
 
     if (!username || !password) {
@@ -888,6 +904,7 @@ router.post('/login', authLimiter, async (req, res) => {
     if (okWithOriginal && user.temp_password_hash) {
       user.password_version = _cancelTempReset(db, user);
       user.must_change_password = 0;
+      _dropSockets(req, user.id);
     }
 
     const token = jwt.sign(
@@ -1033,11 +1050,13 @@ router.post('/change-password-required', authLimiter, async (req, res) => {
 
     let preserved = false;
     if (oldPassword) {
+      if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
       let matchesOriginal = false;
       try { matchesOriginal = await bcrypt.compare(oldPassword, user.password_hash); } catch { /* unusable stored hash counts as no match, so this fails closed */ }
       if (matchesOriginal) {
         preserved = true;
       } else {
+        _notePwFail(user.id, req.ip);
         return res.status(401).json({ error: 'Old password did not match', code: 'old_password_invalid' });
       }
     }
@@ -1056,6 +1075,7 @@ router.post('/change-password-required', authLimiter, async (req, res) => {
         .run(hash, newPwv, user.id);
     }
     _forgetPwv(user.id);
+    _dropSockets(req, user.id);
     const displayName = user.display_name || user.username;
     const freshToken = jwt.sign(
       { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName, pwv: newPwv },
@@ -1177,6 +1197,7 @@ router.post('/totp/validate', authLimiter, async (req, res) => {
     // client routes them to the forced change-password screen.
     if (challenge.cancelTempReset) {
       user.password_version = _cancelTempReset(db, user);
+      _dropSockets(req, user.id);
     }
 
     const displayName = user.display_name || user.username;
@@ -1268,7 +1289,7 @@ router.post('/totp/verify-setup', authLimiter, async (req, res) => {
     {
       const password = typeof req.body.password === 'string' ? req.body.password : '';
       if (!password) return res.status(400).json({ error: 'Enter your password to turn on 2FA' });
-      if (!(await bcrypt.compare(password, user.password_hash))) return res.status(401).json({ error: 'Incorrect password' });
+      if (!await _passwordOk(req, res, user, password)) return;
     }
     if (!user.totp_secret) {
       return res.status(400).json({ error: 'No 2FA setup in progress. Start setup first.' });
@@ -1349,8 +1370,7 @@ router.post('/totp/disable', authLimiter, async (req, res) => {
       return res.status(400).json({ error: '2FA is not enabled' });
     }
 
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Incorrect password' });
+    if (!await _passwordOk(req, res, user, password)) return;
 
     db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?').run(user.id);
     db.prepare('DELETE FROM totp_backup_codes WHERE user_id = ?').run(user.id);
@@ -1404,8 +1424,7 @@ router.post('/totp/regenerate-backup', authLimiter, async (req, res) => {
       return res.status(400).json({ error: '2FA is not enabled' });
     }
 
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Incorrect password' });
+    if (!await _passwordOk(req, res, user, password)) return;
 
     const backupCodes = generateBackupCodes(8);
     db.prepare('DELETE FROM totp_backup_codes WHERE user_id = ?').run(user.id);
@@ -1454,8 +1473,7 @@ router.post('/change-password', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Password must not contain your username' });
     }
 
-    const valid = await bcrypt.compare(currentPassword, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Current password is incorrect' });
+    if (!await _passwordOk(req, res, user, currentPassword, 'Current password is incorrect')) return;
 
     const hash = await bcrypt.hash(newPassword, 12);
     const newPwv = (user.password_version || 1) + 1;
@@ -1520,8 +1538,7 @@ router.post('/revoke-sessions', authLimiter, async (req, res) => {
     }
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     if (!password) return res.status(400).json({ error: 'Password required' });
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Password is incorrect' });
+    if (!await _passwordOk(req, res, user, password, 'Password is incorrect')) return;
 
     const newPwv = revokeSessions(user.id);
 
@@ -1599,7 +1616,10 @@ function _currentPwv(userId) {
   if (hit && now - hit.at < _PWV_CACHE_MS) return hit.pwv;
   let pwv = null;
   try {
-    const row = getDb().prepare('SELECT password_version, bot_disabled FROM users WHERE id = ?').get(userId);
+    const row = getDb().prepare('SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?').get(userId);
+    // Banned: no session, on any route. Not remembered, so lifting the ban
+    // counts at once.
+    if (row && row.banned) { _pwvCache.delete(userId); return 'gone'; }
     // No row means the account is gone: its tokens are no longer sessions.
     // A disabled bot's token is refused the same way until it is enabled.
     pwv = row && !row.bot_disabled ? (row.password_version || 1) : 'gone';
@@ -1646,12 +1666,13 @@ async function verifyTokenAsync(token, opts = {}) {
     if (decoded && decoded.id && !decoded.purpose) {
       let row;
       try {
-        row = await getAsyncDb().prepare('SELECT password_version, bot_disabled FROM users WHERE id = ?').get(decoded.id);
+        row = await getAsyncDb().prepare('SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?').get(decoded.id);
       } catch (err) {
         console.warn('[auth] could not check the session, refusing it:', err.message);
         return null;
       }
-      if (!row || row.bot_disabled || (decoded.pwv || 1) !== (row.password_version || 1)) return null;
+      // The socket sign-in asks for banned accounts too, to tell them so.
+      if (!row || row.bot_disabled || (row.banned && !opts.allowBanned) || (decoded.pwv || 1) !== (row.password_version || 1)) return null;
     }
     if (!await idleSignout.allowed(getDb(), token, decoded)) return null;
     return decoded;
@@ -1663,6 +1684,28 @@ async function verifyTokenAsync(token, opts = {}) {
 // Called right after password_version is written so the change takes effect
 // immediately instead of waiting out the cache.
 function _forgetPwv(userId) { _pwvCache.delete(userId); }
+
+// Whether the session a socket signed in with still stands: the password
+// version has not moved on since, and the account is neither gone nor banned.
+function sessionStands(user) {
+  return !!user && _currentPwv(user.id) === (user.pwv || 1);
+}
+
+// Close what the ended sessions still have open.
+function _dropSockets(req, userId) {
+  const io = req.app.get('io');
+  if (!io) return;
+  // After the answer, so this browser has its new token before its own old
+  // connection goes. Nothing sent on an ended session is acted on meanwhile.
+  setTimeout(() => {
+    for (const [, s] of io.sockets.sockets) {
+      if (s.user && s.user.id === userId && !sessionStands(s.user)) {
+        s.emit('force-logout', { reason: 'sessions_revoked' });
+        s.disconnect(true);
+      }
+    }
+  }, 500).unref();
+}
 function revokeSessions(userId) {
   const db = getDb();
   const next = (db.prepare('SELECT password_version FROM users WHERE id = ?').get(userId)?.password_version || 1) + 1;
@@ -1719,8 +1762,7 @@ router.post('/recovery-codes/generate', authLimiter, async (req, res) => {
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
     if (!user) return res.status(401).json({ error: 'User not found' });
 
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Incorrect password' });
+    if (!await _passwordOk(req, res, user, password)) return;
 
     // Generate 8 new codes, replacing any existing unused ones
     const codes = generateBackupCodes(8);
@@ -1747,13 +1789,14 @@ router.post('/recover-account', authLimiter, async (req, res) => {
     if (!username || !code || !newPassword) {
       return res.status(400).json({ error: 'Username, recovery code, and new password required' });
     }
-    if (newPassword.length < 8) {
-      return res.status(400).json({ error: 'New password must be at least 8 characters' });
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ error: 'New password must be 8-128 characters' });
     }
 
     const db = getDb();
     const user = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(username);
     if (!user) return res.status(401).json({ error: 'Invalid username or recovery code' });
+    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
 
     // Find a matching unused code
     const storedCodes = db.prepare(
@@ -1767,7 +1810,10 @@ router.post('/recover-account', authLimiter, async (req, res) => {
         break;
       }
     }
-    if (!matchedId) return res.status(401).json({ error: 'Invalid username or recovery code' });
+    if (!matchedId) {
+      _notePwFail(user.id, req.ip);
+      return res.status(401).json({ error: 'Invalid username or recovery code' });
+    }
 
     // Mark code used
     db.prepare('UPDATE account_recovery_codes SET used = 1 WHERE id = ?').run(matchedId);
@@ -2279,14 +2325,14 @@ router.get('/SSO', (req, res) => {
 });
 
 // POST /api/auth/SSO/approve: User clicks Approve on consent page
-router.post('/SSO/approve', (req, res) => {
+router.post('/SSO/approve', authLimiter, (req, res) => {
   const token = req.headers.authorization?.split(' ')[1];
   const decoded = token ? verifyToken(token) : null;
   if (!decoded) return res.status(401).json({ error: 'Unauthorized' });
 
   const authCode = typeof req.body.authCode === 'string' ? req.body.authCode.trim() : '';
   const origin = typeof req.body.origin === 'string' ? req.body.origin.trim().slice(0, 200) : '';
-  if (!authCode || authCode.length < 32) {
+  if (!authCode || authCode.length < 32 || authCode.length > 128) {
     return res.status(400).json({ error: 'Invalid auth code' });
   }
 
@@ -2404,6 +2450,8 @@ function _usernameFromClaims(db, claims) {
     const cleaned = c.trim().replace(/[^a-zA-Z0-9_]/g, '');
     if (cleaned.length >= 3) { base = cleaned.slice(0, 20); break; }
   }
+  // A name the admin blocked is no more use than none.
+  if (base && nameRefusal(db, base)) base = '';
   // Nothing usable in the claims: fall back to the subject, which always exists.
   if (!base) base = `sso_${String(claims.sub).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`;
   if (base.length < 3) base = `${base}_sso`;
@@ -2580,4 +2628,4 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
   }
 });
 
-module.exports = { router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail };
+module.exports = { sessionStands, router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail, passwordLimited: _pwBlocked, notePasswordFail: _notePwFail, acceptedTerms };
