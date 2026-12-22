@@ -6,7 +6,7 @@ const { utcStamp, isString, sanitizeText, isValidUploadPath, normalizeDisplayNam
 const { generateConnectToken } = require('../auth');
 const { setEnvValue, clearEnvValue, isWritableKey } = require('../envStore');
 const { saveFcmToken } = require('../fcm');
-const { validHighScore, isKnownGame } = require('../highScores');
+const { leaderboard } = require('../highScores');
 const { badgesForProfile } = require('../badges');
 const { themePreferenceAllowed } = require('../themeMetadata');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
@@ -1046,64 +1046,11 @@ module.exports = function register(socket, ctx) {
   });
 
   // ── High Scores ─────────────────────────────────────────
-  socket.on('submit-high-score', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const game = typeof data.game === 'string' ? data.game.trim() : '';
-    if (!game || !/^[a-z0-9_-]{1,32}$/.test(game)) return;
-    if (!isKnownGame(game)) return;
-    // Same rule as POST /api/high-scores: a safe integer under the game's ceiling.
-    const score = validHighScore(game, data.score);
-    if (score === null) return;
-
-    const current = db.prepare(
-      'SELECT score FROM high_scores WHERE user_id = ? AND game = ?'
-    ).get(socket.user.id, game);
-
-    const improved = !current || score > current.score;
-    if (improved) {
-      db.prepare(
-        'INSERT OR REPLACE INTO high_scores (user_id, game, score, updated_at) VALUES (?, ?, ?, datetime(\'now\'))'
-      ).run(socket.user.id, game, score);
-
-      if (socket.currentChannel) {
-        io.to(socket.currentChannel).emit('new-high-score', {
-          username: socket.user.displayName,
-          game,
-          score,
-          previous: current ? current.score : 0
-        });
-      }
-    }
-
-    const leaderboard = db.prepare(`
-      SELECT hs.user_id, COALESCE(u.display_name, u.username) as username, hs.score
-      FROM high_scores hs JOIN users u ON hs.user_id = u.id
-      WHERE hs.game = ? AND hs.score > 0
-        AND NOT EXISTS (
-          SELECT 1 FROM user_preferences up
-          WHERE up.user_id = u.id AND up.key = 'hide_score_badge' AND up.value = 'true'
-        )
-      ORDER BY hs.score DESC LIMIT 50
-    `).all(game);
-    // Everyone hears about a new best; an unchanged board goes only to the
-    // sender, so repeating a score is not a broadcast to the whole server.
-    (improved ? io.except('bot-sockets') : socket).emit('high-scores', { game, leaderboard });
-  });
-
+  // Scores are saved over HTTP only: src/routes/highScores.js.
   socket.on('get-high-scores', (data) => {
     if (!data || typeof data !== 'object') return;
     const game = typeof data.game === 'string' ? data.game.trim() : 'flappy';
-    const leaderboard = db.prepare(`
-      SELECT hs.user_id, COALESCE(u.display_name, u.username) as username, hs.score
-      FROM high_scores hs JOIN users u ON hs.user_id = u.id
-      WHERE hs.game = ? AND hs.score > 0
-        AND NOT EXISTS (
-          SELECT 1 FROM user_preferences up
-          WHERE up.user_id = u.id AND up.key = 'hide_score_badge' AND up.value = 'true'
-        )
-      ORDER BY hs.score DESC LIMIT 50
-    `).all(game);
-    socket.emit('high-scores', { game, leaderboard });
+    socket.emit('high-scores', { game, leaderboard: leaderboard(db, game) });
   });
 
   // ── Android Beta Signup ─────────────────────────────────
