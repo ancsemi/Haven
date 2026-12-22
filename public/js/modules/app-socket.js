@@ -880,10 +880,14 @@ _listenSession() {
 
   // Password was changed on this or another session: force re-login
   this.socket.on('force-logout', (data) => {
+    // The change was made here: this page already holds the fresh token, and
+    // socket.io leaves it to us to come back after the server hangs up.
+    const comeBack = () => setTimeout(() => { if (this.socket && !this.socket.connected) this.socket.connect(); }, 1000);
     if (data && data.reason === 'password_changed') {
       // If WE just changed the password, skip the kick; we already have the fresh token
       if (this._justChangedPassword) {
         this._justChangedPassword = false;
+        comeBack();
         return;
       }
       this._clearChannelCodeMap();
@@ -895,6 +899,7 @@ _listenSession() {
       // token and stay put. Every other device gets sent back to the login page.
       if (this._justRevokedSessions) {
         this._justRevokedSessions = false;
+        comeBack();
         return;
       }
       this._clearChannelCodeMap();
@@ -905,6 +910,7 @@ _listenSession() {
       // If WE just enabled TOTP, skip the kick; we already have the fresh token
       if (this._justEnabledTotp) {
         this._justEnabledTotp = false;
+        comeBack();
         return;
       }
       this._clearChannelCodeMap();
