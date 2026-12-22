@@ -165,6 +165,9 @@ module.exports = function register(socket, ctx) {
     }
     return null;
   }
+  // A role can open channels. A guest sees only the channels the admin chose
+  // for guests, and a bot only what it was given.
+  const maySelfAssign = (user) => !user.isGuest && !user.botAccount;
   function setSelfRole(userId, roleId, held, grantedBy) {
     const has = db.prepare('SELECT 1 FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').get(userId, roleId);
     if (held && !has) {
@@ -174,6 +177,7 @@ module.exports = function register(socket, ctx) {
     } else if (!held && has) {
       applyRoleChannelAccess(roleId, userId, 'revoke');
       db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').run(userId, roleId);
+      db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS NULL AND allowed = 1').run(userId, roleId);
       syncSeeAllMemberships(userId);
     } else return false;
     refreshUserRoles(userId);
@@ -193,6 +197,7 @@ module.exports = function register(socket, ctx) {
     // of one is always allowed.
     if (held && roleGrantRefusal(entry.id, row.created_by)) return;
     if (held && row.created_by === sock.user.id && !sock.user.isAdmin) return;
+    if (held && !maySelfAssign(sock.user)) return;
     if (held) {
       const refusal = applyPickLimit(sock.user, row, entry.id);
       if (refusal) {
@@ -515,6 +520,7 @@ module.exports = function register(socket, ctx) {
     if (!entry) return cb({ error: 'That role is not on the menu' });
     const has = !!db.prepare('SELECT 1 FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').get(socket.user.id, roleId);
     const held = data.held === undefined ? !has : !!data.held;
+    if (held && !maySelfAssign(socket.user)) return cb({ error: 'Roles are not available to this account' });
     if (held && roleGrantRefusal(roleId, row.created_by)) return cb({ error: 'This menu can no longer hand out that role' });
     // Nobody hands themselves a role from their own menu, as assign-role
     // refuses changing your own roles.
@@ -897,6 +903,12 @@ module.exports = function register(socket, ctx) {
       const myLevel = getUserEffectiveLevel(socket.user.id);
       if (!target || target.level >= myLevel) return cb({ error: `You can only delete roles below your level (${myLevel})` });
       if (roleTopHolderLevel(roleId) >= myLevel) return cb({ error: `Someone holds this role at or above your level (${myLevel})` });
+      const refusal = roleGrantRefusal(roleId);
+      if (refusal) return cb({ error: refusal });
+      // Taking the last role off a channel's requirement opens the channel.
+      const gated = db.prepare('SELECT role_gate FROM channels WHERE role_gate IS NOT NULL').all()
+        .some(ch => ctx.parseRoleGate(ch.role_gate)?.roles.includes(roleId));
+      if (gated) return cb({ error: 'A channel requires this role. Change who can open that channel first, or ask the admin' });
     }
 
     // Read the holders first: after the delete there is nothing left to ask.
@@ -1450,6 +1462,10 @@ module.exports = function register(socket, ctx) {
       return cb({ error: 'You can only change roles for people ranked below you' });
     }
 
+    // Only a role they hold: revoking takes its channels away with it.
+    const holds = db.prepare(`SELECT 1 FROM user_roles WHERE user_id = ? AND role_id = ? AND ${channelId ? 'channel_id = ?' : 'channel_id IS NULL'}`)
+      .get(...[userId, roleId, channelId].filter(v => v !== null));
+    if (!holds) return cb({ error: 'They do not have that role' });
     applyRoleChannelAccess(roleId, userId, 'revoke');
 
     // The per-person overrides that came with the role go with it; left
@@ -1693,7 +1709,7 @@ module.exports = function register(socket, ctx) {
     // A group can open channels and carry an upload limit. A guest sees only
     // the channels the admin chose for guests, and a bot only what it was
     // given, so neither picks groups for itself.
-    if (socket.user.isGuest || socket.user.botAccount) return cb({ error: 'Groups are not available to this account' });
+    if (!maySelfAssign(socket.user)) return cb({ error: 'Groups are not available to this account' });
 
     const groupIds = [...new Set(data.groupIds.map(id => isInt(id) ? id : null).filter(id => id !== null))];
     try {
@@ -1741,6 +1757,7 @@ module.exports = function register(socket, ctx) {
               AND role_id = ?
               AND channel_id IS NULL
           `).run(socket.user.id, roleId);
+          db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS NULL AND allowed = 1').run(socket.user.id, roleId);
         }
 
         for (const roleId of toAdd) {

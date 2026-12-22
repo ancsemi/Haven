@@ -6,7 +6,8 @@ const { clearChannelRuntimeState } = require('../channelRotation');
 const { ipBanRefusal } = require('../ipBanGuard');
 const { deletableSql } = require('../protectedMessages');
 const { scrubUserMessages } = require('../scrubMessages');
-const { revokeSessions } = require('../auth');
+const { revokeSessions, forgetSession } = require('../auth');
+const { dropChannelRoles } = require('../channelMemberRemoval');
 
 // A scrub or purge leaves protected messages, and thread heads holding one,
 // as they are (src/protectedMessages.js).
@@ -150,6 +151,15 @@ module.exports = function register(socket, ctx) {
   }
   ctx.removeAccount = removeAccount;
 
+  // Whether this person could undo a ban placed by that one: an admin's
+  // stands, as does one from someone of equal or higher rank. The same rule
+  // as unban-user and the HTTP routes (modMayUndo in server.js).
+  function mayUndo(placedBy) {
+    if (socket.user.isAdmin || !placedBy || placedBy === socket.user.id) return true;
+    if (db.prepare('SELECT is_admin FROM users WHERE id = ?').get(placedBy)?.is_admin) return false;
+    return getUserEffectiveLevel(placedBy) < getUserEffectiveLevel(socket.user.id);
+  }
+
   // ── Kick user ───────────────────────────────────────────
   socket.on('kick-user', async (data) => {
     if (!data || typeof data !== 'object') return;
@@ -217,8 +227,7 @@ module.exports = function register(socket, ctx) {
         const delSub = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?');
         subs.forEach(s => delSub.run(s.id, data.userId));
         // Roles they held in that channel go too.
-        const delScoped = db.prepare('DELETE FROM user_roles WHERE user_id = ? AND channel_id = ?');
-        [kickCh.id, ...subs.map(s => s.id)].forEach(id => delScoped.run(data.userId, id));
+        dropChannelRoles(db, data.userId, [kickCh.id, ...subs.map(s => s.id)]);
       }
 
       if (targetInfo) {
@@ -367,6 +376,9 @@ module.exports = function register(socket, ctx) {
 
     const targetUser = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
     if (!targetUser) return refuse('User not found');
+    // Banning again takes over the ban, and with it who may lift it.
+    const priorBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(data.userId);
+    if (priorBan && !mayUndo(priorBan.banned_by)) return refuse('That ban was placed by an admin or by someone of equal or higher rank');
 
     try {
       db.prepare(
@@ -377,6 +389,7 @@ module.exports = function register(socket, ctx) {
       return refuse('Failed to ban user');
     }
 
+    forgetSession(data.userId); // web requests stop with it, at once
     for (const [, s] of io.sockets.sockets) {
       if (s.user && s.user.id === data.userId) {
         s.emit('banned', { reason });
@@ -487,7 +500,7 @@ module.exports = function register(socket, ctx) {
             seenIps.add(norm);
             // An address the target shares with staff, or with this machine,
             // stays open: banning it would lock out more than the target.
-            if (_ipBanRefusal(norm)) continue;
+            if (_ipBanRefusal(norm) || _ipBanHeldAbove(norm)) continue;
             stmt.run(norm, socket.user.id, ipReason.slice(0, 200));
             count++;
           }
@@ -1084,6 +1097,13 @@ module.exports = function register(socket, ctx) {
     });
   }
 
+  // Placing a ban again takes it over, so one this person could not lift is
+  // not theirs to place again either.
+  function _ipBanHeldAbove(ip) {
+    const prior = db.prepare('SELECT banned_by FROM ip_bans WHERE ip = ?').get(ip);
+    return !!prior && !mayUndo(prior.banned_by);
+  }
+
   // Validation and canonicalisation now live in src/clientIp.js so that the
   // ban gates, the user_ips recorder and this handler all agree on what an
   // address is. v3.42.0 also accepts CIDR ranges: a single IPv6 subscriber is
@@ -1102,11 +1122,12 @@ module.exports = function register(socket, ctx) {
   socket.on('ban-ip', (data) => {
     if (!data || typeof data !== 'object') return;
     if (!_canBanIp()) return socket.emit('error-msg', 'You don\'t have permission to ban IPs');
-    const input = (data.ip || '').trim();
+    const input = typeof data.ip === 'string' ? data.ip.trim() : '';
     if (!isValidIpOrCidr(input)) return socket.emit('error-msg', 'Invalid IP address or CIDR range');
     const ip = _canonicalBanEntry(input);
     const refusal = _ipBanRefusal(ip);
     if (refusal) return socket.emit('error-msg', refusal);
+    if (_ipBanHeldAbove(ip)) return socket.emit('error-msg', 'That IP ban was placed by an admin or by someone of equal or higher rank');
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
     try {
       db.prepare('INSERT OR REPLACE INTO ip_bans (ip, banned_by, reason) VALUES (?, ?, ?)').run(ip, socket.user.id, reason);
@@ -1139,7 +1160,7 @@ module.exports = function register(socket, ctx) {
   socket.on('unban-ip', (data) => {
     if (!data || typeof data !== 'object') return;
     if (!_canBanIp()) return socket.emit('error-msg', 'You don\'t have permission to unban IPs');
-    const raw = (data.ip || '').trim();
+    const raw = typeof data.ip === 'string' ? data.ip.trim() : '';
     if (!raw) return;
     // Try the canonical form first, then the literal string, so entries stored
     // by older versions (pre-normalisation) can still be lifted from the UI.
