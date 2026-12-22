@@ -1370,7 +1370,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const saved = { [name]: { hidden: true, customOrder: 2 } };
     assert.deepEqual(await privateRequest(soundPrefs, 'POST', { prefs: saved }), { status: 200, body: { ok: true } });
     const refused = await privateRequest(soundPrefs, 'POST', { prefs: { [name]: { hidden: false }, broken: null } });
-    assert.equal(refused.status, 500);
+    assert.equal(refused.status, 400);
     assert.deepEqual((await privateRequest(soundPrefs)).body.prefs, saved);
     assert.deepEqual(await request(soundPrefs, 'GET', undefined, adminAccount.token), { status: 200, body: { prefs: {} } });
     const volumeUrl = '/api/sounds/' + encodeURIComponent(name) + '/volume';
