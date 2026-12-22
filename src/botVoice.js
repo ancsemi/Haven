@@ -1,6 +1,6 @@
 'use strict';
 
-const { CREATOR_NOT_BANNED_SQL, isCreatorBanned } = require('./botAccess');
+const { CREATOR_NOT_BANNED_SQL, isCreatorBanned, tokenStillReaches } = require('./botAccess');
 const { roleGateAllows } = require('./roleGate');
 
 const BOT_SOCKET_ROOM = 'bot-sockets';
@@ -24,7 +24,8 @@ function getAccessibleVoiceChannels(db, webhook) {
 
   // A membership row is not enough on a role-gated channel: the creator has
   // to pass its gate too, as they would to join that voice room themselves.
-  // A bot with no creator on record gets no gated channel.
+  // A bot with no creator on record gets its own channel, unless it is gated;
+  // any other bot loses even that one when its creator does.
   return db.prepare(`
     SELECT DISTINCT c.id, c.code, c.name, c.voice_enabled, c.voice_user_limit, c.voice_bitrate, c.role_gate
     FROM channels c
@@ -32,7 +33,7 @@ function getAccessibleVoiceChannels(db, webhook) {
       ON cm.channel_id = c.id AND cm.user_id = ?
     WHERE c.is_dm = 0 AND (c.id = ? OR cm.user_id IS NOT NULL)
     ORDER BY c.position ASC, c.id ASC
-  `).all(webhook.created_by || -1, webhook.channel_id)
+  `).all(webhook.created_by || -1, webhook.created_by ? -1 : webhook.channel_id)
     .filter(channel => !channel.role_gate || (creator && roleGateAllows(db, webhook.created_by, channel)))
     .map(({ role_gate, ...channel }) => channel);
 }
@@ -43,19 +44,20 @@ function canAccessVoiceChannel(db, webhook, channelCode) {
 
 function getBotVoiceWebhookByToken(db, token) {
   if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token)) return null;
-  return db.prepare(`
+  const row = db.prepare(`
     SELECT w.id, w.name, w.token, w.channel_id, w.created_by, w.can_use_voice,
-           c.code AS channel_code
+           c.code AS channel_code, c.role_gate
     FROM webhooks w
     JOIN channels c ON c.id = w.channel_id
     WHERE w.token = ? AND w.is_active = 1 AND ${CREATOR_NOT_BANNED_SQL}
-  `).get(token) || null;
+  `).get(token);
+  return row && tokenStillReaches(db, row) ? row : null;
 }
 
 function getActiveBotVoiceWebhook(db, webhookId) {
   return db.prepare(`
     SELECT w.id, w.name, w.token, w.channel_id, w.created_by, w.can_use_voice,
-           c.code AS channel_code
+           c.code AS channel_code, c.role_gate
     FROM webhooks w
     JOIN channels c ON c.id = w.channel_id
     WHERE w.id = ? AND w.is_active = 1
@@ -70,6 +72,7 @@ function getBotVoiceAccessFailure(db, webhookId, channelCodes = [], expectedToke
   // Checked on every packet and by the periodic sweep, so banning the
   // creator drops a connected bot within seconds.
   if (isCreatorBanned(db, webhook.created_by)) return 'The person who made this bot is banned';
+  if (!tokenStillReaches(db, webhook)) return 'The person who made this bot can no longer open its channel';
   for (const code of channelCodes) {
     const channel = canAccessVoiceChannel(db, webhook, code);
     if (!channel) return 'Bot no longer has access to this channel';

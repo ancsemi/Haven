@@ -143,6 +143,8 @@ const { initFerry, stopFerry } = require('./src/ferry');
 const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
 const { canAccessVoiceChannel, getAccessibleVoiceChannels } = require('./src/botVoice');
 const { CREATOR_NOT_BANNED_SQL, tokenStillReaches } = require('./src/botAccess');
+const { applyWebhookRules } = require('./src/webhookRules');
+const { activityTextAllowed } = require('./src/activityText');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('./src/webhookFields');
 const protectedMessages = require('./src/protectedMessages');
 const {
@@ -1567,7 +1569,7 @@ app.get('/api/gif/search', gifLimiter, (req, res) => {
 
   const cfg = getGifProvider();
   if (!cfg) return res.status(501).json({ error: 'gif_not_configured' });
-  const q = (req.query.q || '').trim().slice(0, 100);
+  const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().slice(0, 100);
   if (!q) return res.status(400).json({ error: 'Missing search query' });
   const limit = Math.min(parseInt(req.query.limit) || 20, 50);
   fetchGifs('search', q, limit, cfg)
@@ -1721,6 +1723,11 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
     }
   }
 
+  // The rules the person who made the bot is under (src/webhookRules.js).
+  const ruled = applyWebhookRules(db, socketRuntime, webhook, { content, extra: [username, parts.embeds, parts.components], threadId });
+  if (ruled.error) return res.status(ruled.status).json({ error: ruled.error });
+  content = ruled.content;
+
   // Optional ephemeral delivery to a single recipient in this channel.
   // Ephemeral webhook messages are not persisted to chat history.
   const ephemeral = req.body.ephemeral === true;
@@ -1828,7 +1835,7 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
     const count = db.prepare('SELECT COUNT(*) AS count FROM messages WHERE thread_id = ?').get(threadId).count;
     const last = db.prepare('SELECT id, created_at FROM messages WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT 1').get(threadId);
     const participants = db.prepare(`
-      SELECT DISTINCT COALESCE(m.webhook_username, u.display_name, u.username) AS username, COALESCE(m.webhook_avatar, u.avatar) AS avatar
+      SELECT DISTINCT CASE WHEN m.is_webhook = 1 THEN '[BOT] ' || COALESCE(m.webhook_username, 'Bot') ELSE COALESCE(m.webhook_username, u.display_name, u.username) END AS username, COALESCE(m.webhook_avatar, u.avatar) AS avatar
       FROM messages m LEFT JOIN users u ON m.user_id = u.id
       WHERE m.thread_id = ? ORDER BY m.created_at DESC LIMIT 5
     `).all(threadId);
@@ -1927,6 +1934,10 @@ app.post('/api/webhooks/listening/:token', listeningLimiter, (req, res) => {
     if (!duration || duration <= 0) return res.status(400).json({ error: 'Duration required' });
     duration = Math.min(duration, MAX_LISTENING_DURATION);
 
+    if (!activityTextAllowed(require('./src/database').getDb(), row.user_id, [b.title, b.artist, b.album, b.source])) {
+      engine.clearListeningPresence(row.user_id);
+      return res.sendStatus(204);
+    }
     engine.setListeningPresence(row.user_id, {
       title: b.title,
       artist: typeof b.artist === 'string' ? b.artist : '',
@@ -2200,7 +2211,8 @@ app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (re
 });
 
 // ── Bot: Edit one of its own messages ─────────────────────
-require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText, getMessageLog: () => socketRuntime?.messageLog });
+require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText, getMessageLog: () => socketRuntime?.messageLog,
+  applyRules: (db, webhook, post) => applyWebhookRules(db, socketRuntime, webhook, post) });
 
 // ── Bot: Delete recent messages and their replies ─────────
 // Protected messages, and thread heads holding one, are left out.
@@ -2410,20 +2422,15 @@ app.post('/api/moderation/kick', modLimiter, express.json({ limit: '16kb' }), (r
   const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
   if (!modOutranks(auth, userId)) return res.status(403).json({ error: 'You can only kick people ranked below you' });
+  // As in the app: a moderator kicks only from a channel they are in.
+  if (!socketRuntime) return res.status(503).json({ error: 'The server is still starting' });
+  if (!auth.isAdmin && (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, auth.user.id)
+      || !socketRuntime.roleGateAllows(auth.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id)))) {
+    return res.status(403).json({ error: 'You can only kick from a channel you are in' });
+  }
   httpModAudit(auth, 'user_kick', userId, target.username, { channel: channelCode });
 
-  db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channel.id, userId);
-
-  if (io) {
-    const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        s.emit('kicked', { channelCode, reason: safeReason });
-        s.leave(`channel:${channelCode}`);
-      }
-    }
-  }
-  socketRuntime?.rotatePrivateCodesAfterRemoval?.(channel.id);
+  socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
 
   res.json({ success: true, message: `Kicked ${target.username}` });
 });
@@ -2697,18 +2704,7 @@ app.post('/api/webhooks/:token/moderation/kick', webhookLimiter, express.json({ 
   if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: 'This bot can only act on people ranked below the person who made it' });
   httpModAudit(botAuth, 'user_kick', userId, target.username, { channel: channelCode });
 
-  db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channel.id, userId);
-
-  if (io) {
-    const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        s.emit('kicked', { channelCode, reason: safeReason });
-        s.leave(`channel:${channelCode}`);
-      }
-    }
-  }
-  socketRuntime?.rotatePrivateCodesAfterRemoval?.(channel.id);
+  socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
   res.json({ success: true, message: `Kicked ${target.username}` });
 });
 
