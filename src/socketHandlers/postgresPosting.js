@@ -131,12 +131,13 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     // Thread composers send text directly. The main composer also parses
     // slash commands before a message can reach the database.
     if ((!thread && parseSlash(content)) || needsUnmigratedSend(data, content)) throw new Error(unavailable);
-    if (content.includes('@') && !user.isAdmin &&
+    // Cleaned first, so the ping and automod checks read what is stored.
+    let cleaned = sanitizeText(content.trim());
+    if (cleaned.includes('@') && !user.isAdmin &&
         !await permissions.userHasPermission(user.id, 'mention_everyone', channel.id)) {
       const roles = await tx.prepare('SELECT name FROM roles').all();
-      content = stripRoleMentions(content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
+      cleaned = stripRoleMentions(cleaned.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
     }
-    const cleaned = sanitizeText(content.trim());
     await checkText(tx, cleaned, user, saved, { surface: 'message', effectiveLevel: level, markdown: true });
     return cleaned;
   }

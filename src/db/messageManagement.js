@@ -6,7 +6,7 @@ function messageChannel(db, code, { messageId = null, pinning = false } = {}) {
   const lock = db.kind === 'postgres' ? (pinning ? 'FOR NO KEY UPDATE OF c' : 'FOR SHARE OF c') : '';
   return db.prepare(`
     SELECT c.id, c.code, c.name, c.is_dm, c.is_group, c.is_forum, c.role_gate, c.reactions_enabled,
-           c.read_only, c.text_enabled, c.slow_mode_interval
+           c.read_only, c.text_enabled, c.media_enabled, c.slow_mode_interval
     FROM channels c
     ${code === null ? 'JOIN messages m ON m.channel_id = c.id WHERE m.id = ?' : 'WHERE c.code = ?'}
     ${lock}
@@ -25,7 +25,7 @@ function messageForAction(db, channelId, messageId, { historyOnly = false, delet
     ? ', EXISTS (SELECT 1 FROM role_menus rm WHERE rm.message_id = m.id) AS role_menu'
     : '';
   return db.prepare(`
-    SELECT m.id, m.user_id, m.content, m.is_archived, m.original_name, m.e2e_files,
+    SELECT m.id, m.user_id, m.content, m.type, m.is_archived, m.original_name, m.e2e_files,
            m.thread_id, m.destruct_at, m.burn_seconds ${roleMenu}
     FROM messages m
     WHERE m.id = ? AND m.channel_id = ?

@@ -10,8 +10,15 @@ const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
         setProtection, listPins, formatPins } = require('../db/messageManagement');
 const protectedMessages = require('../protectedMessages');
 const createPermissions = require('./asyncPermissions');
-const { editChannelCode, isString, sanitizeText, utcStamp } = require('./helpers');
+const { editChannelCode, isString, sanitizeText, stripRoleMentions, utcStamp } = require('./helpers');
 const { postingSettings, checkText } = require('./postgresPosting');
+
+// Text whose @everyone, @here and role names ping only when the writer may.
+async function pingSafe(tx, permissions, user, channelId, text) {
+  if (!text.includes('@') || user.isAdmin || await permissions.userHasPermission(user.id, 'mention_everyone', channelId)) return text;
+  const roles = await tx.prepare('SELECT name FROM roles').all();
+  return stripRoleMentions(text.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
+}
 
 const unavailable = 'This message feature is not available on this server yet';
 
@@ -109,6 +116,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
     return changeMessage(socket, data.messageId, code, async (tx, { channel, permissions }) => {
       const message = await lockMessage(tx, channel.id, data.messageId);
       if (!message) return;
+      if (message.type && message.type !== 'user') throw new Error('This message cannot be edited');
       if (message.user_id !== user.id) throw new Error('You can only edit your own messages');
       if (message.is_archived) throw new Error('This message is protected. Unprotect it first.');
       if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'edit_own_messages', channel.id)) {
@@ -135,8 +143,10 @@ function createPostgresMessageActions(io, db, channelMembers) {
       } else {
         const mute = muteNotice(await getActiveMute(tx, user.id));
         if (mute) throw new Error(mute);
-        content = sanitizeText(content);
+        content = await pingSafe(tx, permissions, user, channel.id, sanitizeText(content));
         if (!content) return;
+        if (channel.text_enabled === 0 && !mediaGroup.isMediaOnly(content)) throw new Error('Text messages are disabled in this channel');
+        if (channel.media_enabled === 0 && !user.isAdmin && mediaGroup.hasMedia(content)) throw new Error('Media uploads are disabled in this channel');
         if (editNeedsOriginalImage(content) && !message.original_name) {
           throw new Error('Cannot change a text message into an image');
         }
