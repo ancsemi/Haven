@@ -196,6 +196,24 @@ test('a new name does not renew an ended session', async () => {
   assert.notEqual(one('SELECT display_name AS n FROM users WHERE id = ?', dave.user.id).n, 'Davey');
 });
 
+test('a password change ends the old connection but lets it lock the key backup again first', async () => {
+  const fay = await register('fay');
+  const F = await connect(fay.token);
+  const ch = one("SELECT id, code FROM channels WHERE name = 'talk'");
+  F.emit('join-channel', { code: ch.code });
+  F.emit('enter-channel', { code: ch.code });
+  await wait(300);
+  const gone = next(F, 'force-logout');
+  const changed = await call('POST', '/api/auth/change-password', fay.token, { currentPassword: 'grouptest123', newPassword: 'another-pass-9' });
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  F.emit('store-encrypted-key', { encryptedKey: 'locked-again', salt: 'salt' });
+  F.emit('send-message', { code: ch.code, content: 'from the old session' });
+  assert.ok(await gone, 'the old connection is closed');
+  assert.equal(one('SELECT encrypted_private_key AS k FROM users WHERE id = ?', fay.user.id).k, 'locked-again');
+  assert.equal(one("SELECT COUNT(*) AS n FROM messages WHERE content = 'from the old session'").n, 0);
+  assert.equal((await call('GET', '/api/auth/validate', changed.body.token)).status, 200);
+});
+
 test('wrong passwords are counted when changing it, too', async () => {
   let status = 0;
   const erin = await register('erin');
