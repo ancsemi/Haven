@@ -14,7 +14,7 @@ function fixture() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE upload_ownership (rel_path TEXT PRIMARY KEY, user_id INTEGER, bytes INTEGER, scope TEXT);
-    CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, is_archived INTEGER DEFAULT 0);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, e2e_files TEXT, is_archived INTEGER DEFAULT 0);
     CREATE TABLE users (id INTEGER PRIMARY KEY, avatar TEXT, border TEXT, banner TEXT);
     CREATE TABLE user_personas (id INTEGER PRIMARY KEY, avatar TEXT);
     CREATE TABLE webhooks (id INTEGER PRIMARY KEY, avatar_url TEXT);

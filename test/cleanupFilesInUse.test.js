@@ -14,7 +14,7 @@ function freshDb() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE upload_ownership (rel_path TEXT PRIMARY KEY, user_id INTEGER, bytes INTEGER DEFAULT 0, scope TEXT DEFAULT 'channel');
-    CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, is_archived INTEGER DEFAULT 0);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, e2e_files TEXT, is_archived INTEGER DEFAULT 0);
     CREATE TABLE users (id INTEGER PRIMARY KEY, avatar TEXT, border TEXT, banner TEXT);
     CREATE TABLE user_personas (avatar TEXT);
     CREATE TABLE webhooks (avatar_url TEXT);
@@ -39,6 +39,12 @@ test('only an attachment nothing else uses is removed', () => {
   const db = freshDb();
   const named = ['attach.png', 'shared.png', 'avatar.png', 'old-avatar.png', 'emoji.png', 'sound.mp3', 'icon.png', 'legacy.png'];
   assert.deepEqual(releasableUploads(db, named, [], { anyOwner: true }).sort(), ['attach.png', 'legacy.png']);
+});
+
+test('a file an encrypted message still names stays', () => {
+  const db = freshDb();
+  db.prepare("INSERT INTO messages (id, content, e2e_files) VALUES (2, 'locked', ?)").run(JSON.stringify(['attach.png']));
+  assert.deepEqual(releasableUploads(db, ['attach.png'], [2]), []);
 });
 
 test('without the cleanup option nothing changes for a member deleting a message', () => {

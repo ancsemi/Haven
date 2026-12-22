@@ -28,8 +28,21 @@ function isInt(v) {
 // ── Server-side HTML sanitization (strip dangerous tags/attrs) ──
 // Belt-and-suspenders: client escapes HTML, but server strips anything that
 // could be rendered as executable HTML in case of client-side bugs.
+// Repeats until nothing more comes out: taking a piece away can join what was
+// around it into another. Callers check the text they get back from here, so
+// nothing may still change when it is cleaned again. Text that keeps
+// unfolding was built to, and comes back empty.
+const SANITIZE_PASSES = 8;
 function sanitizeText(str) {
-  if (typeof str !== 'string') return '';
+  let text = typeof str === 'string' ? str : '';
+  for (let i = 0; i < SANITIZE_PASSES; i++) {
+    const cleaned = sanitizeOnce(text);
+    if (cleaned === text) return text;
+    text = cleaned;
+  }
+  return '';
+}
+function sanitizeOnce(str) {
   // Strip dangerous HTML tags/attributes as defense-in-depth.
   // Do NOT entity-encode here; the client handles its own escaping when
   // rendering via _escapeHtml(). Entity-encoding on the server would cause
@@ -115,6 +128,14 @@ function normalizeDisplayName(raw) {
     return { error: 'Too many stacked accent marks' };
   }
   return { value };
+}
+
+// A P-256 public key as the browser exports it: each half is exactly 32
+// bytes, 43 characters of base64url.
+const KEY_HALF = /^[A-Za-z0-9_-]{43}$/;
+function isP256Key(jwk) {
+  return !!jwk && typeof jwk === 'object' && jwk.kty === 'EC' && jwk.crv === 'P-256'
+    && typeof jwk.x === 'string' && KEY_HALF.test(jwk.x) && typeof jwk.y === 'string' && KEY_HALF.test(jwk.y);
 }
 
 // ── Border fit (op log) sanitization ──
@@ -345,6 +366,8 @@ function* findReleasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = 
   // A protected message keeps its files whenever it was posted.
   const position = db.kind === 'postgres' ? 'strpos' : 'instr';
   const inMessages = db.prepare(`SELECT 1 FROM messages WHERE ${position}(content, ?) > 0 AND (id < ? OR is_archived = 1) LIMIT 1`);
+  // An encrypted message names its files beside its text (#5699).
+  const inEncrypted = db.prepare(`SELECT 1 FROM messages WHERE e2e_files IS NOT NULL AND ${position}(e2e_files, ?) > 0 AND (id < ? OR is_archived = 1) LIMIT 1`);
   const inProfiles = db.prepare(`
     WITH file_ref(p, f) AS (VALUES (CAST(? AS TEXT), CAST(? AS TEXT)))
     SELECT 1 FROM file_ref WHERE
@@ -368,6 +391,7 @@ function* findReleasableUploads(db, relPaths, ownerIds, { ignoreMessagesAfter = 
     const ref = '/uploads/' + relPath;
     try {
       if (yield inMessages.get(ref, before)) continue;
+      if (yield inEncrypted.get(JSON.stringify(relPath), before)) continue;
       if (yield inProfiles.get(ref, relPath)) continue;
     } catch { continue; }
     out.push(relPath);
@@ -410,7 +434,7 @@ function roleMenuContent(title, entries) {
 }
 module.exports = {
   editChannelCode,
-  utcStamp, isString, isInt, sanitizeText, sanitizeSoundName, isValidUploadPath, normalizeDisplayName,
+  utcStamp, isString, isInt, sanitizeText, sanitizeSoundName, isValidUploadPath, normalizeDisplayName, isP256Key,
   sanitizeBorderTransform, parseBorderTransform, cleanHexColor, cleanProfileTheme, cleanProfileLinks, profileLinksFromRow, VALID_ROLE_PERMS, ADMIN_ONLY_PERMS, CHANNEL_NAME_RE, roleMenuContent,
   normalizeWordGroups, validEscalation, filterIdleOnline,
   replyAuthorUsername, toReplyContext, stripRoleMentions, releasableUploads, maskSpoilers,

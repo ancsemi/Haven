@@ -27,9 +27,10 @@ async function markDelivered(db, uid) {
 }
 async function status(db, cid, reader, online, viewer) {
   const d = drv(db);
-  const read = Number((await d.prepare('SELECT last_read_message_id AS r FROM read_positions WHERE user_id = ? AND channel_id = ?').get(reader, cid))?.r || 0);
+  const newest = await latest(db, cid);
+  const read = Math.min(newest, Number((await d.prepare('SELECT last_read_message_id AS r FROM read_positions WHERE user_id = ? AND channel_id = ?').get(reader, cid))?.r || 0));
   const kept = Number((await d.prepare('SELECT last_id FROM dm_delivered WHERE user_id = ? AND channel_id = ?').get(reader, cid))?.last_id || 0);
-  const out = { read, delivered: Math.max(read, online ? await latest(db, cid) : kept) };
+  const out = { read, delivered: Math.max(read, online ? newest : kept) };
   const mine = viewer ? Number((await d.prepare('SELECT MAX(id) AS m FROM messages WHERE channel_id = ? AND thread_id IS NULL AND user_id = ?').get(cid, viewer))?.m || 0) : 0;
   const at = mine && read >= mine ? (await d.prepare('SELECT MIN(read_at) AS t FROM read_marks WHERE user_id = ? AND channel_id = ? AND upto_id >= ?').get(reader, cid, mine))?.t : null;
   return at ? { ...out, readAt: utc(at) } : out;

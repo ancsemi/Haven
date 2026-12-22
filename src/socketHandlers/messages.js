@@ -1,6 +1,8 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
+const { nsfwAllowed } = require('../messageNsfw');
+const { topicAuthorRefusal } = require('../forumTopics');
 const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
 const { getActiveTokenizer, minQueryChars, buildMatchQuery } = require('../searchIndex');
 const selfDestruct = require('../selfDestruct');
@@ -1399,6 +1401,8 @@ module.exports = function register(socket, ctx) {
     // Runs before the message is persisted or broadcast. A blocked message
     // never reaches another client, which is the only way to stop the passive
     // IP leak from inline images and link-preview og:image fetches.
+    // The checks below read exactly what will be stored, so clean it first.
+    content = sanitizeText(content.trim());
     if (enforceAutomod(content, { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
     if (parts.any && enforceAutomod(botComponents.plainText(parts), { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
 
@@ -2077,7 +2081,7 @@ module.exports = function register(socket, ctx) {
     if (mute) return cb({ error: mute });
     const wait = youngAccountWait(channel.id);
     if (wait) return cb({ error: wait.message, newAccountWait: wait.minutes });
-    const content = sanitizeText(pingSafe(data.content.trim(), socket.user.id, channel.id));
+    const content = pingSafe(sanitizeText(data.content.trim()), socket.user.id, channel.id);
     if (!content) return cb({ error: 'Nothing to send' });
     // The same checks a live send gets, at the moment it is queued.
     if (enforceAutomod(content, { surface: 'message', channelId: channel.id, markdown: true })) return cb({ error: 'That message was blocked' });
@@ -2122,6 +2126,14 @@ module.exports = function register(socket, ctx) {
     cb({ success: true, items: scheduledList(socket.user.id) });
   });
 
+  // How long until this person may post here again under slow mode, in ms.
+  function scheduledSlowWait(userId, channelId) {
+    const row = db.prepare('SELECT slow_mode_interval FROM channels WHERE id = ?').get(channelId);
+    if (!row || !(row.slow_mode_interval > 0)) return 0;
+    if (db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId)?.is_admin || getUserEffectiveLevel(userId, channelId) >= 25) return 0;
+    return (slowModeTracker.get(`slow:${userId}:${channelId}`) || 0) + row.slow_mode_interval * 1000 - Date.now();
+  }
+
   // Every 15 seconds, post whatever has come due. Membership is checked
   // again at send time, so leaving a channel drops what was queued for it.
   if (!global.__havenScheduleSweep) {
@@ -2136,6 +2148,12 @@ module.exports = function register(socket, ctx) {
       } catch (err) { console.error('[schedule-sweep] query error:', err.message); return; }
       for (const row of due) {
         try {
+          // Slow mode counts these like any other post: one too soon waits.
+          const wait = scheduledSlowWait(row.user_id, row.channel_id);
+          if (wait > 0) {
+            db.prepare('UPDATE scheduled_messages SET send_at = ? WHERE id = ?').run(new Date(Date.now() + wait).toISOString(), row.id);
+            continue;
+          }
           db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(row.id);
           const author = db.prepare('SELECT id, username, display_name, avatar, avatar_shape, border, border_transform, animate_profile, is_admin FROM users WHERE id = ?').get(row.user_id);
           const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(row.channel_id, row.user_id);
@@ -2156,6 +2174,7 @@ module.exports = function register(socket, ctx) {
           // A scheduled "@silent" message goes out silent too.
           const sched = takeSilent(row.content);
           const sendContent = pingSafe(sched.content, author.id, chNow.id);
+          slowModeTracker.set(`slow:${row.user_id}:${row.channel_id}`, Date.now());
           const result = db.prepare('INSERT INTO messages (channel_id, user_id, content, silent) VALUES (?, ?, ?, ?)').run(row.channel_id, row.user_id, sendContent, sched.silent ? 1 : 0);
           const message = {
             id: result.lastInsertRowid, content: sendContent, created_at: new Date().toISOString(),
@@ -2211,15 +2230,25 @@ module.exports = function register(socket, ctx) {
   // messages in the channel, may do it.
   socket.on('set-topic-meta', (data) => {
     if (!data || typeof data !== 'object' || !isInt(data.messageId)) return;
-    const msg = db.prepare('SELECT m.id, m.user_id, m.channel_id, m.thread_id, c.code, c.is_forum, c.forum_tags FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(data.messageId);
+    const msg = db.prepare('SELECT m.id, m.user_id, m.channel_id, m.thread_id, m.is_archived, m.title, m.nsfw, m.nsfw_by, c.code, c.is_forum, c.is_dm, c.forum_tags FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(data.messageId);
     if (!msg || !msg.is_forum || msg.thread_id) return socket.emit('error-msg', 'Not a forum topic');
     const mine = msg.user_id === socket.user.id;
     // There is no manage_messages permission, so this used to let nobody but
     // the author and admins in. delete_message is what moderators hold.
-    if (!mine && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'delete_message', msg.channel_id)) {
+    const isMod = !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'delete_message', msg.channel_id);
+    if (!mine && !isMod) {
       return socket.emit('error-msg', 'You don\'t have permission to edit this topic');
     }
     if (!socket.user.isAdmin && !hasChannelAccess(msg.channel_id)) return socket.emit('error-msg', 'Not a forum topic');
+    // The author changing their own topic is held to what edit-message asks.
+    if (!isMod) {
+      const refusal = topicAuthorRefusal({
+        mute: activeMuteNotice(socket.user.id),
+        mayEdit: userHasPermission(socket.user.id, 'edit_own_messages', msg.channel_id),
+        archived: msg.is_archived,
+      });
+      if (refusal) return socket.emit('error-msg', refusal);
+    }
     // A title is shown like message text, so it gets the same cleaning and
     // the same automod check.
     const title = typeof data.title === 'string' ? sanitizeText(data.title.trim().replace(/\s+/g, ' ').slice(0, 120)) : null;
@@ -2230,11 +2259,15 @@ module.exports = function register(socket, ctx) {
     // edits the title leaves it alone (#5624).
     const closed = typeof data.closed === 'boolean' ? (data.closed ? 1 : 0) : null;
     // Same rule for the NSFW flag (#5633).
-    const nsfw = typeof data.nsfw === 'boolean' ? (data.nsfw ? 1 : 0) : null;
+    // The editor always sends the flag, so only a change to it is a change.
+    const nsfw = typeof data.nsfw === 'boolean' && data.nsfw !== !!msg.nsfw ? (data.nsfw ? 1 : 0) : null;
+    if (nsfw !== null && !nsfwAllowed({ msg, user: socket.user, isMod, nsfw: data.nsfw })) {
+      return socket.emit('error-msg', 'You can\'t change the NSFW mark on this message');
+    }
     try {
       db.prepare('UPDATE messages SET title = ?, tags = ? WHERE id = ?').run(title || null, tags.length ? JSON.stringify(tags) : null, msg.id);
       if (closed !== null) db.prepare('UPDATE messages SET closed = ? WHERE id = ?').run(closed, msg.id);
-      if (nsfw !== null) db.prepare('UPDATE messages SET nsfw = ? WHERE id = ?').run(nsfw, msg.id);
+      if (nsfw !== null) db.prepare('UPDATE messages SET nsfw = ?, nsfw_by = ? WHERE id = ?').run(nsfw, nsfw ? socket.user.id : null, msg.id);
       const row = db.prepare('SELECT closed, nsfw FROM messages WHERE id = ?').get(msg.id) || {};
       const closedNow = closed !== null ? closed : (row.closed || 0);
       const nsfwNow = nsfw !== null ? nsfw : (row.nsfw || 0);
@@ -2265,7 +2298,7 @@ module.exports = function register(socket, ctx) {
     const code = editChannelCode(data.channelCode, socket.currentChannel);
     if (!code) return;
 
-    const channel = db.prepare('SELECT id, is_dm, is_group, is_forum FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_dm, is_group, is_forum, text_enabled, media_enabled FROM channels WHERE code = ?').get(code);
     if (!channel) return;
     // Editing takes still being there: someone removed from a channel or a
     // group could otherwise keep rewriting what they had posted in it.
@@ -2279,9 +2312,12 @@ module.exports = function register(socket, ctx) {
     const msg = kept
       ? kept.channelId === channel.id && { id: data.messageId, user_id: kept.userId, thread_id: null }
       : db.prepare(
-        'SELECT id, user_id, is_archived, thread_id FROM messages WHERE id = ? AND channel_id = ?'
+        'SELECT id, user_id, is_archived, thread_id, type FROM messages WHERE id = ? AND channel_id = ?'
       ).get(data.messageId, channel.id);
     if (!msg) return;
+    // Welcome lines and group notices are the server's words about someone,
+    // not that person's message.
+    if (msg.type && msg.type !== 'user') return socket.emit('error-msg', 'This message cannot be edited');
     // The same size rules as sending: the typed text, with room for the
     // upload lines of pictures sent together (#5799).
     const editSizeWhy = sizeRefusal(data.content, channel, { maxChars: _editMax, maxAttachments: maxAttachmentsSetting(), forumTopic: !!channel.is_forum && !msg.thread_id, bot: !!socket.user.botAccount });
@@ -2299,8 +2335,11 @@ module.exports = function register(socket, ctx) {
     const editMute = channel.is_dm ? null : activeMuteNotice(socket.user.id);
     if (editMute) return socket.emit('error-msg', editMute);
 
-    const newContent = sanitizeText(data.content.trim());
+    const newContent = channel.is_dm ? sanitizeText(data.content.trim()) : pingSafe(sanitizeText(data.content.trim()), socket.user.id, channel.id);
     if (!newContent) return;
+    // The channel's text and media switches hold for edits as for sends.
+    if (channel.text_enabled === 0 && !channel.is_dm && !mediaGroup.isMediaOnly(newContent)) return socket.emit('error-msg', 'Text messages are disabled in this channel');
+    if (channel.media_enabled === 0 && !channel.is_dm && !socket.user.isAdmin && mediaGroup.hasMedia(newContent)) return socket.emit('error-msg', 'Media uploads are disabled in this channel');
 
     // Edits get the same link policy as sends. Without this the filter is
     // trivially bypassed: post something harmless, then edit the payload in.
@@ -2782,7 +2821,7 @@ module.exports = function register(socket, ctx) {
   socket.on('create-poll', (data) => {
     try {
       if (!data || typeof data !== 'object') return;
-      const question = typeof data.question === 'string' ? data.question.trim() : '';
+      const question = typeof data.question === 'string' ? sanitizeText(data.question.trim()) : '';
       if (!question || question.length > 300) return;
       const maxPollOpts = parseInt(db.prepare('SELECT value FROM server_settings WHERE key = ?').get('max_poll_options')?.value) || 10;
       const options = Array.isArray(data.options) ? data.options : [];
@@ -2817,12 +2856,13 @@ module.exports = function register(socket, ctx) {
 
       const code = socket.currentChannel;
       if (!code) return;
-      const channel = db.prepare('SELECT id, name, text_enabled, read_only, is_dm FROM channels WHERE code = ?').get(code);
+      const channel = db.prepare('SELECT id, name, text_enabled, media_enabled, read_only, is_dm FROM channels WHERE code = ?').get(code);
       if (!channel) return;
       // A poll's question and answers are stored and sent as plain text, so
       // a DM, which is encrypted end to end, cannot have one.
       if (channel.is_dm) return socket.emit('error-msg', 'Polls are not available in direct messages');
       if (channel.text_enabled === 0) return socket.emit('error-msg', 'Polls are not allowed when text is disabled');
+      if (hasImages && channel.media_enabled === 0 && !socket.user.isAdmin) return socket.emit('error-msg', 'Media uploads are disabled in this channel');
       const member = hasChannelAccess(channel.id);
       if (!member) return socket.emit('error-msg', 'Not a member of this channel');
       if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
@@ -2834,8 +2874,7 @@ module.exports = function register(socket, ctx) {
       if (pollSlow) return socket.emit('error-msg', pollSlow);
       for (let i = 0; i < cleanOptions.length; i++) cleanOptions[i] = pingSafe(cleanOptions[i], socket.user.id, channel.id);
 
-      const safeQuestion = sanitizeText(pingSafe(question, socket.user.id, channel.id));
-      if (!safeQuestion) return;
+      const safeQuestion = pingSafe(question, socket.user.id, channel.id);
 
       const pollData = JSON.stringify({ question: safeQuestion, options: cleanOptions, multiVote, anonymous, ...(hasImages && { images }), ...(columns > 1 && { columns }) });
       const content = `📊 Poll: ${safeQuestion}`;
@@ -3213,12 +3252,13 @@ module.exports = function register(socket, ctx) {
     }
 
     if (refuseYoungAccount(channel.id)) return;
+    content = sanitizeText(content);
     if (enforceAutomod(content, { surface: 'message', channelId: channel.id, markdown: true })) return;
     if (parts.any && enforceAutomod(botComponents.plainText(parts), { surface: 'message', channelId: channel.id, markdown: true })) return;
     const tSlow = slowModeRefusal(channel.id);
     if (tSlow) return socket.emit('error-msg', tSlow);
 
-    const safeContent = sanitizeText(pingSafe(content, socket.user.id, channel.id));
+    const safeContent = pingSafe(content, socket.user.id, channel.id);
     if (!safeContent && !parts.any) return;
 
     let replyTo = isInt(data.replyTo) ? data.replyTo : null;
