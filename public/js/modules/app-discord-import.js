@@ -469,7 +469,7 @@ async _importPickGuild(guild) {
           <input type="checkbox" ${blocked.box}>
           <span class="import-ch-name"><span class="import-channel-type-icon" aria-hidden="true">${icon}</span> ${this._escapeHtml(ch.name)}${tagHint}${blocked.lock}</span>
         </label>
-        <span class="import-ch-count import-type-badge">${ch.type}</span>
+        <span class="import-ch-count import-type-badge">${this._escapeHtml(String(ch.type ?? ''))}</span>
         ${blocked.hint}
       `;
       cList.appendChild(row);

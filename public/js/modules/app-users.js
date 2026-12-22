@@ -128,7 +128,7 @@ _renderUserItem(u, scoreLookup) {
   //                 OR hideOwn is on and this is the current user.
   const showBadge = score > 0 && (!hideOthers || isOwnUser) && !(hideOwn && isOwnUser);
   const scoreBadge = showBadge
-    ? `<span class="user-score-badge" title="${t('users.flappy_score_title', { score })}">🚢${score}</span>`
+    ? `<span class="user-score-badge" title="${t('users.flappy_score_title', { score: Number(score) || 0 })}">🚢${Number(score) || 0}</span>`
     : '';
 
   // Status dot color
