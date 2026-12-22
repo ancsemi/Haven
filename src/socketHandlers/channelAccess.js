@@ -34,4 +34,22 @@ function reachableChannelByCode(ctx, user, code) {
   }
 }
 
-module.exports = { reachableChannel, reachableChannelByCode };
+// Whether a channel is invite-only: private or with a hidden code, itself or
+// through its parent. With `gated`, one that asks for a role counts too, and
+// so does a DM. An unknown channel, or an error, counts as closed.
+function closedChannel(db, channelId, { gated = false } = {}) {
+  try {
+    const row = db.prepare(`
+      SELECT c.is_private, c.code_visibility, c.role_gate, c.is_dm,
+             p.is_private AS parent_private, p.code_visibility AS parent_visibility, p.role_gate AS parent_gate
+      FROM channels c LEFT JOIN channels p ON p.id = c.parent_channel_id WHERE c.id = ?
+    `).get(channelId);
+    if (!row || row.is_private || row.code_visibility === 'private' || row.parent_private || row.parent_visibility === 'private') return true;
+    return gated && !!(row.is_dm || row.role_gate || row.parent_gate);
+  } catch (err) {
+    console.warn('[channel-access] privacy check failed, treating it as private:', err.message);
+    return true;
+  }
+}
+
+module.exports = { reachableChannel, reachableChannelByCode, closedChannel };

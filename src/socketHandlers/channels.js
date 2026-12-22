@@ -2,7 +2,7 @@
 
 const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
 const { removeChannelMember } = require('../channelMemberRemoval');
-const { reachableChannel } = require('./channelAccess');
+const { reachableChannel, closedChannel } = require('./channelAccess');
 const channelTypes = require('../channelTypes');
 const registerChannelStructure = require('./channelStructure');
 const directMessages = require('../db/directMessages');
@@ -704,6 +704,14 @@ module.exports = function register(socket, ctx) {
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
     const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(code);
     if (!channel) return socket.emit('error-msg', 'Channel not found');
+    const grantRefusal = (id) => (typeof ctx.roleGrantRefusal === 'function' ? ctx.roleGrantRefusal(id) : 'Roles are not ready yet');
+    // Clearing or replacing the role is held to the same line as setting it.
+    if (!socket.user.isAdmin) {
+      if (!reachableChannel(ctx, socket.user, channel.id)) return socket.emit('error-msg', 'Channel not found');
+      const current = db.prepare('SELECT r.id FROM channels c JOIN roles r ON r.id = c.default_role_id WHERE c.id = ?').get(channel.id);
+      const refusal = current && grantRefusal(current.id);
+      if (refusal) return socket.emit('error-msg', refusal);
+    }
 
     let roleId = null;
     if (data.roleId !== null && data.roleId !== undefined && data.roleId !== 0 && data.roleId !== '') {
@@ -724,7 +732,7 @@ module.exports = function register(socket, ctx) {
         }
         // Everyone in the channel gets it, the setter too, so it may carry
         // nothing the setter could not hand out themselves.
-        const refusal = typeof ctx.roleGrantRefusal === 'function' ? ctx.roleGrantRefusal(role.id) : 'Roles are not ready yet';
+        const refusal = grantRefusal(role.id);
         if (refusal) return socket.emit('error-msg', refusal);
       }
       roleId = role.id;
@@ -845,8 +853,9 @@ module.exports = function register(socket, ctx) {
     if (!channel) return cb({ error: 'Channel not found' });
     if (!_canManageSettingsOf(channel.id)) return cb({ error: 'You don\'t have permission to change who can open this channel' });
     // A gate makes everyone who passes it a member. On a private channel that
-    // is inviting people in, which is the admin's call.
-    if (!socket.user.isAdmin && db.prepare('SELECT is_private FROM channels WHERE id = ?').get(channel.id)?.is_private) {
+    // is inviting people in, which is the admin's call. A hidden code or a
+    // private parent makes it as private, as invite-to-channel has it.
+    if (!socket.user.isAdmin && closedChannel(db, channel.id)) {
       return cb({ error: 'Only the admin can change who can open a private channel' });
     }
     const gate = ctx.parseRoleGate({ mode: data.mode, roles: Array.isArray(data.roles) ? data.roles.slice(0, 50) : [] });
