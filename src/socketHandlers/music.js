@@ -28,8 +28,16 @@ module.exports = function register(socket, ctx) {
           getActiveMusicSyncState, updateActiveMusicPlaybackState,
           startQueuedMusic, popNextQueuedMusic, isNaturalMusicFinish,
           broadcastMusicQueue, getMusicQueuePayload, sanitizeQueueEntry,
-          trimMusicText, stripYouTubePlaylistParam } = ctx;
+          trimMusicText, stripYouTubePlaylistParam, enforceAutomod } = ctx;
   const { voiceUsers, activeMusic, musicQueues } = state;
+
+  // Looking a link up takes a moment, and people leave calls and lose music
+  // in that time. Asked again before anything is queued.
+  function mayStillShare(code) {
+    if (!voiceUsers.get(code)?.has(socket.user.id)) return false;
+    if (socket.user.isAdmin) return true;
+    return db.prepare('SELECT music_enabled FROM channels WHERE code = ?').get(code)?.music_enabled !== 0;
+  }
 
   // ── Share a track ───────────────────────────────────────
   socket.on('music-share', async (data) => {
@@ -53,7 +61,9 @@ module.exports = function register(socket, ctx) {
 
     let playUrl = stripYouTubePlaylistParam(data.url);
     let resolvedFrom = null;
-    let title = trimMusicText(data.title, 200);
+    // The name the app sent is only used when the real one cannot be found.
+    const sentTitle = trimMusicText(data.title, 200);
+    let title = serverFile ? sentTitle : '';
 
     const isSpotify = !serverFile && /open\.spotify\.com\/(track|album|playlist|episode|show)\/[a-zA-Z0-9]+/.test(data.url);
     if (serverFile) {
@@ -70,7 +80,7 @@ module.exports = function register(socket, ctx) {
       if (resolved?.url) {
         playUrl = resolved.url;
         resolvedFrom = 'spotify';
-        if (!title) title = trimMusicText(resolved.title, 200);
+        title = trimMusicText(resolved.title, 200);
       } else {
         return socket.emit('error-msg', 'Could not resolve Spotify link to YouTube. Try sharing a YouTube link directly.');
       }
@@ -78,8 +88,10 @@ module.exports = function register(socket, ctx) {
 
     if (!title && !serverFile) {
       const resolvedMeta = await resolveMusicMetadata(playUrl);
-      title = trimMusicText(resolvedMeta.title, 200);
+      title = trimMusicText(resolvedMeta.title, 200) || sentTitle;
     }
+    if (title && title === sentTitle && enforceAutomod(title, { surface: 'profile' })) return;
+    if (!mayStillShare(data.code)) return;
 
     const entry = sanitizeQueueEntry({
       id: crypto.randomBytes(12).toString('hex'),
@@ -124,12 +136,12 @@ module.exports = function register(socket, ctx) {
       let added = 0;
       let full = false;
       for (let i = 0; i < tracks.length && !full; i += SPOTIFY_LOOKUPS) {
-        const room = voiceUsers.get(code);
-        if (!room || !room.has(socket.user.id)) return;
+        if (!mayStillShare(code)) return;
         const batch = tracks.slice(i, i + SPOTIFY_LOOKUPS);
         // findOnYouTube never throws: a failed search comes back as null.
         const found = await Promise.all(batch.map(t =>
           findOnYouTube(t.artist ? `${t.title} - ${t.artist}` : t.title)));
+        if (!mayStillShare(code)) return;
         for (const hit of found) {
           if (!hit) continue;
           const entry = sanitizeQueueEntry({
@@ -190,6 +202,7 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'Could not fetch playlist or it is empty');
     }
 
+    if (!mayStillShare(data.code)) return;
     let addedCount = 0;
     for (const track of tracks) {
       const url = `https://www.youtube.com/watch?v=${track.videoId}`;
@@ -347,8 +360,16 @@ module.exports = function register(socket, ctx) {
       if (!isPrivileged) {
         return socket.emit('error-msg', 'Only the requestor or a moderator can skip tracks');
       }
-    } else if (!isPrivileged && !isNaturalMusicFinish(current, Number(data.positionSeconds), Number(data.durationSeconds))) {
-      return;
+    } else if (!isPrivileged) {
+      // Moves on when the server's clock agrees, or most of the call says so.
+      if (!current.finishedBy) current.finishedBy = new Set();
+      current.finishedBy.add(socket.user.id);
+      const here = [...voiceRoom.keys()];
+      const most = here.filter(id => current.finishedBy.has(id)).length > here.length / 2;
+      // While the person who queued it is listening, their app says when it
+      // ends, unless its length is already known.
+      const waitForOwner = voiceRoom.has(current.userId) && !(current.playbackState?.durationSeconds > 0);
+      if (!most && (waitForOwner || !isNaturalMusicFinish(current, Number(data.positionSeconds), Number(data.durationSeconds)))) return;
     }
     const next = popNextQueuedMusic(data.code);
     if (next) {

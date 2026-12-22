@@ -68,7 +68,7 @@ function createDb() {
   insertChannel.run(2, '22222222', 'Member', 0, 2, 1, 0, 64);
   insertChannel.run(3, '33333333', 'Private DM', 1, 3, 1, 0, 64);
   insertChannel.run(4, '44444444', 'Restricted', 0, 4, 1, 0, 64);
-  db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(2, 10);
+  db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?), (?, ?)').run(1, 10, 2, 10);
   return db;
 }
 
@@ -263,7 +263,7 @@ test('a bot reaches a channel only while its creator could read it', t => {
   const { creatorCanReachChannel } = require('../src/botAccess');
   const member = { id: 2, is_dm: 0, role_gate: null };
   assert.equal(creatorCanReachChannel(db, 10, member), true);
-  assert.equal(creatorCanReachChannel(db, 10, { id: 1, is_dm: 0, role_gate: null }), false);
+  assert.equal(creatorCanReachChannel(db, 10, { id: 4, is_dm: 0, role_gate: null }), false);
   assert.equal(creatorCanReachChannel(db, 11, { id: 4, is_dm: 0, role_gate: null }), true);
   assert.equal(creatorCanReachChannel(db, null, member), false);
   assert.equal(creatorCanReachChannel(db, 999, member), false);
@@ -532,6 +532,7 @@ test('human voice snapshots preserve bot identity and listening state', t => {
   });
 
   // Not a member of the voice room's channel: nothing comes back.
+  db.prepare('DELETE FROM channel_members WHERE channel_id = 1').run();
   handlers.get('request-voice-users')({ code: '11111111' });
   handlers.get('get-voice-counts')();
   assert.equal(outgoing.some(item => item.event === 'voice-users-update' || item.event === 'voice-count-update'), false);

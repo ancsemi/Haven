@@ -10,6 +10,8 @@
 // cleans and caps it. It is kept in memory only and follows the same
 // sharing switches as every other activity.
 
+const { activityTextAllowed } = require('../activityText');
+
 const MIN_GAP_MS = 2000;
 
 module.exports = function register(socket, ctx) {
@@ -35,6 +37,12 @@ module.exports = function register(socket, ctx) {
     if (clearing || !activity().sharingEnabled(socket.user.id)) {
       socket.havenAppActivity = false;
       if (!othersReporting()) activity().setAppActivity(socket.user.id, null);
+      return;
+    }
+    const texts = [payload.playing, payload.listening].flatMap(a => (a && typeof a === 'object' ? [a.name, a.details, a.app] : []));
+    if (!activityTextAllowed(ctx.db, socket.user.id, texts)) {
+      socket.havenAppActivity = false;
+      activity().setAppActivity(socket.user.id, null);
       return;
     }
     socket.havenAppActivity = true;
