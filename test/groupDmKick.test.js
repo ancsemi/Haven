@@ -48,7 +48,8 @@ function next(sock, event, filter = () => true, ms = 4000) {
     sock.on(event, h);
   });
 }
-const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x, y: `y${x}` });
+const half = (s) => s.padEnd(43, 'A');
+const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x: half(x), y: half(`y${x}`) });
 const epochFor = (users) => ({
   keys: users.map((u) => ({ recipientId: u.user.id, wrappedKey: JSON.stringify({ v: 1, iv: 'AAAAAAAAAAAAAAAA', ct: `w${u.user.id}` }) })),
   sig: 'c2lnbmVk',

@@ -20,7 +20,8 @@ test.after(() => h.stop());
 
 const pair = (tag) => JSON.stringify({ v: 2, iv: 'AAAAAAAAAAAAAAAA', ct: Buffer.from(tag).toString('base64') });
 const group = (tag) => JSON.stringify({ v: 3, e: 1, prev: null, iv: 'AAAAAAAAAAAAAAAA', ct: Buffer.from(tag).toString('base64'), sig: 'c2ln' });
-const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x, y: `y${x}` });
+const half = (s) => s.padEnd(43, 'A');
+const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x: half(x), y: half(`y${x}`) });
 const row = { type: 1, components: [{ type: 2, label: 'Go', custom_id: 'go' }] };
 const refused = (sock) => h.next(sock, 'error-msg');
 let adminToken;

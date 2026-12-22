@@ -129,7 +129,7 @@ for (const backend of ['sqlite', 'postgres']) {
       assert.deepEqual(await call('GET', '/api/health', null, ''), { status: 200, body: healthBody });
       assert.deepEqual(await mute('delayed', true), { status: 200, body: { ok: true } });
       assert.ok((await prefs()).body.muted.includes('delayed'));
-      assert.equal(called.length, 5);
+      assert.equal(called.length, 6);
       await mute('delayed', false);
     });
 

@@ -97,7 +97,26 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
     }
   }
 
-  return { canViewChannelMembers, forSocket, canSeeMember, setHiding };
+  /** May this person open that one's profile card? Whoever they may see, and
+   *  anyone they already meet: in a DM together, or through something that
+   *  person wrote in a channel this one can read. Fails closed. */
+  function canOpenProfile(user, targetId) {
+    if (canSeeMember(user, targetId)) return true;
+    try {
+      return db.prepare(`
+        SELECT c.id, c.role_gate, c.is_dm FROM channel_members mine
+        JOIN channels c ON c.id = mine.channel_id
+        WHERE mine.user_id = ? AND (
+          EXISTS (SELECT 1 FROM messages m WHERE m.user_id = ? AND m.channel_id = c.id)
+          OR (c.is_dm = 1 AND EXISTS (SELECT 1 FROM channel_members theirs WHERE theirs.channel_id = c.id AND theirs.user_id = ?)))
+      `).all(user.id, targetId, targetId).some(ch => ch.is_dm || roleGateAllows(user.id, ch));
+    } catch (err) {
+      console.warn('[members] could not check whether a profile may be opened, refusing:', err.message);
+      return false;
+    }
+  }
+
+  return { canViewChannelMembers, forSocket, canSeeMember, canOpenProfile, setHiding };
 }
 
 module.exports = { createMemberView, ALLOWED_TTL_MS, SETTING };

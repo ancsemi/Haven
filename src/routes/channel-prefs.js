@@ -48,6 +48,8 @@ module.exports = function registerChannelPrefs({ app, verifyToken }) {
     try {
       const { getAsyncDb } = require('../database');
       const db = getAsyncDb();
+      const saved = await db.prepare('SELECT COUNT(*) AS n FROM user_channel_prefs WHERE user_id = ? AND channel_code <> ?').get(user.id, code);
+      if (Number(saved.n) >= 2000) return res.status(400).json({ error: 'Too many saved channels' });
       if (req.postgresUser) {
         await db.withTransaction(async tx => {
           await lockUserPreferences(tx, user.id);
