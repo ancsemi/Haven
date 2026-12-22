@@ -10,9 +10,15 @@ const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
         setProtection, listPins, formatPins } = require('../db/messageManagement');
 const protectedMessages = require('../protectedMessages');
 const createPermissions = require('./asyncPermissions');
-const { editChannelCode, isString, sanitizeText, utcStamp } = require('./helpers');
+const { editChannelCode, isString, sanitizeText, stripRoleMentions, utcStamp } = require('./helpers');
 const { postingSettings, checkText } = require('./postgresPosting');
-const { pingSafe } = require('./postgresPolls');
+
+// Text whose @everyone, @here and role names ping only when the writer may.
+async function pingSafe(tx, permissions, user, channelId, text) {
+  if (!text.includes('@') || user.isAdmin || await permissions.userHasPermission(user.id, 'mention_everyone', channelId)) return text;
+  const roles = await tx.prepare('SELECT name FROM roles').all();
+  return stripRoleMentions(text.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
+}
 
 const unavailable = 'This message feature is not available on this server yet';
 

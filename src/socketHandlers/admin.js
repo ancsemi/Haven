@@ -14,7 +14,7 @@ const {
 } = require('../themeMetadata');
 const memberDefaults = require('../memberDefaults');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
-const { reachableChannel } = require('./channelAccess');
+const { reachableChannel, closedChannel } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
 const readAuditLog = require('../db/auditLog');
 const { searchMembers } = require('../db/memberSearch');
@@ -480,8 +480,8 @@ module.exports = function register(socket, ctx) {
         // Guests can read what they are given. Someone who is not the admin
         // may not hand them a private or role-gated channel.
         if (!socket.user.isAdmin) {
-          const closed = db.prepare(`SELECT 1 FROM channels WHERE id IN (${parts.map(() => '?').join(',')}) AND (is_private = 1 OR role_gate IS NOT NULL OR is_dm = 1) LIMIT 1`).get(...parts.map(Number));
-          if (closed) return;
+          const shut = parts.map(Number).some(id => closedChannel(db, id, { gated: true }));
+          if (shut) return;
         }
       }
     }
@@ -789,6 +789,7 @@ module.exports = function register(socket, ctx) {
   const _inviteExpiryStamp = (hours) => {
     const h = Number(hours);
     if (!Number.isFinite(h) || h <= 0) return null;
+    if (h > 24 * 365 * 10) return null;
     return new Date(Date.now() + h * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
   };
 
