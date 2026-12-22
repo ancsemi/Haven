@@ -834,7 +834,7 @@ _renderSoundList(sounds) {
       ${builtins.map(s => `
         <div class="custom-sound-item" data-name="${this._escapeHtml(s.name)}">
           <span class="custom-sound-name">${this._escapeHtml(s.name)}</span>
-          <label class="sound-volume" title="${t('modals.sound_manager.volume_hint')}">🔉<input type="range" class="sound-volume-input" min="0" max="100" step="5" value="${Number.isFinite(s.volume) ? s.volume : 100}" data-name="${this._escapeHtml(s.name)}" aria-label="${t('modals.sound_manager.volume_label', { name: s.name })}"><output>${Number.isFinite(s.volume) ? s.volume : 100}%</output></label>
+          <label class="sound-volume" title="${t('modals.sound_manager.volume_hint')}">🔉<input type="range" class="sound-volume-input" min="0" max="100" step="5" value="${Number.isFinite(s.volume) ? s.volume : 100}" data-name="${this._escapeHtml(s.name)}" aria-label="${this._escapeHtml(t('modals.sound_manager.volume_label', { name: s.name }))}"><output>${Number.isFinite(s.volume) ? s.volume : 100}%</output></label>
           <button class="btn-xs sound-preview-btn" data-url="${this._escapeHtml(s.url)}" title="${t('modals.sound_manager.preview_btn')}">&#x25B6;</button>
           <button class="btn-xs sound-delete-btn" data-name="${this._escapeHtml(s.name)}" title="${t('modals.sound_manager.delete_btn')}">&#x1F5D1;</button>
         </div>
@@ -848,7 +848,7 @@ _renderSoundList(sounds) {
       ${custom.map(s => `
         <div class="custom-sound-item" data-name="${this._escapeHtml(s.name)}">
           <span class="custom-sound-name">${this._escapeHtml(s.name)}</span>
-          <label class="sound-volume" title="${t('modals.sound_manager.volume_hint')}">🔉<input type="range" class="sound-volume-input" min="0" max="100" step="5" value="${Number.isFinite(s.volume) ? s.volume : 100}" data-name="${this._escapeHtml(s.name)}" aria-label="${t('modals.sound_manager.volume_label', { name: s.name })}"><output>${Number.isFinite(s.volume) ? s.volume : 100}%</output></label>
+          <label class="sound-volume" title="${t('modals.sound_manager.volume_hint')}">🔉<input type="range" class="sound-volume-input" min="0" max="100" step="5" value="${Number.isFinite(s.volume) ? s.volume : 100}" data-name="${this._escapeHtml(s.name)}" aria-label="${this._escapeHtml(t('modals.sound_manager.volume_label', { name: s.name }))}"><output>${Number.isFinite(s.volume) ? s.volume : 100}%</output></label>
           <button class="btn-xs sound-preview-btn" data-url="${this._escapeHtml(s.url)}" title="${t('modals.sound_manager.preview_btn')}">&#x25B6;</button>
           <button class="btn-xs sound-rename-btn" data-name="${this._escapeHtml(s.name)}" title="${t('modals.sound_manager.rename_btn')}">&#x270F;</button>
           <button class="btn-xs sound-delete-btn" data-name="${this._escapeHtml(s.name)}" title="${t('modals.sound_manager.delete_btn')}">&#x1F5D1;</button>

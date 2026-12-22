@@ -48,7 +48,7 @@ function renderGames(filter) {
       '<div class="io-card-desc">' + t(`games.io.description.${game.descKey}`) + '</div>' +
       '<span class="io-card-genre">' + t(`games.io.genre.${game.genre}`) + '</span>';
     card.addEventListener('click', function() {
-      window.open(game.url, '_blank');
+      window.open(game.url, '_blank', 'noopener,noreferrer');
     });
     grid.appendChild(card);
   }
