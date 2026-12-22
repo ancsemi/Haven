@@ -375,22 +375,11 @@ _bindAppChrome() {
     { id: 'io-games', name: '.io Games', icon: '🌐', path: '/games/io-games.html', description: t('activities_registry.io_games'), type: 'browser' },
   ];
 
-  // Generic postMessage bridge for any game (scores + leaderboard)
+  // A game window asking for its leaderboard. Scores never come through here:
+  // the game sends its round to the server itself.
   if (!this._gameScoreListenerAdded) {
     window.addEventListener('message', (e) => {
       if (e.origin !== window.location.origin) return;
-      // Handle score submissions: { type: '<gameId>-score', score: N } or { type: 'game-score', game: '<id>', score: N }
-      if (e.data && typeof e.data.score === 'number') {
-        let gameId = null;
-        if (e.data.type === 'game-score' && e.data.game) {
-          gameId = e.data.game;
-        } else if (typeof e.data.type === 'string' && e.data.type.endsWith('-score')) {
-          gameId = e.data.type.replace(/-score$/, '');
-        }
-        if (gameId && /^[a-z0-9_-]{1,32}$/.test(gameId)) {
-          this.socket.emit('submit-high-score', { game: gameId, score: e.data.score });
-        }
-      }
       // Handle leaderboard requests from game iframes/windows
       if (e.data && e.data.type === 'get-leaderboard') {
         const gid = e.data.game || 'flappy';

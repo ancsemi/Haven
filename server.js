@@ -143,7 +143,6 @@ const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
 const { canAccessVoiceChannel, getAccessibleVoiceChannels } = require('./src/botVoice');
 const { CREATOR_NOT_BANNED_SQL, tokenStillReaches } = require('./src/botAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('./src/webhookFields');
-const { validHighScore, isKnownGame } = require('./src/highScores');
 const protectedMessages = require('./src/protectedMessages');
 const {
   BotAudioManager,
@@ -1625,56 +1624,12 @@ app.get('/api/games', (req, res) => {
   }
 });
 
-// ── High-scores REST API (mobile-safe fallback for postMessage) ──
-app.get('/api/high-scores/:game', (req, res) => {
-  const game = req.params.game;
-  if (!/^[a-z0-9_-]{1,32}$/.test(game)) return res.status(400).json({ error: 'Invalid game id' });
-  const { getDb } = require('./src/database');
-  // Answered without a login (the game's fallback cannot send one), so it
-  // carries names and scores only, not account ids.
-  const leaderboard = getDb().prepare(`
-    SELECT COALESCE(u.display_name, u.username) as username, hs.score
-    FROM high_scores hs JOIN users u ON hs.user_id = u.id
-    WHERE hs.game = ? AND hs.score > 0
-      AND NOT EXISTS (
-        SELECT 1 FROM user_preferences up
-        WHERE up.user_id = u.id AND up.key = 'hide_score_badge' AND up.value = 'true'
-      )
-    ORDER BY hs.score DESC LIMIT 50
-  `).all(game);
-  res.json({ game, leaderboard });
-});
-
-app.post('/api/high-scores', express.json(), (req, res) => {
-  const token = req.headers.authorization?.split(' ')[1];
-  const user = token ? verifyToken(token) : null;
-  if (!user) return res.status(401).json({ error: 'Unauthorized' });
-
-  const game = typeof req.body.game === 'string' ? req.body.game.trim() : '';
-  if (!game || !/^[a-z0-9_-]{1,32}$/.test(game) || !isKnownGame(game)) return res.status(400).json({ error: 'Invalid game id' });
-  // A JSON number only: no strings, and nothing past the game's ceiling.
-  const score = typeof req.body.score === 'number' ? validHighScore(game, req.body.score) : null;
-  if (score === null) return res.status(400).json({ error: 'Invalid score' });
-
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const current = db.prepare('SELECT score FROM high_scores WHERE user_id = ? AND game = ?').get(user.id, game);
-  if (!current || score > current.score) {
-    db.prepare(
-      "INSERT OR REPLACE INTO high_scores (user_id, game, score, updated_at) VALUES (?, ?, ?, datetime('now'))"
-    ).run(user.id, game, score);
-  }
-  const leaderboard = db.prepare(`
-    SELECT hs.user_id, COALESCE(u.display_name, u.username) as username, hs.score
-    FROM high_scores hs JOIN users u ON hs.user_id = u.id
-    WHERE hs.game = ? AND hs.score > 0
-      AND NOT EXISTS (
-        SELECT 1 FROM user_preferences up
-        WHERE up.user_id = u.id AND up.key = 'hide_score_badge' AND up.value = 'true'
-      )
-    ORDER BY hs.score DESC LIMIT 50
-  `).all(game);
-  res.json({ game, leaderboard });
+// ── Game leaderboards ──
+require('./src/routes/highScores')({
+  app, verifyToken, verifyAdminFromDb,
+  getDb: () => require('./src/database').getDb(),
+  getIo: () => io,
+  getLogAudit: () => socketRuntime?.logAudit,
 });
 
 // ═══════════════════════════════════════════════════════════

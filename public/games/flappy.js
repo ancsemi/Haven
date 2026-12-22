@@ -52,7 +52,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // ── Player Avatar (loaded from image file) ──
-  const BIRD_SIZE = 44;
+  const { RULES } = ShippySim;
+  const { BIRD_SIZE, BIRD_X, PIPE_W } = RULES;
 
   const birdImg = new Image();
   birdImg.src = '/games/bird-avatar.png';
@@ -70,9 +71,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // ── Shipping Container Pipe ──────────────────────────
-  const PIPE_W = 70;
-  const GAP = 160;
-  const PIPE_SPEED = 2.5;
   const CONTAINER_H = 30;
 
   const CONTAINER_COLORS = [
@@ -140,41 +138,78 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // ── Sign-in, for saving scores ────────────────────────
+  const _authToken = new URLSearchParams(location.hash.replace('#', '')).get('token') || localStorage.getItem('haven_token') || '';
+  function api(method, path, body) {
+    const headers = {};
+    if (_authToken) headers.Authorization = 'Bearer ' + _authToken;
+    if (body) headers['Content-Type'] = 'application/json';
+    return fetch('/api/high-scores' + path, { method, headers, body: body ? JSON.stringify(body) : undefined })
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))));
+  }
+
+  // ── Rounds ────────────────────────────────────────────
+  // The server hands out each round and works out its score from the presses
+  // sent back. Without one (signed out, offline) the game still plays, but
+  // the score stays on this screen.
+  const ROUND_FRESH_MS = 60 * 60 * 1000;
+  let round = null;      // { round, seed, at }
+  let roundWait = null;  // the request in flight
+  function fetchRound() {
+    round = null;
+    if (!_authToken) return Promise.resolve();
+    const wait = api('POST', '/round', { game: 'flappy' })
+      .then(r => { round = { ...r, at: Date.now() }; })
+      .catch(err => console.warn('[flappy] no round from the server, this score will not be saved:', err.message))
+      .finally(() => { if (roundWait === wait) roundWait = null; });
+    roundWait = wait;
+    return wait;
+  }
+
   // ── Game State ────────────────────────────────────────
-  let bird = { x: 80, y: H / 2, vy: 0 };
-  let pipes = [];
-  let score = 0;
+  const STEP_MS = 1000 / RULES.TICKS_PER_SECOND;
+  let sim = ShippySim.create(0);
+  let playing = null;    // the round being played, null when it cannot be saved
+  let flaps = [];        // steps between presses
+  let lastFlap = 0;
   let best = parseInt(localStorage.getItem('haven_shippy_best') || '0');
   let state = 'waiting';
-  let frameCount = 0;
-  let lastTime = 0;            // For delta-time physics
-  let pipeTimer = 0;           // Time-based pipe spawning (ms)
-  const TARGET_DT = 1000 / 60; // Baseline 60 fps
-  const PIPE_INTERVAL = 1500;  // Spawn pipe every 1.5 seconds
+  let starting = false;
+  let notSaved = false;
+  let lastTime = 0;
+  let owed = 0;          // time not yet played, less than one step
 
   document.getElementById('best-display').textContent = best;
 
-  function resetGame() {
-    bird = { x: 80, y: H / 2, vy: 0 };
-    pipes = [];
-    score = 0;
-    frameCount = 0;
-    pipeTimer = 0;
-    lastTime = 0;
+  async function start() {
+    if (starting) return;
+    starting = true;
+    if (roundWait) await roundWait;
+    else if (!round || Date.now() - round.at > ROUND_FRESH_MS) await fetchRound();
+    playing = round;
+    round = null;
+    sim = ShippySim.create(playing ? playing.seed : Math.floor(Math.random() * 4294967296));
+    flaps = [];
+    lastFlap = 0;
+    owed = 0;
+    notSaved = false;
     document.getElementById('score-display').textContent = '0';
+    state = 'playing';
+    starting = false;
+    playBlip();
   }
 
   function flap() {
-    if (state === 'waiting') {
-      state = 'playing';
-      resetGame();
-    }
+    if (state === 'waiting') { start(); return; }
     if (state === 'dead') {
       state = 'waiting';
-      resetGame();
+      sim = ShippySim.create(0);
+      document.getElementById('score-display').textContent = '0';
       return;
     }
-    bird.vy = -6.5;
+    ShippySim.flap(sim);
+    flaps.push(sim.tick - lastFlap);
+    lastFlap = sim.tick;
     playBlip();
   }
 
@@ -189,120 +224,50 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // ── Game Loop ─────────────────────────────────────────
-  function spawnPipe() {
-    const minTop = 80;
-    const maxTop = H - GAP - 80;
-    const topH = minTop + Math.random() * (maxTop - minTop);
-    pipes.push({
-      x: W + 10,
-      topH,
-      bottomY: topH + GAP,
-      scored: false,
-      colorSeed: Math.floor(Math.random() * CONTAINER_COLORS.length)
-    });
-  }
-
   function update(dt) {
     if (state !== 'playing') return;
-
-    // Normalize physics to 60 fps baseline; cap to prevent huge jumps on tab-switch
-    const scale = Math.min(dt / TARGET_DT, 3);
-
-    frameCount++;
-    bird.vy += 0.35 * scale;
-    bird.y += bird.vy * scale;
-
-    pipeTimer += dt;
-    if (pipeTimer >= PIPE_INTERVAL) {
-      pipeTimer -= PIPE_INTERVAL;
-      spawnPipe();
+    // Fixed steps whatever the screen's refresh rate; a long gap (the tab was
+    // hidden) plays on slowly instead of jumping.
+    owed += Math.min(dt, STEP_MS * 3);
+    const before = sim.score;
+    while (owed >= STEP_MS && !sim.dead) {
+      owed -= STEP_MS;
+      ShippySim.step(sim);
     }
-
-    for (let i = pipes.length - 1; i >= 0; i--) {
-      const p = pipes[i];
-      p.x -= PIPE_SPEED * scale;
-
-      if (!p.scored && p.x + PIPE_W < bird.x) {
-        p.scored = true;
-        score++;
-        document.getElementById('score-display').textContent = score;
-      }
-
-      if (p.x + PIPE_W < -10) {
-        pipes.splice(i, 1);
-      }
-    }
-
-    if (bird.y < 0 || bird.y + BIRD_SIZE > H - 40) {
-      die();
-      return;
-    }
-
-    for (const p of pipes) {
-      if (bird.x + BIRD_SIZE - 4 > p.x && bird.x + 4 < p.x + PIPE_W) {
-        if (bird.y + 4 < p.topH || bird.y + BIRD_SIZE - 4 > p.bottomY) {
-          die();
-          return;
-        }
-      }
-    }
+    if (sim.score !== before) document.getElementById('score-display').textContent = sim.score;
+    if (sim.dead) die();
   }
-
-  // ── Auth token from URL hash (for REST API fallback) ──
-  const _hashParams = new URLSearchParams(location.hash.replace('#', ''));
-  const _authToken = _hashParams.get('token') || localStorage.getItem('haven_token') || '';
-  const _useRest = !window.opener; // mobile browsers null-out opener
 
   function die() {
     state = 'dead';
-    if (score > best) {
-      best = score;
+    const played = playing;
+    playing = null;
+    if (sim.score > best) {
+      best = sim.score;
       localStorage.setItem('haven_shippy_best', String(best));
       document.getElementById('best-display').textContent = best;
     }
-
-    if (_useRest) {
-      // Mobile / no opener: submit via REST and fetch leaderboard
-      if (_authToken && score > 0) {
-        fetch('/api/high-scores', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + _authToken },
-          body: JSON.stringify({ game: 'flappy', score })
-        }).then(r => r.json()).then(d => renderLeaderboard(d.leaderboard)).catch(() => {});
-      } else {
-        requestLeaderboard();
-      }
-    } else {
-      try {
-        window.opener.postMessage({ type: 'flappy-score', score: score }, location.origin);
-      } catch (err) {
-        console.warn('[flappy] score not sent, opener gone:', err && err.message);
-      }
-      requestLeaderboard();
+    if (sim.score > 0 && played) {
+      api('POST', '', { game: 'flappy', round: played.round, flaps, ticks: sim.tick })
+        .then(renderLeaderboard)
+        .catch(err => { notSaved = true; console.warn('[flappy] score not saved:', err.message); });
+    } else if (sim.score > 0) {
+      notSaved = true;
     }
+    fetchRound();
   }
 
-  // ── Leaderboard (postMessage primary, REST fallback) ──
+  // ── Leaderboard ───────────────────────────────────────
+  let canRemove = false;
   function requestLeaderboard() {
-    if (_useRest) {
-      fetch('/api/high-scores/flappy')
-        .then(r => r.json())
-        .then(d => renderLeaderboard(d.leaderboard))
-        .catch(() => {});
-      return;
-    }
-    try {
-      if (window.opener) {
-        window.opener.postMessage({ type: 'get-leaderboard' }, location.origin);
-      }
-    } catch { /* opener closed, try REST */
-      fetch('/api/high-scores/flappy').then(r => r.json()).then(d => renderLeaderboard(d.leaderboard)).catch(() => {});
-    }
+    api('GET', '/flappy').then(renderLeaderboard).catch(err => console.warn('[flappy] leaderboard unavailable:', err.message));
   }
 
-  function renderLeaderboard(data) {
+  function renderLeaderboard(board) {
     const list = document.getElementById('leaderboard-list');
-    if (!list) return;
+    if (!list || !board) return;
+    if (typeof board.canRemove === 'boolean') canRemove = board.canRemove;
+    const data = board.leaderboard;
     if (!data || !data.length) {
       list.innerHTML = `<p style="font-size:11px;color:var(--text-muted)">${t('games.flappy.no_scores')}</p>`;
       return;
@@ -323,6 +288,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       const n = Number(s && s.score);
       sc.textContent = Number.isFinite(n) ? String(n) : '0';
       row.append(rank, name, sc);
+      if (canRemove && s && Number.isInteger(s.user_id)) {
+        const del = document.createElement('button');
+        del.className = 'lb-remove';
+        del.textContent = '✕';
+        del.title = t('games.flappy.remove_score');
+        del.setAttribute('aria-label', del.title);
+        del.addEventListener('click', () => {
+          if (!confirm(t('games.flappy.remove_score_confirm', { user: name.textContent, score: sc.textContent }))) return;
+          api('DELETE', '/flappy/' + s.user_id).then(renderLeaderboard).catch(err => alert(t('games.flappy.remove_score_failed') + ' ' + err.message));
+        });
+        row.append(del);
+      }
       list.appendChild(row);
     });
   }
@@ -334,34 +311,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     const fromParent = window.parent !== window && e.source === window.parent;
     if (!fromOpener && !fromParent) return;
     if (e.data && e.data.type === 'leaderboard-data' && Array.isArray(e.data.leaderboard)) {
-      renderLeaderboard(e.data.leaderboard);
+      renderLeaderboard({ leaderboard: e.data.leaderboard });
     }
   });
 
-  // Request leaderboard on load
   requestLeaderboard();
+  fetchRound();
 
   function draw() {
     drawBackground();
 
-    for (const p of pipes) {
-      drawPipeColumn(p.x, p.topH, p.bottomY, p.colorSeed);
+    // Drawn part way between steps, so faster screens stay smooth.
+    const part = state === 'playing' ? owed / STEP_MS : 1;
+    for (const p of sim.pipes) {
+      drawPipeColumn(p.x + RULES.PIPE_SPEED * (1 - part), p.topH, p.bottomY, p.color);
     }
 
-    drawBird(bird.x, bird.y);
+    drawBird(BIRD_X, sim.prevY + (sim.y - sim.prevY) * part);
 
     ctx.fillStyle = 'rgba(255,255,255,0.9)';
     ctx.font = 'bold 36px monospace';
     ctx.textAlign = 'center';
     if (state === 'playing') {
-      ctx.fillText(score, W / 2, 60);
+      ctx.fillText(sim.score, W / 2, 60);
     }
 
     if (state === 'waiting') {
       drawOverlay('🚢 Shippy Container', t('games.flappy.start'));
     } else if (state === 'dead') {
-      drawOverlay(t('games.flappy.score_value', { score }), t('games.flappy.retry'));
-      if (score === best && score > 0) {
+      drawOverlay(t('games.flappy.score_value', { score: sim.score }), t('games.flappy.retry'));
+      if (notSaved) {
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.font = '14px sans-serif';
+        ctx.fillText(t('games.flappy.not_saved'), W / 2, H / 2 + 62);
+      }
+      if (sim.score === best && sim.score > 0) {
         ctx.fillStyle = '#ffc107';
         ctx.font = 'bold 18px sans-serif';
         ctx.fillText(t('games.flappy.new_best'), W / 2, H / 2 + 40);
@@ -382,7 +366,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function gameLoop(timestamp) {
-    const dt = lastTime ? (timestamp - lastTime) : TARGET_DT;
+    const dt = lastTime ? (timestamp - lastTime) : STEP_MS;
     lastTime = timestamp;
     update(dt);
     draw();
