@@ -11,7 +11,11 @@ const UPLOAD_PATH_EXACT_RE = /^\/uploads\/((?!(?:bot-audio|deleted-attachments|s
 
 // Run under the channel lock, including the last-member check at the caller.
 // Return the files to check after commit. A protected conversation stays put.
-function* purgeDm(tx, channelId, attachments, extraOwners = []) {
+// `attachments` are files the app names because the messages are encrypted:
+// only the ones `actorId` uploaded count, or, when an admin removes a whole
+// group (`everyones`), the ones its members did. The rest are released with
+// the messages that carried them.
+function* purgeDm(tx, channelId, attachments, actorId, extraOwners = [], everyones = false) {
   const kept = tx.kind === 'postgres' ? (yield countKept(tx, [channelId])).n : protectedCount(tx, [channelId]);
   if (kept) return null;
   const filenames = new Set();
@@ -26,9 +30,12 @@ function* purgeDm(tx, channelId, attachments, extraOwners = []) {
     console.warn('delete-dm attachment scan failed:', err.message);
   }
   if (Array.isArray(attachments)) {
-    for (const url of attachments) {
+    const owns = everyones
+      ? tx.prepare("SELECT 1 FROM upload_ownership WHERE rel_path = ? AND scope = 'dm' AND user_id IN (SELECT user_id FROM channel_members WHERE channel_id = ?)")
+      : tx.prepare('SELECT 1 FROM upload_ownership WHERE rel_path = ? AND user_id = ?');
+    for (const url of attachments.slice(0, 1000)) {
       const match = typeof url === 'string' && url.match(UPLOAD_PATH_EXACT_RE);
-      if (match && storage.isSafeUploadRelPath(match[1])) filenames.add(match[1]);
+      if (match && storage.isSafeUploadRelPath(match[1]) && (yield owns.get(match[1], everyones ? channelId : actorId))) filenames.add(match[1]);
     }
   }
   const members = yield tx.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(channelId);
@@ -80,7 +87,7 @@ function* deleteDm(tx, socket, ctx, data, callback, leave, deleteForEveryone) {
       FROM channel_members cm JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ?`).all(ch.id);
     outsiders = rows.map(r => r.name);
   }
-  const deleted = yield* purgeDm(tx, ch.id, data.attachments);
+  const deleted = yield* purgeDm(tx, ch.id, data.attachments, socket.user.id);
   if (!deleted) return fail(CONVERSATION_REFUSAL);
   return async () => {
     await releaseDmUploads(ctx.db, deleted);

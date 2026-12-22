@@ -12,7 +12,7 @@
  */
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const { listInvites } = require('../db/groupDms');
-const { isInt } = require('./helpers');
+const { isInt, isP256Key } = require('./helpers');
 const { registerGroupDms } = require('./groupDms');
 
 module.exports = function register(socket, ctx) {
@@ -30,7 +30,7 @@ module.exports = function register(socket, ctx) {
   socket.on('publish-signing-key', (data) => {
     if (!data || typeof data !== 'object') return;
     const jwk = data.jwk;
-    if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y) {
+    if (!isP256Key(jwk)) {
       return socket.emit('error-msg', 'Invalid signing key format');
     }
     // Echoed back so a client can tell its own reply from another request's.

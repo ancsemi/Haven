@@ -50,7 +50,8 @@ const readDb = (sql, ...args) => {
   const db = new Database(path.join(DATA, 'haven.db'), { readonly: true, fileMustExist: true });
   try { return db.prepare(sql).all(...args); } finally { db.close(); }
 };
-const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x, y: `y${x}` });
+const half = (s) => s.padEnd(43, 'A');
+const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x: half(x), y: half(`y${x}`) });
 const epochFor = (users) => ({
   keys: users.map((u) => ({ recipientId: u.user.id, wrappedKey: JSON.stringify({ v: 1, iv: 'AAAAAAAAAAAAAAAA', ct: `w${u.user.id}` }) })),
   sig: 'c2lnbmVk',

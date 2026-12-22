@@ -2,7 +2,7 @@
 
 const path = require('path');
 const fs   = require('fs');
-const { utcStamp, isString, sanitizeText, isValidUploadPath, normalizeDisplayName, cleanHexColor, cleanProfileTheme, cleanProfileLinks } = require('./helpers');
+const { utcStamp, isString, sanitizeText, isValidUploadPath, normalizeDisplayName, isP256Key, cleanHexColor, cleanProfileTheme, cleanProfileLinks } = require('./helpers');
 const { generateConnectToken } = require('../auth');
 const { setEnvValue, clearEnvValue, isWritableKey } = require('../envStore');
 const { saveFcmToken } = require('../fcm');
@@ -106,13 +106,18 @@ module.exports = function register(socket, ctx) {
     }
 
     const oldName = socket.user.displayName;
+    for (const [, s] of io.sockets.sockets) {
+      if (s.user && s.user.id === socket.user.id) s.user.displayName = newName;
+    }
     socket.user.displayName = newName;
 
     const newToken = generateToken({
       id: socket.user.id,
       username: socket.user.username,
       isAdmin: socket.user.isAdmin,
-      displayName: newName
+      displayName: newName,
+      // This session's own version, never the account's newest.
+      pwv: socket.user.pwv || 1
     });
 
     for (const [code, users] of channelUsers) {
@@ -164,12 +169,17 @@ module.exports = function register(socket, ctx) {
     }
   });
 
+  function savedPicture(column) {
+    const url = db.prepare('SELECT avatar, border FROM users WHERE id = ?').get(socket.user.id)?.[column];
+    return isValidUploadPath(url) ? url : null;
+  }
+
   // ── Avatar ──────────────────────────────────────────────
   socket.on('set-avatar', (data) => {
     if (!data || typeof data !== 'object') return;
-    const url = typeof data.url === 'string' ? data.url.trim() : '';
-    if (url && !isValidUploadPath(url)) return;
-    socket.user.avatar = url || null;
+    // The upload saved it already; what was saved is what goes out.
+    const url = savedPicture('avatar');
+    socket.user.avatar = url;
     console.log(`[Avatar] ${socket.user.username} broadcast avatar: ${url || '(removed)'}`);
     for (const [code, users] of channelUsers) {
       if (users.has(socket.user.id)) {
@@ -183,9 +193,9 @@ module.exports = function register(socket, ctx) {
   // can pick it up without a reconnect.
   socket.on('set-border', (data) => {
     if (!data || typeof data !== 'object') return;
-    const url = typeof data.url === 'string' ? data.url.trim() : '';
-    if (url && !isValidUploadPath(url)) return;
-    socket.user.border = url || null;
+    // The upload saved it already; what was saved is what goes out.
+    const url = savedPicture('border');
+    socket.user.border = url;
     console.log(`[Border] ${socket.user.username} broadcast border: ${url || '(removed)'}`);
     for (const [code, users] of channelUsers) {
       if (users.has(socket.user.id)) {
@@ -289,7 +299,7 @@ module.exports = function register(socket, ctx) {
     const currentChannel = socket.currentChannel;
     try {
       const row = await profile.readProfile(asyncDb, data.userId);
-      if (!row) return cb({ error: 'Member not found' });
+      if (!row || !ctx.memberView.canOpenProfile(socket.user, row.id)) return cb({ error: 'Member not found' });
 
       const roles = await profile.profileServerRoles(asyncDb, data.userId);
       if (currentChannel) {
@@ -548,7 +558,7 @@ module.exports = function register(socket, ctx) {
   socket.on('publish-public-key', (data) => {
     if (!data || typeof data !== 'object') return;
     const jwk = data.jwk;
-    if (!jwk || typeof jwk !== 'object' || jwk.kty !== 'EC' || jwk.crv !== 'P-256') {
+    if (!isP256Key(jwk)) {
       return socket.emit('error-msg', 'Invalid public key format');
     }
     const publicJwk = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y };
