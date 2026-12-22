@@ -47,6 +47,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Bots made by members who are not the admin follow the same rules as the person who made them: auto-mod applies to what they post, and they can only ping @everyone, @here or a role if that person can.
 
 ### Fixed
+- Haven reconnects by itself after you change your password, sign out other devices or turn on two-factor sign-in. The page used to stay disconnected until you switched away and back.
 - "Open DMs in fullscreen" (Settings > Chat) now applies to every way of opening a DM: the Message button, right-click > Message and DM links, not only a click in the sidebar (#6037).
 - The chat you have open notifies again while Haven sits behind another window or is minimized, in the browser as in Haven Desktop (#6036). A window that is showing but not in front used to count as being read.
 - A locked phone no longer marks messages read. Haven's page can keep "showing" behind a phone's lock screen, so it counted everything arriving as seen, and the computer's notification and unread badge vanished before anyone looked. A phone now only reads messages after a touch in the last two minutes, and Haven Desktop only while its window is focused.

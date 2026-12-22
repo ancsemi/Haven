@@ -4,7 +4,7 @@
 //           notifications, volume sliders, status bar
 // ═══════════════════════════════════════════════════════════
 
-import SocketMethods   from './modules/app-socket.js?v=4.33.7927';
+import SocketMethods   from './modules/app-socket.js?v=4.33.7934';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7927';
 import SocketEventMethods from './modules/app-socket-events.js?v=4.33.7932';
 import UIBindMethods   from './modules/app-ui.js?v=4.33.7933';
