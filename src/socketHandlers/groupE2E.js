@@ -10,7 +10,7 @@
  *   - epochs are append-only and strictly sequential
  *   - a member reads only their own wrapped blob
  */
-const { isInt, NEW_DMS_PER_HOUR } = require('./helpers');
+const { isInt, isP256Key, NEW_DMS_PER_HOUR } = require('./helpers');
 
 const { clearChannelRuntimeState } = require('../channelRotation');
 const { CONVERSATION_REFUSAL } = require('../protectedMessages');
@@ -141,7 +141,7 @@ module.exports = function register(socket, ctx) {
   socket.on('publish-signing-key', (data) => {
     if (!data || typeof data !== 'object') return;
     const jwk = data.jwk;
-    if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y) {
+    if (!isP256Key(jwk)) {
       return socket.emit('error-msg', 'Invalid signing key format');
     }
     // Echoed back so a client can tell its own reply from another request's.
@@ -421,7 +421,7 @@ module.exports = function register(socket, ctx) {
     // Every member's own uploads go with it. Encrypted files the members sent
     // are also released by the messages they were attached to (#5699); the
     // list from the admin's app covers files from before that.
-    if (!(await ctx.purgeDmChannel(ch, Array.isArray(attachments) ? attachments : []))) {
+    if (!(await ctx.purgeDmChannel(ch, Array.isArray(attachments) ? attachments : [], [], true))) {
       return void socket.emit('error-msg', CONVERSATION_REFUSAL);
     }
     clearChannelRuntimeState(ctx.state, ch.code);

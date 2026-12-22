@@ -56,7 +56,8 @@ function next(sock, events, ms = 4000) {
 // Any well-formed key blob will do; these tests are about the rules around the
 // blobs, not the crypto, which test/e2e-group.test.js covers.
 const fakeKey = (id) => JSON.stringify({ v: 1, iv: 'AAAAAAAAAAAAAAAA', ct: `wrapped-for-${id}` });
-const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x, y: `y${x}` });
+const half = (s) => s.padEnd(43, 'A');
+const jwk = (x) => ({ kty: 'EC', crv: 'P-256', x: half(x), y: half(`y${x}`) });
 // Wrapped keys plus the publisher's signed statement naming the same members.
 const epochFor = (users) => ({
   keys: users.map((u) => ({ recipientId: u.user.id, wrappedKey: fakeKey(u.user.id) })),
@@ -126,7 +127,7 @@ test('group DM rules', async (t) => {
     E.emit('get-encrypted-key');
     const { data } = await got;
     assert.strictEqual(data.signingBackup, 'backup-1', 'a losing publish must not replace the backup');
-    assert.strictEqual(data.signingKey.x, 'e1');
+    assert.strictEqual(data.signingKey.x, half('e1'));
     E.close();
   });
 
@@ -140,8 +141,8 @@ test('group DM rules', async (t) => {
     const r = next(A, ['signing-key-result']);
     A.emit('get-signing-key', { userId: frank.user.id });
     const { data } = await r;
-    assert.strictEqual(data.jwk.x, 'f2', 'the current key is the newest');
-    assert.deepStrictEqual(data.keys.map((k) => k.x), ['f2', 'f1'], 'every key ever published, newest first');
+    assert.strictEqual(data.jwk.x, half('f2'), 'the current key is the newest');
+    assert.deepStrictEqual(data.keys.map((k) => k.x), [half('f2'), half('f1')], 'every key ever published, newest first');
     F.close();
   });
 

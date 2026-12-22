@@ -1983,7 +1983,7 @@ module.exports = function register(socket, ctx) {
   });
 
   // Returns false, deleting nothing, when the DM holds protected messages.
-  async function purgeDmChannel(channel, attachments, extraOwners = []) {
+  async function purgeDmChannel(channel, attachments, extraOwners = [], everyones = false) {
     if (protectedMessages.protectedCount(db, [channel.id])) return false;
     // Collect attachment filenames before we drop the message rows. We
     // scan plaintext message content server-side, and also accept a
@@ -2005,11 +2005,19 @@ module.exports = function register(socket, ctx) {
       // Never block the delete; the DM's attachments just stay in uploads/.
       console.warn('delete-dm attachment scan failed:', err.message);
     }
+    // Files the app names because the messages are encrypted: only the ones the
+    // person deleting uploaded count, or, when an admin removes a whole group
+    // (`everyones`), the ones its members did. The rest are released with the
+    // messages that carried them.
     if (Array.isArray(attachments)) {
-      for (const url of attachments) {
+      const actorId = extraOwners.length ? extraOwners[0] : socket.user.id;
+      const owns = everyones
+        ? db.prepare("SELECT 1 FROM upload_ownership WHERE rel_path = ? AND scope = 'dm' AND user_id IN (SELECT user_id FROM channel_members WHERE channel_id = ?)")
+        : db.prepare('SELECT 1 FROM upload_ownership WHERE rel_path = ? AND user_id = ?');
+      for (const url of attachments.slice(0, 1000)) {
         if (typeof url !== 'string') continue;
         const match = url.match(UPLOAD_PATH_EXACT_RE);
-        if (match && isSafeUploadRelPath(match[1])) filenames.add(match[1]);
+        if (match && isSafeUploadRelPath(match[1]) && owns.get(match[1], everyones ? channel.id : actorId)) filenames.add(match[1]);
       }
     }
 

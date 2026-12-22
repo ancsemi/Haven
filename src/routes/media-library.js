@@ -15,6 +15,7 @@ const { sanitizeSoundName } = require('../socketHandlers');
 const createPermissions = require('../socketHandlers/asyncPermissions');
 const { lockUserPreferences } = require('../db/userPreferences');
 const ROOT = path.join(__dirname, '..', '..');
+const MAX_SOUND_PREFS = 2000;
 
 function customSound(db, name) {
   const lock = db.kind === 'postgres' ? ' FOR SHARE' : '';
@@ -219,21 +220,26 @@ module.exports = function registerMediaLibrary(deps) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
     const { prefs } = req.body || {};
     if (!prefs || typeof prefs !== 'object') return res.status(400).json({ error: 'Invalid prefs' });
-    const { getDb } = require('../database');
+    const entries = Object.entries(prefs);
+    if (entries.length > MAX_SOUND_PREFS || !entries.every(([name, pref]) => name.length <= 100 && pref && typeof pref === 'object'
+      && (pref.customOrder == null || Number.isInteger(pref.customOrder)))) return res.status(400).json({ error: 'Invalid prefs' });
+    const { getDb, getAsyncDb } = require('../database');
     try {
+      const saved = await getAsyncDb().prepare('SELECT COUNT(*) AS n FROM sound_preferences WHERE user_id = ?').get(user.id);
+      if (Number(saved.n) > MAX_SOUND_PREFS * 2) return res.status(400).json({ error: 'Too many saved sounds' });
       const db = getDb();
       if (req.postgresUser) {
         await db.withTransaction(async tx => {
           await lockUserPreferences(tx, user.id);
           const upsert = soundPreferenceUpsert(tx);
-          for (const [name, pref] of Object.entries(prefs)) {
+          for (const [name, pref] of entries) {
             await upsert.run(user.id, name, pref.hidden ? 1 : 0, pref.customOrder ?? null);
           }
         });
       } else {
         const upsert = soundPreferenceUpsert(db);
         db.transaction(() => {
-          for (const [name, pref] of Object.entries(prefs)) {
+          for (const [name, pref] of entries) {
             upsert.run(user.id, name, pref.hidden ? 1 : 0, pref.customOrder ?? null);
           }
         })();

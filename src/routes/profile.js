@@ -9,6 +9,7 @@ const storage = require('../storage');
 const { avatarShape, animationMode, borderFit, setAvatarShape, setAnimationMode, setBorderFit } = require('../db/userProfiles');
 const { cleanHexColor } = require('../socketHandlers/helpers');
 const botAccounts = require('../botAccounts');
+const { nameRefusal } = require('../blockedNames');
 
 module.exports = function registerProfile(deps) {
   const { uploadDiskGuard, app, recordUploadOwnership, releaseOwnUploads, verifyAdminFromDb, userHasPermission, upload, uploadLimiter } = deps;
@@ -399,7 +400,20 @@ module.exports = function registerProfile(deps) {
     if (trimmed.length < 1 || trimmed.length > 32) return null;
     // Disallow ":" and control/newline chars (the trigger uses "Name:")
     if (/[\u0000-\u001F:\n\r]/.test(trimmed)) return null;
-    return trimmed;
+    // Characters that do not show would let a persona pass for a member. A
+    // joiner between two emoji is part of the emoji and stays.
+    const shown = trimmed.replace(/(?<!\p{Extended_Pictographic}\uFE0F?)\u200D|\u200D(?!\p{Extended_Pictographic})/gu, '')
+      .replace(/[\u115F\u1160\u3164\uFFA0\u2800]|(?!\u200D)\p{Default_Ignorable_Code_Point}(?<!\uFE0F)/gu, '')
+      .replace(/\s+/g, ' ').trim();
+    return shown || null;
+  };
+  // A persona may not wear a member's name, or one the admin blocked.
+  const _personaNameRefusal = (db, name) => {
+    const plain = name.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').trim();
+    const taken = db.prepare(`
+      SELECT id FROM users WHERE username COLLATE NOCASE IN (?, ?) OR display_name COLLATE NOCASE IN (?, ?)
+    `).get(name, plain, name, plain);
+    return taken ? 'That name is already taken by a real user' : nameRefusal(db, plain);
   };
 
   app.post('/api/personas', express.json(), (req, res) => {
@@ -418,10 +432,8 @@ module.exports = function registerProfile(deps) {
       const count = db.prepare('SELECT COUNT(*) as c FROM user_personas WHERE user_id = ?').get(user.id).c;
       if (count >= 25) return res.status(400).json({ error: 'Persona limit reached (25 max)' });
       // Block names that collide with real usernames to prevent impersonation.
-      const collision = db.prepare(
-        'SELECT id FROM users WHERE username = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE'
-      ).get(name, name);
-      if (collision) return res.status(400).json({ error: 'That name is already taken by a real user' });
+      const refusal = _personaNameRefusal(db, name);
+      if (refusal) return res.status(400).json({ error: refusal });
       const result = db.prepare(
         'INSERT INTO user_personas (user_id, name, avatar, bio) VALUES (?, ?, ?, ?)'
       ).run(user.id, name, avatar, bio);
@@ -455,10 +467,8 @@ module.exports = function registerProfile(deps) {
       if (req.body?.name !== undefined) {
         const name = _validatePersonaName(req.body.name);
         if (!name) return res.status(400).json({ error: 'Persona name must be 1-32 chars and may not contain ":" or line breaks' });
-        const collision = db.prepare(
-          'SELECT id FROM users WHERE username = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE'
-        ).get(name, name);
-        if (collision) return res.status(400).json({ error: 'That name is already taken by a real user' });
+        const refusal = _personaNameRefusal(db, name);
+        if (refusal) return res.status(400).json({ error: refusal });
         updates.push('name = ?'); vals.push(name);
       }
       if (req.body?.avatar !== undefined) {
