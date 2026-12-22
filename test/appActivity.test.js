@@ -12,7 +12,8 @@ const registerAppActivity = require('../src/socketHandlers/appActivity');
 
 function setup() {
   const db = new Database(':memory:');
-  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT);
+  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT, is_admin INTEGER DEFAULT 0, created_at TEXT);
+           CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
            CREATE TABLE user_preferences (user_id INTEGER, key TEXT, value TEXT);
            INSERT INTO users (id, status) VALUES (1, 'online'), (2, 'invisible');`);
   const changed = [];
@@ -76,7 +77,7 @@ test('the sharing switches and Invisible hide app activity', () => {
 test('the handler spaces updates, refuses when sharing is off, and clears on disconnect', () => {
   const { db, activity } = setup();
   const sockets = new Map();
-  const ctx = { state: { activity }, io: { of: () => ({ sockets }) } };
+  const ctx = { db, state: { activity }, io: { of: () => ({ sockets }) } };
   const a = fakeSocket({ id: 1 }, sockets);
   const b = fakeSocket({ id: 1 }, sockets);
   registerAppActivity(a, ctx);

@@ -691,6 +691,7 @@ module.exports = function register(socket, ctx) {
     if (!isInt(data.sharerId)) return;
     const voiceRoom = voiceUsers.get(data.code);
     if (!voiceRoom || !voiceRoom.has(socket.user.id)) return;
+    if (!activeScreenSharers.get(data.code)?.has(data.sharerId)) return;
     const key = `${data.code}:${data.sharerId}`;
     if (!streamViewers.has(key)) streamViewers.set(key, new Set());
     streamViewers.get(key).add(socket.user.id);
@@ -706,6 +707,7 @@ module.exports = function register(socket, ctx) {
     if (!isString(data.code, 8, 8)) return;
     if (!isInt(data.sharerId)) return;
     const viewers = streamViewers.get(`${data.code}:${data.sharerId}`);
+    if (!viewers?.has(socket.user.id) && !voiceUsers.get(data.code)?.has(socket.user.id)) return;
     if (viewers) {
       viewers.delete(socket.user.id);
       if (viewers.size === 0) streamViewers.delete(`${data.code}:${data.sharerId}`);

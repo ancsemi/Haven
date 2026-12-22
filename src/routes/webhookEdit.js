@@ -23,7 +23,7 @@
 
 const botComponents = require('../botComponents');
 
-module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText, getMessageLog }) {
+module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText, getMessageLog, applyRules }) {
   app.patch('/api/webhooks/:token/messages/:messageId', webhookLimiter, express.json({ limit: '64kb' }), (req, res) => {
     const { getDb } = require('../database');
     const db = getDb();
@@ -39,7 +39,7 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     const changesParts = parts.embeds !== null || parts.components !== null;
     const hasContent = !!req.body && 'content' in req.body;
     const raw = hasContent && typeof req.body.content === 'string' ? req.body.content.trim() : '';
-    const content = sanitizeText(raw);
+    let content = sanitizeText(raw);
     if (content.length > 4000 || (!content && !changesParts)) return res.status(400).json({ error: 'Content required (max 4000 chars)' });
 
     const kept = mid < 0 ? botComponents.getEphemeral(mid) : null;
@@ -65,6 +65,10 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     if (!(editsText ? content : msg.content) && !next.embeds.length && !next.components.length) {
       return res.status(400).json({ error: 'The message would be left empty' });
     }
+    // Edited text follows the same rules as posted text (src/webhookRules.js).
+    const ruled = applyRules(db, webhook, { content, extra: [parts.embeds, parts.components] });
+    if (ruled.error) return res.status(ruled.status).json({ error: ruled.error });
+    content = ruled.content;
     if (kept) {
       if (getIo()) botComponents.changeEphemeral(getIo(), kept, { content: editsText ? content : undefined, ...(changesParts ? next : {}) });
       return res.json({ success: true, message_id: mid });
