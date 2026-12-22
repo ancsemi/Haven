@@ -2574,7 +2574,8 @@ function setupSocketHandlers(io, db, opts = {}) {
       const eventName = packet[0];
       // Sessions ended elsewhere (a new password, signed out everywhere, a
       // ban) stop here at once; the connection itself closes a moment later.
-      if (!socket.user.isBot && !sessionStands(socket.user)) return;
+      if (!socket.user.isBot && !sessionStands(socket.user)
+          && !(eventName === 'store-encrypted-key' && socket.keyBackupUntil > Date.now())) return;
       const acknowledgeFlood = error => {
         const callback = packet[packet.length - 1];
         if (typeof callback === 'function') callback({ ok: false, error });
