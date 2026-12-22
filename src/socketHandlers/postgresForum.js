@@ -10,8 +10,9 @@
 const { MODES, MODE_NAMES } = require('../forumVotes');
 const { countAsync } = require('../forumUnread');
 const createPermissions = require('./asyncPermissions');
-const { pickTopicTags, topicTitle } = require('../forumTopics');
-const { getActiveMute } = require('../db/messagePosting');
+const { pickTopicTags, topicTitle, topicAuthorRefusal } = require('../forumTopics');
+const { nsfwAllowed } = require('../messageNsfw');
+const { getActiveMute, muteNotice } = require('../db/messagePosting');
 const { messageChannel, messageChannelMember } = require('../db/messageManagement');
 const { roomForSettings } = require('../db/channelSettings');
 const {
@@ -368,8 +369,15 @@ function createPostgresForum({ io, db, permissions, broadcastChannelLists, logAu
         const topic = await topicForMeta(tx, channel.id, messageId);
         if (!topic || topic.thread_id) throw new Error('Not a forum topic');
         const mine = topic.user_id === user.id;
-        if (!mine && !user.isAdmin && !await perms.userHasPermission(user.id, 'delete_message', channel.id)) {
-          throw new Error('You don\'t have permission to edit this topic');
+        const isMod = !!user.isAdmin || !!await perms.userHasPermission(user.id, 'delete_message', channel.id);
+        if (!mine && !isMod) throw new Error('You don\'t have permission to edit this topic');
+        if (!isMod) {
+          const refusal = topicAuthorRefusal({
+            mute: muteNotice(await getActiveMute(tx, user.id)),
+            mayEdit: await perms.userHasPermission(user.id, 'edit_own_messages', channel.id),
+            archived: topic.is_archived,
+          });
+          if (refusal) throw new Error(refusal);
         }
         // A title is shown like message text, so it gets the same automod check.
         const title = topicTitle(data.title);
@@ -380,8 +388,11 @@ function createPostgresForum({ io, db, permissions, broadcastChannelLists, logAu
         }
         const tags = pickTopicTags(topic.forum_tags, data.tags);
         const closed = typeof data.closed === 'boolean' ? (data.closed ? 1 : 0) : null;
-        const nsfw = typeof data.nsfw === 'boolean' ? (data.nsfw ? 1 : 0) : null;
-        const row = await setTopicMeta(tx, topic.id, { title, tags: tags.length ? JSON.stringify(tags) : null, closed, nsfw });
+        const nsfw = typeof data.nsfw === 'boolean' && data.nsfw !== !!topic.nsfw ? (data.nsfw ? 1 : 0) : null;
+        if (nsfw !== null && !nsfwAllowed({ msg: topic, user, isMod, nsfw: data.nsfw })) {
+          throw new Error('You can\'t change the NSFW mark on this message');
+        }
+        const row = await setTopicMeta(tx, topic.id, { title, tags: tags.length ? JSON.stringify(tags) : null, closed, nsfw, nsfwBy: nsfw ? user.id : null });
         return { channel, topic, mine, update: { title, tags, closed: !!row.closed, nsfw: !!row.nsfw } };
       });
       const { channel, topic, mine, update } = result;

@@ -89,12 +89,13 @@ function createPostgresPolls({ io, db, posting, readPositions, channelMembers })
       const permissions = createPermissions(tx);
       const level = await posting.checkChannelPosting(tx, socket, channel, permissions, saved);
       if (level === null) return null;
+      request.question = sanitizeText(request.question);
+      if (!request.question) return null;
       await checkText(tx, [request.question, ...request.options].join('\n'), user, saved, { surface: 'message', effectiveLevel: level });
       const slowKey = posting.checkSlowMode(user, channel, level);
       const options = [];
       for (const option of request.options) options.push(await pingSafe(tx, permissions, user, channel.id, option));
-      const question = sanitizeText(await pingSafe(tx, permissions, user, channel.id, request.question));
-      if (!question) return null;
+      const question = await pingSafe(tx, permissions, user, channel.id, request.question);
 
       const poll = { ...request, question, options };
       const content = `📊 Poll: ${question}`;
@@ -173,4 +174,4 @@ function createPostgresPolls({ io, db, posting, readPositions, channelMembers })
   };
 }
 
-module.exports = { createPostgresPolls, decoratePolls };
+module.exports = { createPostgresPolls, decoratePolls, pingSafe };

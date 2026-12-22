@@ -76,15 +76,17 @@ function topicChannel(db, topicId) {
 // locked the channel and the membership, in that order.
 function topicForMeta(db, channelId, messageId) {
   const lock = db.kind === 'postgres' ? 'FOR NO KEY UPDATE OF m' : '';
-  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, c.forum_tags
+  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, m.is_archived, m.nsfw, m.nsfw_by, c.is_dm, c.forum_tags
     FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.channel_id = ? ${lock}`).get(messageId, channelId);
 }
 
 // Title and tags are always replaced. Closed and NSFW change only when
 // given (not null), so an older client leaves them alone.
-function setTopicMeta(db, messageId, { title, tags, closed, nsfw }) {
-  return db.prepare(`UPDATE messages SET title = ?, tags = ?, closed = COALESCE(?, closed), nsfw = COALESCE(?, nsfw)
-    WHERE id = ? RETURNING closed, nsfw`).get(title, tags, closed, nsfw, messageId);
+function setTopicMeta(db, messageId, { title, tags, closed, nsfw, nsfwBy = null }) {
+  const row = db.prepare(`UPDATE messages SET title = ?, tags = ?, closed = COALESCE(?, closed)
+    ${nsfw === null ? '' : ', nsfw = ?, nsfw_by = ?'}
+    WHERE id = ? RETURNING closed, nsfw`);
+  return nsfw === null ? row.get(title, tags, closed, messageId) : row.get(title, tags, closed, nsfw, nsfwBy, messageId);
 }
 
 function muteTopic(db, userId, topicId) {

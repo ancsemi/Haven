@@ -85,11 +85,14 @@ module.exports = function createReadPositions(db) {
     },
     async markRead(userId, code, messageId) {
       const driver = db.async || db;
+      // Never past the newest message: the position only moves up, so one
+      // from the future would mark everything still to come as read.
+      const least = driver.kind === 'postgres' ? 'LEAST' : 'MIN';
       return driver.prepare(`
         INSERT INTO read_positions (user_id, channel_id, last_read_message_id)
-        SELECT cm.user_id, c.id, ?
+        SELECT cm.user_id, c.id, ${least}(CAST(? AS BIGINT), ${latestTopSql('c.id')})
         FROM channels c JOIN channel_members cm ON cm.channel_id = c.id
-        WHERE c.code = ? AND cm.user_id = ?
+        WHERE c.code = ? AND cm.user_id = ? AND ${latestTopSql('c.id')} IS NOT NULL
         ${upsert(driver)}
       `).run(messageId, code, userId);
     },

@@ -288,11 +288,14 @@ for (const backend of ['sqlite', 'postgres']) {
     await t.test('room and DM receipts are membership-bound and never move backwards', async st => {
       await clear();
       if (fixture) st.mock.method(db, 'prepare', () => { throw new Error('Legacy SQLite receipt read reached'); });
-      for (const room of ['room', 'dm']) {
-        alice.emit('mark-read', { code: rooms[room].code, messageId: 20 });
-        alice.emit('mark-read', { code: rooms[room].code, messageId: 3 });
+      for (const [room, latest] of [['room', roomLast], ['dm', dmLast]]) {
+        alice.emit('mark-read', { code: rooms[room].code, messageId: latest });
+        alice.emit('mark-read', { code: rooms[room].code, messageId: 1 });
         await barrier(alice);
-        assert.deepEqual(await cursor('alice', room), { last_read_message_id: 20 });
+        assert.deepEqual(await cursor('alice', room), { last_read_message_id: latest });
+        alice.emit('mark-read', { code: rooms[room].code, messageId: latest + 5000 });
+        await barrier(alice);
+        assert.deepEqual(await cursor('alice', room), { last_read_message_id: latest }, 'never past the newest message');
         assert.equal(await cursor('bob', room), undefined);
       }
       bob.emit('mark-read', { code: rooms.private.code, messageId: 100 });
@@ -384,9 +387,9 @@ for (const backend of ['sqlite', 'postgres']) {
       await clear();
       const second = await open('alice');
       try {
-        for (const [client, id] of [[alice, 50], [second, 15], [alice, 35], [second, 80]]) client.emit('mark-read', { code: rooms.room.code, messageId: id });
+        for (const [client, id] of [[alice, roomFirst], [second, roomLast], [alice, roomFirst], [second, roomFirst]]) client.emit('mark-read', { code: rooms.room.code, messageId: id });
         await barrier(alice); await barrier(second);
-        assert.deepEqual(await cursor('alice', 'room'), { last_read_message_id: 80 });
+        assert.deepEqual(await cursor('alice', 'room'), { last_read_message_id: roomLast });
       } finally { second.disconnect(); }
     });
     for (const event of ['mark-read', 'mark-read-channel']) {
@@ -474,8 +477,7 @@ for (const backend of ['sqlite', 'postgres']) {
       await clear();
       const peer = await open('alice');
       try {
-        alice.emit('mark-read', { code: rooms.room.code, messageId: 9000 });
-        await barrier(alice);
+        await driver.prepare('INSERT INTO read_positions (user_id, channel_id, last_read_message_id) VALUES (?, ?, 9000)').run(users.alice, rooms.room.id);
         assert.deepEqual(await Promise.all([ack(alice, 'mark-all-read'), ack(peer, 'mark-all-read')]), [
           { ok: true, channels: 5 }, { ok: true, channels: 5 },
         ]);
