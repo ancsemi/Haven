@@ -155,7 +155,7 @@ for (const backend of ['sqlite', 'postgres']) {
     if (fixture) await driver.prepare('CREATE UNIQUE INDEX eula_user_version ON eula_acceptances (user_id, version)').run();
     db.async = driver;
     SQL.login = `SELECT * FROM users WHERE ${driver.sql.caseInsensitiveEqual('username')}`;
-    const versionSql = 'SELECT password_version, bot_disabled FROM users WHERE id = ?';
+    const versionSql = 'SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?';
     const expectedQueries = Object.values(SQL).flatMap(sql =>
       [SQL.validate, SQL.password, SQL.totp, SQL.recovery, SQL.servers].includes(sql) ? [versionSql, sql] : [sql]);
     t.after(async () => { db.async = sqliteAsync; if (fixture) await fixture.close(); });
@@ -328,7 +328,7 @@ for (const backend of ['sqlite', 'postgres']) {
     });
 
     await t.test('login records acceptance once and leaves the first acceptance unchanged on repeats', async () => {
-      const version = 'async-flow-version';
+      const version = '9.9.1';
       assert.equal((await login('alice', PASSWORD, version)).status, 200);
       const read = driver.prepare('SELECT user_id, version, ip_address, age_verified FROM eula_acceptances WHERE user_id = ? AND version = ?');
       const first = await read.all(alice, version);

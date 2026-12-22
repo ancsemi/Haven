@@ -22,7 +22,7 @@ function hasLocalPassword(user) {
 }
 
 // Null when the admin passed, or the reason they did not.
-async function checkAdminReauth(db, userId, { password, code } = {}) {
+async function checkAdminReauth(db, userId, { password, code, ip } = {}) {
   const auth = require('./auth');
   const user = db.prepare('SELECT id, username, password_hash, totp_enabled, totp_secret FROM users WHERE id = ?').get(userId);
   if (!user) return 'Account not found';
@@ -33,7 +33,11 @@ async function checkAdminReauth(db, userId, { password, code } = {}) {
   }
   if (hasLocalPassword(user)) {
     if (typeof password !== 'string' || !password) return 'Enter your password';
-    if (!(await bcrypt.compare(password, user.password_hash))) return 'Incorrect password';
+    if (auth.passwordLimited(user.id, ip)) return 'Too many wrong passwords. Wait a few minutes and try again.';
+    if (!(await bcrypt.compare(password, user.password_hash))) {
+      auth.notePasswordFail(user.id, ip);
+      return 'Incorrect password';
+    }
   }
   if (user.totp_enabled && user.totp_secret) {
     if (auth.totpLimited(user.id)) return 'Too many wrong codes. Wait a few minutes and try again.';

@@ -30,7 +30,7 @@ function installPostgresPreviewHttp(app) {
     if (!supported) return res.status(501).json({ error: 'This feature is not available on this server yet', code: 'postgres_preview_unsupported' });
     if (publicRequest) return next();
     try {
-      const decoded = await verifyTokenAsync(req.headers.authorization?.split(' ')[1]);
+      const decoded = await verifyTokenAsync(req.headers.authorization?.split(' ')[1], { allowBanned: true });
       if (!decoded) return res.status(401).json({ error: 'Unauthorized' });
       const account = await db.prepare('SELECT username, is_admin FROM users WHERE id = ?').get(decoded.id);
       if (!account || account.username !== decoded.username) return res.status(401).json({ error: 'Unauthorized' });

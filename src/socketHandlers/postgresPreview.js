@@ -62,7 +62,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   io.use(async (socket, next) => {
     try {
       if (isIpBanned(socket.handshake.address)) return next(new Error('Your IP has been banned from this server'));
-      const decoded = await verifyTokenAsync(socket.handshake.auth?.token);
+      const decoded = await verifyTokenAsync(socket.handshake.auth?.token, { allowBanned: true });
       if (!decoded) return next(new Error('Invalid token'));
       const row = await db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
       if (!row || row.username !== decoded.username) return next(new Error('Session expired'));

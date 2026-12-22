@@ -274,7 +274,7 @@ module.exports = function registerBackup(deps) {
     if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
     const purpose = req.body && req.body.purpose === 'auto-backup' ? 'auto-backup' : 'backup';
     const { getDb } = require('../database');
-    const refusal = await checkAdminReauth(getDb(), user.id, { password: req.body?.password, code: req.body?.code });
+    const refusal = await checkAdminReauth(getDb(), user.id, { password: req.body?.password, code: req.body?.code, ip: req.ip });
     if (refusal) return res.status(401).json({ error: refusal });
     const data = purpose === 'auto-backup'
       ? { name: typeof req.body.name === 'string' ? req.body.name : '' }
@@ -350,6 +350,7 @@ module.exports = function registerBackup(deps) {
       }
       const { getDb } = require('../database');
       const refusal = await checkAdminReauth(getDb(), user.id, {
+        ip: req.ip,
         password,
         code: req.headers['x-haven-code'] ? String(req.headers['x-haven-code']) : '',
       });

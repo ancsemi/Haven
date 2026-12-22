@@ -8,7 +8,8 @@ const fs     = require('fs');
 const webpush = require('web-push');
 
 const { readStatus, dmChannelCodes } = require('./profileStatus');
-const { verifyTokenAsync, generateChannelCode, generateToken } = require('../auth');
+const { verifyTokenAsync, generateChannelCode, generateToken, sessionStands } = require('../auth');
+const { removeChannelMember } = require('../channelMemberRemoval');
 const { sendFcm, isFcmEnabled } = require('../fcm');
 const { DATA_DIR } = require('../paths');
 const HAVEN_VERSION = require('../../package.json').version;
@@ -513,9 +514,15 @@ function setupSocketHandlers(io, db, opts = {}) {
     return next;
   }
 
+  // Whether the track has run to its end by the server's own clock. The
+  // length comes from the person who queued it when they are here to give it,
+  // and a listener's own word counts only when nobody has.
   function isNaturalMusicFinish(current, reportedPositionSeconds, reportedDurationSeconds) {
     const syncState = getActiveMusicSyncState(current);
     if (!syncState) return false;
+    const known = Number.isFinite(syncState.durationSeconds) && syncState.durationSeconds > 0 ? syncState.durationSeconds : null;
+    const length = known || (Number.isFinite(reportedDurationSeconds) && reportedDurationSeconds > 0 ? Number(reportedDurationSeconds) : null);
+    if (!length || !(syncState.positionSeconds >= length - 5)) return false;
     const durationSeconds = Number.isFinite(reportedDurationSeconds) && reportedDurationSeconds > 0
       ? Number(reportedDurationSeconds)
       : (Number.isFinite(syncState.durationSeconds) ? syncState.durationSeconds : null);
@@ -2157,7 +2164,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       // This client merges member-list deltas (online-users-delta).
       socket.presenceDeltas = socket.handshake.auth?.presenceDeltas === 1;
 
-      const user = await verifyTokenAsync(token);
+      const user = await verifyTokenAsync(token, { allowBanned: true });
       if (!user) return next(new Error('Invalid token'));
 
       const asyncAccountReads = db.async.kind !== 'sqlite';
@@ -2565,6 +2572,9 @@ function setupSocketHandlers(io, db, opts = {}) {
 
     socket.use((packet, next) => {
       const eventName = packet[0];
+      // Sessions ended elsewhere (a new password, signed out everywhere, a
+      // ban) stop here at once; the connection itself closes a moment later.
+      if (!socket.user.isBot && !sessionStands(socket.user)) return;
       const acknowledgeFlood = error => {
         const callback = packet[packet.length - 1];
         if (typeof callback === 'function') callback({ ok: false, error });
@@ -2786,7 +2796,7 @@ function setupSocketHandlers(io, db, opts = {}) {
         hug:       () => arg ? ({ content: `🤗 ${username} hugs ${arg}` }) : null,
         wave:      () => ({ content: `👋 ${username} waves${arg ? ' ' + arg : ''}` }),
       };
-      const handler = commands[cmd];
+      const handler = Object.hasOwn(commands, cmd) ? commands[cmd] : null;
       if (handler) return handler();
 
       // Check for bot-registered slash commands
@@ -3066,9 +3076,18 @@ function setupSocketHandlers(io, db, opts = {}) {
     });
   });
 
+  // A kick from an HTTP route does what one in the app does.
+  function kickFromChannel(channelId, userId, reason) {
+    const channel = db.prepare('SELECT id, code, name FROM channels WHERE id = ?').get(channelId);
+    if (!channel) return;
+    for (const s of liveAccess.socketsOf(userId)) s.emit('kicked', { channelCode: channel.code, reason });
+    removeChannelMember({ io, db, state, getEnrichedChannels, emitOnlineUsers, liveAccess }, channel, userId, { reason: 'You were kicked from this channel', toast: false });
+    rotatePrivateCodesAfterRemoval(channel.id);
+  }
+
   // Handed back so server.js can mount the account-linking HTTP routes against
   // the same engine instance the socket layer is using.
-  return { activity, state, userHasPermission, getUserEffectiveLevel, rotatePrivateCodesAfterRemoval, broadcastChannelLists, syncRoleGateMemberships, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, sendPushNotifications, messageLog };
+  return { kickFromChannel, activity, state, userHasPermission, getUserEffectiveLevel, rotatePrivateCodesAfterRemoval, broadcastChannelLists, syncRoleGateMemberships, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, sendPushNotifications, messageLog };
 }
 
 module.exports = { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext };

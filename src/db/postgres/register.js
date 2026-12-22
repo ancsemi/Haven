@@ -97,7 +97,7 @@ async function registerPostgres(req, res, options) {
   try {
     const username = sanitizeString(req.body.username, 20);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
-    const eulaVersion = typeof req.body.eulaVersion === 'string' ? req.body.eulaVersion.trim() : '';
+    const eulaVersion = require('../../auth').acceptedTerms(req.body.eulaVersion);
     const ageVerified = req.body.ageVerified === true;
     if (!username || !password) refuse(400, { error: 'Username and password required' });
     if (!eulaVersion) refuse(400, { error: 'You must accept the Terms of Service & Release of Liability Agreement' });
