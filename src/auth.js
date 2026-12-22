@@ -1479,6 +1479,11 @@ router.post('/change-password', authLimiter, async (req, res) => {
     const newPwv = (user.password_version || 1) + 1;
     db.prepare('UPDATE users SET password_hash = ?, password_version = ? WHERE id = ?').run(hash, newPwv, user.id);
     _forgetPwv(user.id);
+    // The app locks the key backup with the new password next, over the
+    // connection it still has.
+    for (const [, s] of req.app.get('io')?.sockets.sockets || []) {
+      if (s.user && s.user.id === user.id) s.keyBackupUntil = Date.now() + 2000;
+    }
 
     // Issue a fresh token so the session stays alive
     const freshToken = jwt.sign(
