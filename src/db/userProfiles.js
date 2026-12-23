@@ -24,7 +24,7 @@ function profileServerRoles(db, userId) {
 }
 
 function profileChannel(db, code) {
-  return db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
+  return db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE code = ?').get(code);
 }
 
 function profileChannelRoles(db, userId, channelIds) {
@@ -176,15 +176,14 @@ function setBirthday(db, userId, value) {
     .run(value.birthday, value.birthdaySetAt, value.birthdayHideYear ? 1 : 0, value.birthdayHidden ? 1 : 0, userId);
 }
 
+// Registration takes the same lock. SQLite's write already holds the database.
 function lockAccountNames(db) {
+  if (db.kind !== 'postgres') return null;
   return db.prepare("SELECT pg_advisory_xact_lock(hashtext(current_schema() || ':haven_registration'))").get();
 }
 
 function displayNameForUpdate(db, userId) {
-  const sql = db.kind === 'postgres'
-    ? 'SELECT username, display_name, display_name_locked, is_admin, password_version FROM users WHERE id = ? FOR NO KEY UPDATE'
-    : 'SELECT display_name_locked FROM users WHERE id = ?';
-  return db.prepare(sql).get(userId);
+  return db.prepare('SELECT username, display_name, display_name_locked, password_version FROM users WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(userId);
 }
 
 function conflictingDisplayName(db, userId, name) {

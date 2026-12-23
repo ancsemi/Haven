@@ -2,178 +2,64 @@
 
 const path = require('path');
 const fs   = require('fs');
-const { utcStamp, isString, sanitizeText, isValidUploadPath, normalizeDisplayName, isP256Key, cleanHexColor, cleanProfileTheme, cleanProfileLinks } = require('./helpers');
+const { isValidUploadPath, normalizeDisplayName, cleanHexColor, cleanProfileTheme } = require('./helpers');
 const { generateConnectToken } = require('../auth');
 const { setEnvValue, clearEnvValue, isWritableKey } = require('../envStore');
 const { saveFcmToken } = require('../fcm');
 const { claimPushDevice } = require('../pushDevices');
-const { leaderboard } = require('../highScores');
-const { badgesForProfile } = require('../badges');
-const { themePreferenceAllowed } = require('../themeMetadata');
-const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
-const { cleanEmojiFavorites } = require('../builtinEmojis');
 const { nameRefusal } = require('../blockedNames');
-const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
-const createEncryptionKeyReads = require('../db/encryptionKeys');
 const profile = require('../db/userProfiles');
-const { savePreference, deletePreference, nicknameUpsert, deleteNickname, nicknameEntries } = require('../db/userPreferences');
 const { parseStatus, updateStatus } = require('./profileStatus');
+const registerProfiles = require('./profiles');
+const registerPreferences = require('./preferences');
+const registerEncryptionKeys = require('./encryptionKeys');
 
 const PUSH_SCOPES = ['all', 'mentions'];
-const deletableKeys = ['timezone', 'time_format', 'channel_order', 'server_mute', 'muted_users', 'media_group_layout', 'dm_sort', 'dm_order', 'pinned_dms'];
-
-// A personal sidebar order (#5779): category keys and, per category, channel
-// codes. Only that shape is kept, within limits, so the value cannot carry
-// anything else.
-function cleanChannelOrder(raw) {
-  let o;
-  try { o = JSON.parse(raw); } catch { return null; } // not JSON: refused
-  if (!o || typeof o !== 'object') return null;
-  const key = (k) => typeof k === 'string' && k.length <= 60 ? k : null;
-  const cats = Array.isArray(o.cats) ? o.cats.map(key).filter(Boolean).slice(0, 200) : [];
-  const ch = {};
-  if (o.ch && typeof o.ch === 'object') {
-    for (const [k, list] of Object.entries(o.ch).slice(0, 200)) {
-      if (!key(k) || !Array.isArray(list)) continue;
-      ch[k] = list.filter(c => typeof c === 'string' && /^[a-f0-9]{8}$/i.test(c)).slice(0, 500);
-    }
-  }
-  const out = JSON.stringify({ cats, ch });
-  return out.length <= 20000 ? out : null;
-}
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, getChannelRoleChain, userHasPermission, getUserEffectiveLevel,
+  const { io, db, state, userHasPermission, getUserEffectiveLevel,
           emitOnlineUsers, emitDmPresence, broadcastVoiceUsers, generateToken,
           touchVoiceActivity, enforceAutomod, DATA_DIR, logAudit } = ctx;
   const { channelUsers, voiceUsers } = state;
-  const keyReads = createEncryptionKeyReads(db);
   const asyncDb = db.async || db;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
-
-  // ── Rename (display name) ───────────────────────────────
-  socket.on('rename-user', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const checked = normalizeDisplayName(typeof data.username === 'string' ? data.username : '');
-    if (checked.error) return socket.emit('error-msg', checked.error);
-    const newName = checked.value;
-    // Saving the profile for a bio or avatar change sends the name along
-    // unchanged, which announced "fenix is now known as fenix" to the
-    // channel every time. Nothing changed, so nothing to do.
-    if (newName === socket.user.displayName) return;
-
-    // (#5482) A moderator-set display name holds. Otherwise the whole
-    // Manage Display Names permission is decorative: the moderated user
-    // renames themselves straight back and nothing has been moderated.
-    // Cleared when a moderator resets them to their username. Admins are
-    // never locked, so nobody can end up permanently stuck with a name.
-    if (!socket.user.isAdmin) {
-      const lock = profile.displayNameForUpdate(db, socket.user.id);
-      if (lock && lock.display_name_locked) {
-        return socket.emit('error-msg', 'A moderator set your display name, so you cannot change it yourself');
-      }
-    }
-
-    // The charset still rules out dots, so a display name cannot carry a
-    // working URL. Run it through automod anyway so the deny-list can be
-    // used to reserve impersonation-prone names (e.g. "Admin", "Moderator"),
-    // which is also the only answer to homoglyph lookalikes (#5509).
-    if (enforceAutomod(newName, { surface: 'profile' })) return;
-
-    // Words the admin blocked from names. The admin is not held to it.
-    if (!socket.user.isAdmin) {
-      const blocked = nameRefusal(db, newName);
-      if (blocked) return socket.emit('error-msg', blocked);
-    }
-
-    // Reject if another user on this server already uses this display name
-    // (case-insensitive). Mentions resolve by login username, but allowing
-    // duplicate display names produced confusing sidebars where two people
-    // appeared identical.
-    try {
-      const conflict = profile.conflictingDisplayName(db, socket.user.id, newName);
-      if (conflict) {
-        return socket.emit('error-msg', 'That display name is already taken on this server');
-      }
-    } catch (err) {
-      console.error('Display name conflict check failed:', err);
-    }
-
-    try {
-      profile.setDisplayName(db, socket.user.id, newName);
-    } catch (err) {
-      console.error('Rename error:', err);
-      return socket.emit('error-msg', 'Failed to update display name');
-    }
-
-    const oldName = socket.user.displayName;
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === socket.user.id) s.user.displayName = newName;
-    }
-    socket.user.displayName = newName;
-
-    const newToken = generateToken({
-      id: socket.user.id,
-      username: socket.user.username,
-      isAdmin: socket.user.isAdmin,
-      displayName: newName,
-      // This session's own version, never the account's newest.
-      pwv: socket.user.pwv || 1
-    });
-
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).username = newName;
-        emitOnlineUsers(code);
-      }
-    }
-
-    for (const [code, users] of voiceUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).username = newName;
-        broadcastVoiceUsers(code);
-      }
-    }
-
-    socket.emit('renamed', {
-      token: newToken,
-      user: { id: socket.user.id, username: socket.user.username, isAdmin: socket.user.isAdmin, displayName: newName },
-      oldName
-    });
-
-    if (socket.currentChannel) {
-      socket.to(`channel:${socket.currentChannel}`).emit('user-renamed', {
-        channelCode: socket.currentChannel,
-        oldName,
-        newName
-      });
-    }
-
-    // Notify all DM partners so their sidebar updates the display name
-    try {
-      for (const partner of profile.dmPartners(db, socket.user.id)) {
-        for (const [, s] of io.sockets.sockets) {
-          if (s.user && s.user.id === partner.user_id) {
-            s.emit('dm-name-updated', { userId: socket.user.id, newName });
-          }
-        }
-      }
-    } catch (err) {
-      console.error('DM name update broadcast error:', err);
-    }
-
-    console.log(`✏️  ${oldName} renamed to ${newName}`);
-    if (oldName !== newName) {
-      _audit({ actor: socket.user, action: 'user_rename',
-        target_type: 'user', target_id: socket.user.id, target_name: newName,
-        details: { oldName, newName } });
-    }
-  });
 
   function savedPicture(column) {
     const url = db.prepare('SELECT avatar, border FROM users WHERE id = ?').get(socket.user.id)?.[column];
     return isValidUploadPath(url) ? url : null;
   }
+
+  registerProfiles(socket, {
+    ...ctx,
+    // text() answers what to do about a refusal; enforceAutomod tells them.
+    postingChecks: () => ({ text: (_tx, _permissions, text, opts) => (enforceAutomod(text, opts) ? () => { /* already told */ } : null) }),
+    members: {
+      sessionToken: generateToken,
+      // Update this member in every list they are in.
+      refresh(_socket, entry, { dms = false, voice = false } = {}) {
+        const { id } = socket.user;
+        for (const [code, users] of channelUsers) {
+          if (!users.has(id)) continue;
+          Object.assign(users.get(id), entry);
+          emitOnlineUsers(code);
+        }
+        if (voice) {
+          for (const [code, users] of voiceUsers) {
+            if (!users.has(id)) continue;
+            Object.assign(users.get(id), entry);
+            broadcastVoiceUsers(code);
+          }
+        }
+        if (dms && emitDmPresence) emitDmPresence(id);
+      },
+      announceRename(_socket, names) {
+        const channelCode = socket.currentChannel;
+        if (channelCode) socket.to(`channel:${channelCode}`).emit('user-renamed', { channelCode, ...names });
+      },
+    },
+  });
+  registerPreferences(socket, ctx);
+  registerEncryptionKeys(socket, ctx);
 
   // ── Avatar ──────────────────────────────────────────────
   socket.on('set-avatar', (data) => {
@@ -203,58 +89,6 @@ module.exports = function register(socket, ctx) {
         users.get(socket.user.id).border = url || null;
         emitOnlineUsers(code);
       }
-    }
-  });
-
-  // Border fit (op log) broadcast, so live views re-render the overlay without
-  // a reconnect. The DB is already written by /api/set-border-transform; this
-  // just fans the sanitized value out to open channels.
-  socket.on('set-border-transform', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const value = profile.borderFit(data.transform);
-    socket.user.borderTransform = value;
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).borderTransform = value;
-        emitOnlineUsers(code);
-      }
-    }
-  });
-
-  socket.on('set-avatar-shape', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const shape = profile.avatarShape(data.shape);
-    try {
-      await profile.setAvatarShape(asyncDb, socket.user.id, shape);
-      socket.user.avatar_shape = shape;
-      console.log(`[Avatar] ${socket.user.username} set shape: ${shape}`);
-      for (const [code, users] of channelUsers) {
-        if (users.has(socket.user.id)) {
-          users.get(socket.user.id).avatar_shape = shape;
-          emitOnlineUsers(code);
-        }
-      }
-      socket.emit('avatar-shape-updated', { shape });
-    } catch (err) {
-      console.error('Set avatar shape error:', err);
-    }
-  });
-
-  socket.on('set-animate-profile', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const mode = profile.animationMode(data.mode);
-    try {
-      await profile.setAnimationMode(asyncDb, socket.user.id, mode);
-      socket.user.animate_profile = mode;
-      for (const [code, users] of channelUsers) {
-        if (users.has(socket.user.id)) {
-          users.get(socket.user.id).animate_profile = mode;
-          emitOnlineUsers(code);
-        }
-      }
-      socket.emit('animate-profile-updated', { mode });
-    } catch (err) {
-      console.error('Set animate profile error:', err);
     }
   });
 
@@ -291,75 +125,6 @@ module.exports = function register(socket, ctx) {
     socket.emit('status-updated', { status, statusText });
   });
 
-  // ── Profile ─────────────────────────────────────────────
-  // The app reads the user-profile event; a bot may pass a callback too and
-  // gets the same card back, or { error }.
-  socket.on('get-user-profile', async (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    if (!data || typeof data.userId !== 'number') return cb({ error: 'Invalid request' });
-    const currentChannel = socket.currentChannel;
-    try {
-      const row = await profile.readProfile(asyncDb, data.userId);
-      if (!row || !ctx.memberView.canOpenProfile(socket.user, row.id)) return cb({ error: 'Member not found' });
-
-      const roles = await profile.profileServerRoles(asyncDb, data.userId);
-      if (currentChannel) {
-        const channel = await profile.profileChannel(asyncDb, currentChannel);
-        if (channel) {
-          const chain = getChannelRoleChain(channel.id);
-          if (chain.length) profile.mergeProfileRoles(roles, await profile.profileChannelRoles(asyncDb, data.userId, chain));
-        }
-      }
-
-      const seesHidden = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_roles');
-      let isOnline = false;
-      for (const [, s] of io.of('/').sockets) {
-        if (s.user && s.user.id === data.userId) { isOnline = true; break; }
-      }
-      const card = profile.profileCard(row, socket.user.id, isOnline);
-
-      // Badges (#5632) are worked out here, when a card opens, and nowhere
-      // else, so member lists never pay for them. A card without its badges
-      // still beats no card.
-      let badges = [];
-      try {
-        badges = badgesForProfile(db, row.id, socket.user.id);
-      } catch (err) {
-        console.warn('[badges] profile badges failed:', err.message);
-      }
-
-      const payload = {
-        ...card,
-        roles: profile.visibleProfileRoles(roles, seesHidden),
-        badges,
-        pastNames: await profile.pastNames(db, row.id),
-        // Profile card shows game AND music on separate lines; the sidebar
-        // collapses to one. Both read the same privacy-filtered object.
-        activity: card.online && ctx.state?.activity
-          ? ctx.state.activity.getPublicActivity(data.userId)
-          : null
-      };
-      socket.emit('user-profile', payload);
-      cb(payload);
-    } catch (err) {
-      console.error('Get user profile error:', err);
-      cb({ error: 'Could not load the profile' });
-    }
-  });
-
-  socket.on('set-bio', async (data) => {
-    if (!data || typeof data.bio !== 'string') return;
-    const bio = sanitizeText(data.bio.trim().slice(0, 190));
-    if (bio && enforceAutomod(bio, { surface: 'profile' })) return;
-    try {
-      await profile.setBio(asyncDb, socket.user.id, bio);
-      socket.user.bio = bio;
-      socket.emit('bio-updated', { bio });
-    } catch (err) {
-      console.error('Set bio error:', err);
-    }
-  });
-
   // Banner color: an exact #rrggbb, or null to go back to the avatar's
   // color. Anything else is refused rather than quietly reset.
   socket.on('set-banner-color', async (data) => {
@@ -390,55 +155,6 @@ module.exports = function register(socket, ctx) {
       console.error('Set profile theme error:', err);
     }
   });
-  socket.on('set-profile-links', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const links = cleanProfileLinks(data.links);
-    if (!links) return socket.emit('error-msg', 'Invalid profile links');
-    if (links.length && enforceAutomod(links.map((l) => `${l.label} ${l.url}`).join('\n'), { surface: 'profile' })) return;
-    try {
-      await profile.setProfileLinks(asyncDb, socket.user.id, links);
-      socket.user.profileLinks = links;
-      socket.emit('profile-links-updated', { links });
-    } catch (err) {
-      console.error('Set profile links error:', err);
-    }
-  });
-
-  // A birthday is set once and can never be changed. Hiding it keeps the date
-  // and only takes it off the profile and member lists; Hide birth year
-  // changes whenever. `hidden` is optional: clients from before it existed
-  // send birthday null to hide, and a first date shows.
-  socket.on('set-birthday', (data) => {
-    if (!data || typeof data !== 'object') return;
-    let birthday = null;
-    if (data.birthday != null) {
-      birthday = profile.cleanBirthday(data.birthday);
-      if (!birthday) return socket.emit('error-msg', 'Invalid birthday');
-    }
-    let listsChanged = false;
-    try {
-      // Keep the one-time date check and write in the same SQLite turn.
-      const row = profile.birthdayForUpdate(db, socket.user.id);
-      if (!row) return;
-      const change = profile.birthdayChange(row, data, birthday);
-      if (!change) return;
-      if (change.error) return socket.emit('error-msg', change.error);
-      listsChanged = change.listsChanged;
-      profile.setBirthday(db, socket.user.id, change.value);
-      Object.assign(socket.user, change.value);
-      socket.emit('birthday-updated', change.value);
-    } catch (err) {
-      console.error('Set birthday error:', err);
-      return;
-    }
-    if (!listsChanged) return;
-    // Member lists carry the birthday, so a 🎉 shows (or goes) right away.
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) emitOnlineUsers(code);
-    }
-    if (emitDmPresence) emitDmPresence(socket.user.id);
-  });
-
   // ── Push Notifications ──────────────────────────────────
   socket.on('push-subscribe', async (data) => {
     if (!data || typeof data !== 'object') return;
@@ -556,306 +272,6 @@ module.exports = function register(socket, ctx) {
         .run(socket.user.id, data.token.trim());
     } catch (err) {
       console.error('FCM token unregister error:', err);
-    }
-  });
-
-  // ── E2E Public Key Exchange ─────────────────────────────
-  socket.on('publish-public-key', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const jwk = data.jwk;
-    if (!isP256Key(jwk)) {
-      return socket.emit('error-msg', 'Invalid public key format');
-    }
-    const publicJwk = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y };
-    try {
-      const current = db.prepare('SELECT public_key FROM users WHERE id = ?').get(socket.user.id);
-      let keyChanged = false;
-      if (current && current.public_key && !data.force) {
-        const existing = JSON.parse(current.public_key);
-        if (existing.x !== publicJwk.x || existing.y !== publicJwk.y) {
-          console.warn(`[E2E] User ${socket.user.id} (${socket.user.username}) tried to overwrite public key, blocked`);
-          socket.emit('public-key-conflict', { existing });
-          return;
-        }
-      } else if (current && current.public_key) {
-        const existing = JSON.parse(current.public_key);
-        keyChanged = existing.x !== publicJwk.x || existing.y !== publicJwk.y;
-      }
-      db.prepare('UPDATE users SET public_key = ? WHERE id = ?')
-        .run(JSON.stringify(publicJwk), socket.user.id);
-      socket.emit('public-key-published');
-
-      if (keyChanged) {
-        for (const [, s] of io.sockets.sockets) {
-          if (s.user && s.user.id === socket.user.id && s !== socket) {
-            s.emit('e2e-key-sync');
-          }
-        }
-
-        const dmPartners = db.prepare(`
-          SELECT DISTINCT cm2.user_id FROM channel_members cm1
-          JOIN channels c ON c.id = cm1.channel_id AND c.is_dm = 1
-          JOIN channel_members cm2 ON cm2.channel_id = c.id AND cm2.user_id != ?
-          WHERE cm1.user_id = ?
-        `).all(socket.user.id, socket.user.id);
-
-        for (const partner of dmPartners) {
-          for (const [, s] of io.sockets.sockets) {
-            if (s.user && s.user.id === partner.user_id) {
-              s.emit('public-key-result', { userId: socket.user.id, jwk: publicJwk });
-            }
-          }
-        }
-        console.log(`[E2E] Notified ${dmPartners.length} DM partner(s) + other sessions of key change for user ${socket.user.id}`);
-      }
-    } catch (err) {
-      console.error('Publish public key error:', err);
-      socket.emit('error-msg', 'Failed to store public key');
-    }
-  });
-
-  socket.on('get-public-key', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const userId = typeof data.userId === 'number' ? data.userId : parseInt(data.userId);
-    if (!userId || isNaN(userId)) return;
-
-    try {
-      const row = await keyReads.publicKey(userId);
-      const jwk = row && row.public_key ? JSON.parse(row.public_key) : null;
-      socket.emit('public-key-result', { userId, jwk });
-    } catch (err) {
-      console.error('Get public key error:', err);
-      socket.emit('error-msg', 'Failed to get public key');
-    }
-  });
-
-  // ── E2E Encrypted Private Key Storage ───────────────────
-  socket.on('store-encrypted-key', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const { encryptedKey, salt } = data;
-    if (typeof encryptedKey !== 'string' || typeof salt !== 'string') {
-      return socket.emit('error-msg', 'Invalid encrypted key data');
-    }
-    if (encryptedKey.length > 4096 || salt.length > 128) {
-      return socket.emit('error-msg', 'Encrypted key data too large');
-    }
-    try {
-      // separatePassphrase says what this backup is locked with, when the
-      // client is switching between its login password and a passphrase of
-      // its own; the two are saved together so they never disagree.
-      if (typeof data.separatePassphrase === 'boolean') {
-        db.prepare('UPDATE users SET encrypted_private_key = ?, e2e_key_salt = ?, e2e_passphrase = ? WHERE id = ?')
-          .run(encryptedKey, salt, data.separatePassphrase ? 1 : 0, socket.user.id);
-        socket.user.e2ePassphrase = data.separatePassphrase;
-      } else {
-        db.prepare('UPDATE users SET encrypted_private_key = ?, e2e_key_salt = ? WHERE id = ?')
-          .run(encryptedKey, salt, socket.user.id);
-      }
-      socket.emit('encrypted-key-stored');
-    } catch (err) {
-      console.error('Store encrypted key error:', err);
-      socket.emit('error-msg', 'Failed to store encrypted key');
-    }
-  });
-
-  socket.on('store-signing-backup', (data) => {
-    const backup = typeof data?.backup === 'string' ? data.backup : '';
-    if (!backup || backup.length > 4096) return socket.emit('error-msg', 'Invalid signing key backup');
-    db.prepare('UPDATE users SET signing_backup = ? WHERE id = ?').run(backup, socket.user.id);
-    socket.emit('signing-backup-stored');
-  });
-  socket.on('get-encrypted-key', async () => {
-    try {
-      const row = await keyReads.encryptedKey(socket.user.id);
-      const hasBackup = !!(row && row.encrypted_private_key && row.e2e_key_salt);
-      // Forward just the pub-key JWK (x,y) so clients can detect
-      // local-vs-server divergence without an extra round-trip. Additive:
-      // legacy clients ignore it.
-      let publicKey = null;
-      if (row && row.public_key) {
-        try {
-          const parsed = typeof row.public_key === 'string' ? JSON.parse(row.public_key) : row.public_key;
-          if (parsed && parsed.x && parsed.y) publicKey = { kty: parsed.kty, crv: parsed.crv, x: parsed.x, y: parsed.y };
-        } catch { /* stored pub key not JSON: send none, the client copes with that */ }
-      }
-      socket.emit('encrypted-key-result', {
-        encryptedKey: row?.encrypted_private_key || null,
-        salt: row?.e2e_key_salt || null,
-        hasPublicKey: !!(row && row.public_key),
-        publicKey,
-        signingKey: row && row.signing_key ? JSON.parse(row.signing_key) : null,
-        signingBackup: row?.signing_backup || null,
-        state: hasBackup ? 'present' : 'empty'
-      });
-    } catch (err) {
-      console.error('Get encrypted key error:', err);
-      socket.emit('encrypted-key-result', { encryptedKey: null, salt: null, hasPublicKey: false, publicKey: null, state: 'error' });
-    }
-  });
-
-  // ── Preferences ─────────────────────────────────────────
-  socket.on('get-preferences', () => {
-    const rows = db.prepare('SELECT key, value FROM user_preferences WHERE user_id = ?').all(socket.user.id);
-    const prefs = {};
-    rows.forEach(r => { prefs[r.key] = r.value; });
-    socket.emit('preferences', prefs);
-  });
-
-  // Whether this account may save a theme file as its theme. Every failure
-  // counts against it: no permission, nothing published.
-  const themeFileAllowed = (value) => {
-    let canManage = false;
-    try {
-      canManage = !!(socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server'));
-    } catch (err) {
-      console.warn('[preferences] permission check failed:', err.message);
-    }
-    const setting = (name) => db.prepare('SELECT value FROM server_settings WHERE key = ?').get(name)?.value || '';
-    let published = [];
-    try {
-      published = JSON.parse(setting('published_themes') || '[]');
-    } catch {
-      // A malformed list publishes nothing; the picker reads it the same way.
-    }
-    const current = db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'theme'")
-      .get(socket.user.id)?.value || '';
-    return themePreferenceAllowed(value, { published, current, defaultTheme: setting('default_theme'), canManage });
-  };
-
-  socket.on('set-preference', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const key = typeof data.key === 'string' ? data.key.trim() : '';
-    const value = typeof data.value === 'string' ? data.value.trim() : '';
-
-    const allowedKeys = [
-      'theme', 'hide_score_badge', 'hide_nsfw',
-      // Visual effects picker (theme.js). Same reason as theme: a desktop app
-      // that lands on a different storage origin (http vs https autodetect)
-      // loses localStorage, and only server-side preferences come back.
-      'effects',
-      // Rich presence. share_activity is the master switch and defaults to
-      // OFF (absent row = not sharing); the two sub-toggles default ON but
-      // only matter once the master is enabled.
-      'share_activity', 'share_game_activity', 'share_music_activity',
-      // "Don't show again" for the desktop / mobile promo modals and the
-      // recovery-codes notice. Persisted per-account (not localStorage) so
-      // hardened browsers that wipe local storage every session still honour a
-      // prior dismissal instead of re-showing the modal on every login.
-      'promo_seen_desktop', 'promo_seen_android', 'recovery_notice_seen',
-      // The top-bar Android banner, closed once (#5594).
-      'android_banner_seen',
-      // Persisted localization. timezone is an IANA zone id (e.g.
-      // "America/New_York") so DST is resolved per-instant by Intl, never a
-      // frozen offset. time_format is '12' or '24'.
-      'timezone', 'time_format',
-      // Your own sidebar order (#5779, app-channel-personal-order.js).
-      'channel_order',
-      // Muting, for yourself (app-server-mute.js): this server ('all' or
-      // 'mentions') and members muted for you (a JSON list of user ids).
-      'server_mute', 'muted_users',
-      // How pictures sent together show for you (#5799): 'grid' or
-      // 'stacked'. No row follows the server's media_group_layout.
-      'media_group_layout',
-      'emoji_favorites',
-      // How your DM list is sorted on every device (app-dm-sort.js):
-      // 'recent', 'alpha' or 'manual', and the order you arranged it in.
-      'dm_sort',
-      'dm_order',
-      // Read receipts in DMs and in channels (src/dmReceipts.js).
-      'read_receipts', 'channel_read_receipts',
-      // DMs pinned to the top of your own DM list (src/pinnedDms.js).
-      'pinned_dms',
-    ];
-    // 'effects' is a JSON array of effect ids, longer than the other values.
-    // A theme is saved as file:<file name>, and a community theme's file name
-    // can run long; at 50 it was dropped without a word and lost on reload.
-    const maxLen = key === 'effects' ? 400 : key === 'channel_order' ? 20000 : key === 'muted_users' ? 6000 : key === 'emoji_favorites' ? 1700 : key === 'pinned_dms' ? 4000 : key === 'dm_order' ? 20000 : key === 'theme' ? 200 : 50;
-    if (!allowedKeys.includes(key) || !value || value.length > maxLen) return;
-    let stored = value;
-    if (key === 'channel_order') {
-      stored = cleanChannelOrder(value);
-      if (!stored) return;
-    }
-    if (key === 'emoji_favorites') {
-      stored = cleanEmojiFavorites(value);
-      if (!stored) return;
-    }
-    if (key === 'pinned_dms') {
-      stored = cleanPinnedDms(db, socket.user.id, value);
-      if (!stored) return;
-    }
-    if (key === 'dm_order') {
-      stored = cleanDmOrder(db, socket.user.id, value);
-      if (!stored) return;
-    }
-    if (key === 'server_mute' && value !== 'all' && value !== 'mentions') return;
-    if (key === 'media_group_layout' && !MEDIA_GROUP_LAYOUTS.includes(value)) return;
-    if (key === 'dm_sort' && !DM_SORT_MODES.includes(value)) return;
-    if ((key === 'read_receipts' || key === 'channel_read_receipts') && value !== 'on' && value !== 'off') return;
-    // Members pick from Haven's own themes and the published theme files. A
-    // refusal is quiet: the picker only offers allowed themes, so this is a
-    // stale list or a crafted request, and the client falls back on its own.
-    if (key === 'theme' && value.startsWith('file:') && !themeFileAllowed(value)) {
-      socket.emit('preference-refused', { key, value });
-      return;
-    }
-    if (key === 'muted_users') {
-      let ids;
-      try { ids = JSON.parse(value); } catch { return; } // not JSON: refused
-      if (!Array.isArray(ids)) return;
-      stored = JSON.stringify([...new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0 && n !== socket.user.id))].slice(0, 500));
-    }
-
-    savePreference(db, socket.user.id, key, stored);
-
-    socket.emit('preference-saved', { key, value: stored });
-
-    // When the score-badge visibility changes, re-broadcast the online-users
-    // list for the user's current channel so every connected client immediately
-    // sees (or stops seeing) the badge without waiting for the next organic update.
-    // Activity toggles need the same treatment: flipping sharing off must take
-    // effect for other viewers immediately, not on the next poll tick.
-    const ACTIVITY_KEYS = ['share_activity', 'share_game_activity', 'share_music_activity'];
-    if ((key === 'hide_score_badge' || ACTIVITY_KEYS.includes(key)) && socket.currentChannel) {
-      emitOnlineUsers(socket.currentChannel);
-    }
-  });
-
-  // Clear a preference back to unset, so the client can follow its default.
-  // set-preference never writes empty values, so delete the saved row.
-  socket.on('delete-preference', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const key = typeof data.key === 'string' ? data.key.trim() : '';
-    if (!deletableKeys.includes(key)) return;
-    try {
-      await deletePreference(asyncDb, socket.user.id, key);
-      socket.emit('preference-deleted', { key });
-    } catch (err) {
-      console.error('Delete preference error:', err);
-    }
-  });
-
-  // ── Recovery-codes notice gating ────────────────────────
-  // The client asks whether to surface the one-time "generate recovery codes"
-  // notice; the decision is made entirely server-side. Skip it when the account
-  // already has at least one usable recovery code (nothing to nudge), or when
-  // the user ticked "never show again" (persisted in user_preferences, exactly
-  // like the promo-modal dismissals).
-  socket.on('get-recovery-notice-state', () => {
-    try {
-      const codes = db.prepare(
-        'SELECT COUNT(*) AS c FROM account_recovery_codes WHERE user_id = ? AND used = 0'
-      ).get(socket.user.id);
-      const pref = db.prepare(
-        "SELECT value FROM user_preferences WHERE user_id = ? AND key = 'recovery_notice_seen'"
-      ).get(socket.user.id);
-      const hasCodes = (codes?.c || 0) > 0;
-      const dismissed = pref?.value === 'true';
-      socket.emit('recovery-notice-state', { show: !hasCodes && !dismissed });
-    } catch (err) {
-      console.error('recovery-notice-state error:', err);
-      // Fail closed: never nag if we couldn't determine the state.
-      socket.emit('recovery-notice-state', { show: false });
     }
   });
 
@@ -1060,14 +476,6 @@ module.exports = function register(socket, ctx) {
     socket.emit('listening-state', { token });
   });
 
-  // ── High Scores ─────────────────────────────────────────
-  // Scores are saved over HTTP only: src/routes/highScores.js.
-  socket.on('get-high-scores', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const game = typeof data.game === 'string' ? data.game.trim() : 'flappy';
-    socket.emit('high-scores', { game, leaderboard: leaderboard(db, game) });
-  });
-
   // ── Android Beta Signup ─────────────────────────────────
   socket.on('android-beta-signup', (data, callback) => {
     if (typeof callback !== 'function') return;
@@ -1112,27 +520,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('Beta signup error:', err);
       callback({ ok: false, error: 'Server error. Try again later.' });
-    }
-  });
-
-  // ── Nicknames (#5394) ───────────────────────────────────
-  // Nicknames are personal and private: only visible to the user who set them.
-  // set-nickname upserts (or deletes when nickname is blank/null).
-  // set-nicknames-bulk accepts { nicknames: { [targetId]: nickname|null } } for
-  // the one-time migration where the client pushes its localStorage contents.
-  socket.on('set-nickname', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    try {
-      const targetId = parseInt(data.targetId, 10);
-      if (!Number.isFinite(targetId) || targetId <= 0) return;
-      const nickname = (typeof data.nickname === 'string') ? data.nickname.trim().slice(0, 32) : null;
-      if (nickname) {
-        await nicknameUpsert(asyncDb).run(socket.user.id, targetId, nickname);
-      } else {
-        await deleteNickname(asyncDb, socket.user.id, targetId);
-      }
-    } catch (err) {
-      console.error('set-nickname error:', err);
     }
   });
 
@@ -1275,20 +662,4 @@ module.exports = function register(socket, ctx) {
         details: { oldName, newName } });
     }
   });
-
-  socket.on('set-nicknames-bulk', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const map = data.nicknames;
-    if (!map || typeof map !== 'object') return;
-    const upsert = nicknameUpsert(db);
-    const txn = db.transaction(() => {
-      for (const [targetId, nickname] of nicknameEntries(map)) {
-        upsert.run(socket.user.id, targetId, nickname);
-      }
-    });
-    try { txn(); } catch (err) { console.error('set-nicknames-bulk error:', err); }
-  });
 };
-
-module.exports.cleanChannelOrder = cleanChannelOrder;
-module.exports.deletableKeys = deletableKeys;

@@ -13,9 +13,9 @@ const test = require('node:test');
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
 test('the server accepts an effects preference and allows a JSON array in it', () => {
-  const src = read('src/socketHandlers/users.js');
-  assert.match(src, /'effects',/);
-  assert.match(src, /key === 'effects' \? 400 : /);
+  const { allowedKeys, MAX_LENGTH } = require('../src/socketHandlers/preferences');
+  assert.ok(allowedKeys.includes('effects'));
+  assert.equal(MAX_LENGTH.effects, 400);
 });
 
 test('every effects write in the picker goes through _persistEffects', () => {

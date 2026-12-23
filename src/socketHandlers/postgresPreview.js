@@ -2,9 +2,8 @@
 
 // Explicit migration preview: these handlers use PostgreSQL only. The full
 // SQLite socket runtime keeps its existing atomic write paths and workers.
-const crypto = require('crypto');
 const path = require('path');
-const { verifyTokenAsync, generateChannelCode } = require('../auth');
+const { verifyTokenAsync, generateTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
 const { parseBorderTransform, profileLinksFromRow, utcStamp, toReplyContext } = require('./helpers');
@@ -14,9 +13,12 @@ const { createPostgresPosting } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
-const { listInvites } = require('../db/groupDms');
 const { registerGroupDms } = require('./groupDms');
-const { createPostgresProfiles } = require('./postgresProfiles');
+const registerProfiles = require('./profiles');
+const registerPreferences = require('./preferences');
+const registerEncryptionKeys = require('./encryptionKeys');
+const { opensProfile } = require('../memberView');
+const { runAsync } = require('../db/transactionSteps');
 const { registerRoleViews } = require('./roleViews');
 const { createPostgresChannelSettings } = require('./postgresChannelSettings');
 const { topicList, forumTopics, decorateTopics } = require('./postgresForum');
@@ -27,11 +29,7 @@ const registerReadMarkers = require('./readMarkers');
 const registerPolls = require('./polls');
 const { decoratePolls } = registerPolls;
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
-const { compatibleThemeFiles, validatedThemeDefault, themePreferenceAllowed } = require('../themeMetadata');
-const { cleanChannelOrder, deletableKeys } = require('./users');
-const { cleanEmojiFavorites } = require('../builtinEmojis');
-const { cleanPinnedDms, cleanDmOrder, DM_SORT_MODES } = require('../pinnedDms');
-const { savePreference, deletePreference } = require('../db/userPreferences');
+const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
@@ -39,7 +37,6 @@ const registerChannelStructure = require('./channelStructure');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
-const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
@@ -48,7 +45,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const readPositions = createReadPositions(db);
   const presence = createPostgresPresence(io, db, permissions);
   const logAudit = entry => writeAudit(db, entry);
-  const registerProfiles = createPostgresProfiles({ io, db, permissions, presence, channelMembers, logAudit });
   const posting = createPostgresPosting(io, db, readPositions, channelMembers);
   const messageActions = createPostgresMessageActions(io, db, channelMembers);
   const threads = createPostgresThreads(io, db, posting, channelMembers);
@@ -59,6 +55,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const registerChannelSettings = createPostgresChannelSettings({ io, db, permissions, broadcastChannelLists, logAudit });
   const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
   const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
+  const profiles = {
+    io, db, logAudit, postingChecks: posting.postingChecks, profileChanges: new Map(),
+    memberView: { canOpenProfile: (user, targetId) => runAsync(opensProfile(db, permissions, user, targetId)) },
+    members: { sessionToken: generateTokenAsync, refresh: refreshMember, announceRename },
+  };
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -84,6 +85,29 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       if (row.is_admin || await perms.roleGateAllows(row.id, room)) allowed.set(row.id, row.password_version || 1);
     }
     return sockets.filter(s => allowed.get(s.user.id) === s.user.pwv).map(s => s.id);
+  }
+
+  // Update this member in the lists of the rooms and DMs they are in.
+  async function refreshMember(socket) {
+    try {
+      await presence.refreshUser(socket.user.id, socket.currentChannel);
+    } catch (err) {
+      console.warn('[postgres-preview] profile presence refresh failed:', err.code || err.message);
+    }
+  }
+
+  async function announceRename(socket, names) {
+    const channelCode = socket.currentChannel;
+    if (!channelCode) return;
+    try {
+      const room = await db.prepare('SELECT id, code, is_dm, role_gate FROM channels WHERE code = ?').get(channelCode);
+      const ids = room ? await roomAudience(db, room) : [];
+      // The member may have lost access to the room they still have open.
+      if (!ids.includes(socket.id)) return;
+      io.to(ids).except(socket.id).emit('user-renamed', { channelCode, ...names });
+    } catch (err) {
+      console.warn('[postgres-preview] room rename announcement failed:', err.code || err.message);
+    }
   }
 
   function forgetRoom(code) {
@@ -256,65 +280,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       visible.gif_search_available = 'false'; // external integrations are outside this preview
       socket.emit('server-settings', visible, {});
     });
-    on('get-preferences', async () => {
-      const rows = await db.prepare('SELECT key, value FROM user_preferences WHERE user_id = ?').all(socket.user.id);
-      socket.emit('preferences', Object.fromEntries(rows.map(row => [row.key, row.value])));
-    });
-    on('set-preference', async data => {
-      const allowed = ['theme','hide_score_badge','hide_nsfw','effects','share_activity','share_game_activity','share_music_activity',
-        'promo_seen_desktop','promo_seen_android','recovery_notice_seen','android_banner_seen','timezone','time_format','channel_order','server_mute','muted_users','media_group_layout','emoji_favorites','pinned_dms','dm_sort','dm_order'];
-      const key = typeof data?.key === 'string' ? data.key.trim() : '';
-      const value = typeof data?.value === 'string' ? data.value.trim() : '';
-      const max = key === 'effects' ? 400 : (key === 'channel_order' || key === 'dm_order') ? 20000 : key === 'muted_users' ? 6000 : key === 'emoji_favorites' ? 1700 : key === 'pinned_dms' ? 4000 : key === 'theme' ? 200 : 50;
-      if (!allowed.includes(key) || !value || value.length > max) return;
-      if (key === 'dm_sort' && !DM_SORT_MODES.includes(value)) return;
-      if (key === 'pinned_dms' || key === 'dm_order') {
-        const cleanDmList = key === 'pinned_dms' ? cleanPinnedDms : cleanDmOrder;
-        const stored = await db.withTransaction(async tx => {
-          const clean = await cleanDmList(tx, socket.user.id, value);
-          if (clean) await savePreference(tx, socket.user.id, key, clean);
-          return clean;
-        });
-        if (stored) socket.emit('preference-saved', { key, value: stored });
-        return;
-      }
-      let stored = value;
-      if (key === 'channel_order') { stored = cleanChannelOrder(value); if (!stored) return; }
-      if (key === 'emoji_favorites') { stored = cleanEmojiFavorites(value); if (!stored) return; }
-      if (key === 'server_mute' && !['all','mentions'].includes(value)) return;
-      if (key === 'media_group_layout' && !['grid','stacked'].includes(value)) return;
-      if (key === 'theme' && value.startsWith('file:')) {
-        const saved = await settings();
-        let published = [];
-        try { published = JSON.parse(saved.published_themes || '[]'); } catch { /* no published files */ }
-        const current = await db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'theme'").get(socket.user.id);
-        const canManage = socket.user.isAdmin || await permissions.userHasPermission(socket.user.id, 'manage_server');
-        if (!themePreferenceAllowed(value, { published, current: current?.value || '', defaultTheme: saved.default_theme || '', canManage })) {
-          return socket.emit('preference-refused', { key, value });
-        }
-      }
-      if (key === 'muted_users') {
-        let ids; try { ids = JSON.parse(value); } catch { return; /* not a list: nothing to save */ }
-        if (!Array.isArray(ids)) return;
-        stored = JSON.stringify([...new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0 && n !== socket.user.id))].slice(0, 500));
-      }
-      await savePreference(db, socket.user.id, key, stored);
-      socket.emit('preference-saved', { key, value: stored });
-    });
-    on('delete-preference', async data => {
-      const key = typeof data?.key === 'string' ? data.key.trim() : '';
-      if (!deletableKeys.includes(key)) return;
-      await deletePreference(db, socket.user.id, key);
-      socket.emit('preference-deleted', { key });
-    });
-    on('get-high-scores', async data => {
-      const game = typeof data?.game === 'string' ? data.game.trim() : 'flappy';
-      const leaderboard = await db.prepare(`SELECT hs.user_id, COALESCE(u.display_name, u.username) AS username, hs.score
-        FROM high_scores hs JOIN users u ON hs.user_id = u.id WHERE hs.game = ? AND hs.score > 0
-        AND NOT EXISTS (SELECT 1 FROM user_preferences up WHERE up.user_id = u.id AND up.key = 'hide_score_badge' AND up.value = 'true')
-        ORDER BY hs.score DESC LIMIT 50`).all(game);
-      socket.emit('high-scores', { game, leaderboard });
-    });
     on('get-link-policy', async (data, callback) => {
       const saved = await settings();
       const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
@@ -431,7 +396,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
     });
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
-    registerProfiles(socket, on, accessible);
+    registerProfiles(socket, profiles, on);
+    registerPreferences(socket, { db }, on);
+    registerEncryptionKeys(socket, { io, db }, on);
     registerRoleViews(socket, on, db, permissions);
     registerChannelSettings(socket, on);
     registerChannelStructure(socket, {
@@ -446,7 +413,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerPolls(socket, polls, on);
     registerReadMarkers(socket, { io, db }, on);
     registerBootstrapReads(socket, on, db, permissions, accessible);
-    registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.
     for (const event of ['visibility-change','get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
@@ -494,15 +460,6 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
   on('get-connections', async () => socket.emit('connections', {
     connections: [], available: { steam: false, spotify: false, lastfm: false },
   }));
-  on('get-recovery-notice-state', async () => {
-    const codes = await db.prepare('SELECT COUNT(*) AS c FROM account_recovery_codes WHERE user_id = ? AND used = 0').get(socket.user.id);
-    const pref = await db.prepare("SELECT value FROM user_preferences WHERE user_id = ? AND key = 'recovery_notice_seen'").get(socket.user.id);
-    socket.emit('recovery-notice-state', { show: !codes.c && pref?.value !== 'true' });
-  });
-  on('get-group-invites', async () => {
-    const invites = await listInvites(db, socket.user.id);
-    socket.emit('group-dm-invites', { invites });
-  });
   on('get-invite-codes', async () => {
     const all = await canManage();
     if (!all && !await permissions.userHasPermission(socket.user.id, 'invite_users')) return;
@@ -554,71 +511,6 @@ function registerBootstrapReads(socket, on, db, permissions, accessible) {
       WHERE host IS NOT NULL AND created_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '7 days'
       GROUP BY host ORDER BY hits DESC LIMIT 15`).all();
     socket.emit('automod-log', { entries, hostCounts });
-  });
-}
-
-function publicKey(jwk) {
-  if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || typeof jwk.x !== 'string' || typeof jwk.y !== 'string') throw new Error('Invalid public key format');
-  const publicJwk = { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y };
-  crypto.createPublicKey({ key: publicJwk, format: 'jwk' });
-  return publicJwk;
-}
-function registerKeys(socket, on, db, io) {
-  const keyReads = createEncryptionKeyReads(db);
-  on('get-encrypted-key', async () => {
-    const row = await keyReads.encryptedKey(socket.user.id);
-    const hasBackup = !!(row && row.encrypted_private_key && row.e2e_key_salt);
-    socket.emit('encrypted-key-result', {
-      encryptedKey: row?.encrypted_private_key || null, salt: row?.e2e_key_salt || null,
-      hasPublicKey: !!row?.public_key, publicKey: row?.public_key ? JSON.parse(row.public_key) : null,
-      signingKey: row?.signing_key ? JSON.parse(row.signing_key) : null, signingBackup: row?.signing_backup || null,
-      state: hasBackup ? 'present' : 'empty',
-    });
-  });
-  for (const signing of [false, true]) {
-    const column = signing ? 'signing_key' : 'public_key';
-    on(signing ? 'publish-signing-key' : 'publish-public-key', async data => {
-      const jwk = publicKey(data?.jwk);
-      const rid = typeof data.rid === 'string' ? data.rid.slice(0, 64) : undefined;
-      const backup = signing && data.backup !== undefined ? data.backup : null;
-      if (backup !== null && (typeof backup !== 'string' || !backup || backup.length > 4096)) throw new Error('Invalid signing key backup');
-      const result = await db.withTransaction(async tx => {
-        const row = await tx.prepare(`SELECT "${column}" FROM users WHERE id = ? FOR UPDATE`).get(socket.user.id);
-        if (!row) throw new Error('User not found');
-        const existing = row[column] ? JSON.parse(row[column]) : null;
-        const changed = existing && (existing.x !== jwk.x || existing.y !== jwk.y);
-        if (changed && data.force !== true) return { conflict: existing };
-        await tx.prepare(`UPDATE users SET "${column}" = ?${backup ? ', signing_backup = ?' : ''} WHERE id = ?`)
-          .run(JSON.stringify(jwk), ...(backup ? [backup] : []), socket.user.id);
-        if (signing) await tx.prepare('INSERT INTO user_signing_keys (user_id, fp, jwk) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(socket.user.id, jwk.x + '.' + jwk.y, JSON.stringify(jwk));
-        return { changed };
-      });
-      if (result.conflict) return socket.emit(signing ? 'signing-key-conflict' : 'public-key-conflict', { existing: result.conflict, ...(signing ? { rid } : {}) });
-      socket.emit(signing ? 'signing-key-published' : 'public-key-published', ...(signing ? [{ rid }] : []));
-      if (result.changed) for (const other of io.sockets.sockets.values()) if (other !== socket && other.user?.id === socket.user.id) other.emit('e2e-key-sync');
-    });
-  }
-  on('store-encrypted-key', async data => {
-    if (typeof data?.encryptedKey !== 'string' || typeof data?.salt !== 'string' || data.encryptedKey.length > 4096 || data.salt.length > 128) throw new Error('Invalid encrypted key data');
-    const separate = typeof data.separatePassphrase === 'boolean';
-    await db.prepare(`UPDATE users SET encrypted_private_key = ?, e2e_key_salt = ?${separate ? ', e2e_passphrase = ?' : ''} WHERE id = ?`)
-      .run(data.encryptedKey, data.salt, ...(separate ? [data.separatePassphrase ? 1 : 0] : []), socket.user.id);
-    socket.emit('encrypted-key-stored');
-  });
-  on('store-signing-backup', async data => {
-    if (typeof data?.backup !== 'string' || !data.backup || data.backup.length > 4096) throw new Error('Invalid signing key backup');
-    await db.prepare('UPDATE users SET signing_backup = ? WHERE id = ?').run(data.backup, socket.user.id);
-    socket.emit('signing-backup-stored');
-  });
-  on('get-public-key', async data => {
-    if (!Number.isInteger(data?.userId) || data.userId <= 0) return;
-    const row = await keyReads.publicKey(data.userId);
-    socket.emit('public-key-result', { userId: data.userId, jwk: row?.public_key ? JSON.parse(row.public_key) : null });
-  });
-  on('get-signing-key', async data => {
-    if (!Number.isInteger(data?.userId) || data.userId <= 0) return;
-    const { row, keys } = await keyReads.signingKeys(data.userId);
-    socket.emit('signing-key-result', { userId: data.userId, jwk: row?.signing_key ? JSON.parse(row.signing_key) : null, keys: keys.map(r => JSON.parse(r.jwk)) });
   });
 }
 

@@ -1,7 +1,8 @@
 'use strict';
 
-// Key reads use the selected connection's awaited interface. SQLite keeps its
-// rowid ordering; PostgreSQL records publication order in an insertion sequence.
+// Encryption key queries. Key reads use the selected connection's awaited
+// interface. SQLite keeps its rowid ordering; PostgreSQL records publication
+// order in an insertion sequence.
 module.exports = function createEncryptionKeyReads(db) {
   const driver = () => db.async || db;
   return {
@@ -28,3 +29,30 @@ module.exports = function createEncryptionKeyReads(db) {
     },
   };
 };
+
+// column is 'public_key' or 'signing_key', never request text.
+function currentKey(db, column, userId) {
+  return db.prepare(`SELECT ${column} FROM users WHERE id = ?${db.sql.lock('noKeyUpdate')}`).get(userId);
+}
+
+function* publishKey(tx, column, userId, jwk, backup) {
+  const stored = JSON.stringify(jwk);
+  if (backup) yield storeSigningBackup(tx, userId, backup);
+  yield tx.prepare(`UPDATE users SET ${column} = ? WHERE id = ?`).run(stored, userId);
+  // Append-only: a replaced key stays on record for the messages it signed.
+  if (column === 'signing_key') {
+    yield tx.prepare('INSERT INTO user_signing_keys (user_id, fp, jwk) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(userId, `${jwk.x}.${jwk.y}`, stored);
+  }
+}
+
+// separate: whether the backup has its own passphrase, null to leave as saved.
+function storeKeyBackup(db, userId, { encryptedKey, salt, separate }) {
+  return db.prepare(`UPDATE users SET encrypted_private_key = ?, e2e_key_salt = ?, e2e_passphrase = COALESCE(CAST(? AS INTEGER), e2e_passphrase) WHERE id = ?`)
+    .run(encryptedKey, salt, separate === null ? null : Number(separate), userId);
+}
+
+function storeSigningBackup(db, userId, backup) {
+  return db.prepare('UPDATE users SET signing_backup = ? WHERE id = ?').run(backup, userId);
+}
+
+Object.assign(module.exports, { currentKey, publishKey, storeKeyBackup, storeSigningBackup });
