@@ -5,6 +5,8 @@
 // are not part of; anyone else needs a membership row and the channel's role
 // gate. Returns the channel row, or null. Any error denies.
 
+const { messageChannelMember } = require('../db/messageManagement');
+
 function reachable(ctx, user, ch) {
   if (!ch) return null;
   const member = !!ctx.db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(ch.id, user.id);
@@ -52,4 +54,10 @@ function closedChannel(db, channelId, { gated = false } = {}) {
   }
 }
 
-module.exports = { reachableChannel, reachableChannelByCode, closedChannel };
+// The same question as steps (db/transactionSteps.js), for a server channel
+// the caller has already read. DMs are the caller's to rule out.
+function* canReach(tx, user, perms, room) {
+  return user.isAdmin || (!!(yield messageChannelMember(tx, room.id, user.id)) && (yield perms.roleGateAllows(user.id, room)));
+}
+
+module.exports = { canReach, reachableChannel, reachableChannelByCode, closedChannel };

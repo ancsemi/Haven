@@ -15,9 +15,9 @@ const {
 const memberDefaults = require('../memberDefaults');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
 const { forgetLimit } = require('../idleSignout');
-const { reachableChannel, closedChannel } = require('./channelAccess');
+const { closedChannel } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
-const readAuditLog = require('../db/auditLog');
+const registerAdminLists = require('./adminLists');
 const { searchMembers } = require('../db/memberSearch');
 
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
@@ -31,6 +31,7 @@ module.exports = function register(socket, ctx) {
     getUploadUsage, revokeBotVoiceAccess
   } = ctx;
   const { channelUsers } = state;
+  const { sendInviteCodes, sendDomains } = registerAdminLists(socket, { ...ctx, linkPolicy: () => automod.linkPolicy() });
 
   // Settings that can also be supplied through the environment (docker
   // env vars, .env). In every one of these the stored setting wins and the
@@ -796,34 +797,6 @@ module.exports = function register(socket, ctx) {
     return new Date(Date.now() + h * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
   };
 
-  const _emitInviteCodes = (target = socket) => {
-    // invite_users on its own sees only the links it made. (#5470)
-    const mineOnly = !_canManageAllInvites();
-    const rows = db.prepare(`
-      SELECT ic.*,
-        ic.spent AS use_count,
-        (ic.expires_at IS NOT NULL AND ic.expires_at <= CURRENT_TIMESTAMP) AS is_expired
-      FROM invite_codes ic
-      ${mineOnly ? 'WHERE ic.created_by = ?' : ''}
-      ORDER BY ic.created_at DESC
-    `).all(...(mineOnly ? [socket.user.id] : []));
-    rows.forEach(r => {
-      r.created_at = utcStamp(r.created_at);
-      if (r.expires_at) r.expires_at = utcStamp(r.expires_at);
-      r.enabled = !!r.enabled;
-      r.is_expired = !!r.is_expired;
-      let ch = [];
-      try { const p = JSON.parse(r.channels || '[]'); if (Array.isArray(p)) ch = p; } catch { /* malformed stored list: show the link with no channels */ }
-      r.channels = ch;
-    });
-    target.emit('invite-codes-list', rows);
-  };
-
-  socket.on('get-invite-codes', () => {
-    if (!_canManageInvites()) return;
-    _emitInviteCodes();
-  });
-
   socket.on('create-invite-code', (data) => {
     if (!_canManageInvites()) return socket.emit('error-msg', 'You don\'t have permission to manage invite links');
     if (!data || typeof data !== 'object') return;
@@ -887,7 +860,7 @@ module.exports = function register(socket, ctx) {
       });
     }
     socket.emit('toast', { message: `Invite link created: ${code}`, type: 'success' });
-    _emitInviteCodes();
+    sendInviteCodes();
   });
 
   socket.on('update-invite-code', (data) => {
@@ -941,7 +914,7 @@ module.exports = function register(socket, ctx) {
       });
     }
     socket.emit('toast', { message: `Invite link updated`, type: 'success' });
-    _emitInviteCodes();
+    sendInviteCodes();
   });
 
   socket.on('delete-invite-code', (data) => {
@@ -959,7 +932,7 @@ module.exports = function register(socket, ctx) {
       });
     }
     socket.emit('toast', { message: `Invite link ${row.code} deleted`, type: 'success' });
-    _emitInviteCodes();
+    sendInviteCodes();
   });
 
   // ── Registration token (#5344) ──────────────────────────
@@ -1509,21 +1482,6 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Audit log: paginated read for admins/mods ───────────
-  socket.on('get-audit-log', async (opts, cb) => {
-    if (typeof cb !== 'function') return;
-    if (!socket.user) return cb({ error: 'Not authenticated' });
-    const isAdmin = socket.user.isAdmin;
-    const canView = isAdmin || userHasPermission(socket.user.id, 'view_audit_log');
-    if (!canView) return cb({ error: 'Permission denied' });
-    try {
-      cb(await readAuditLog(db.async || db, opts, socket.user));
-    } catch (err) {
-      console.error('get-audit-log error:', err);
-      cb({ error: 'Failed to load audit log' });
-    }
-  });
-
   // Members for the log filters, as someone types: part of a username or
   // display name, or with idOnly the start of an id. Deleted accounts the
   // logs still name come after, by their stored username and id.
@@ -1632,17 +1590,6 @@ module.exports = function register(socket, ctx) {
     return socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
   }
 
-  function _emitDomains() {
-    const rows = db.prepare(`
-      SELECT d.domain, d.mode, d.include_subdomains, d.note, d.created_at,
-             COALESCE(u.display_name, u.username) AS added_by_name
-      FROM automod_domains d LEFT JOIN users u ON d.added_by = u.id
-      ORDER BY d.mode ASC, d.domain ASC
-    `).all();
-    rows.forEach(r => { r.created_at = utcStamp(r.created_at); });
-    socket.emit('automod-domain-list', rows);
-  }
-
   // ── Idle-online accounts (v3.46.0) ──────────────────────
   // Surfaces accounts that have sat connected and showing green for hours
   // without posting, joining voice, or changing status. That is the signature
@@ -1672,16 +1619,6 @@ module.exports = function register(socket, ctx) {
     socket.emit('idle-online-list', { thresholdHours: hours, users });
   });
 
-  // Media cache size, so an admin can see what proxying costs them on disk
-  // before deciding whether to leave it on. (v3.43.0)
-  socket.on('get-media-cache-stats', () => {
-    if (!_canManageAutomod()) return;
-    try {
-      const s = require('../mediaProxy').stats();
-      socket.emit('media-cache-stats', { items: s.items, bytes: s.bytes });
-    } catch { socket.emit('media-cache-stats', { items: 0, bytes: 0 }); }
-  });
-
   socket.on('clear-media-cache', () => {
     if (!socket.user.isAdmin) return socket.emit('error-msg', 'Only admins can clear the media cache');
     try {
@@ -1693,36 +1630,6 @@ module.exports = function register(socket, ctx) {
       console.error('clear-media-cache error:', err);
       socket.emit('error-msg', 'Failed to clear the media cache');
     }
-  });
-
-  // ── Link policy for clients (#5483, v3.44.0) ────────────
-  // End-to-end encrypted DMs reach the server as ciphertext, so the
-  // send-message path cannot see their links at all. The recipient's client
-  // can, once it decrypts. It needs the policy to make the same judgement the
-  // server would, so it gets the same allow/deny lists the server evaluates.
-  //
-  // Available to every authenticated user, not just admins: this is the input
-  // to a protection that runs on their own machine, and the domain lists are
-  // not secret. Nothing here reveals anything a member could not learn by
-  // posting a link and seeing whether it was blocked.
-  socket.on('get-link-policy', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : null;
-    let payload;
-    try {
-      const s = automod.settings();
-      payload = automod.enabled()
-        ? Object.assign(automod.policy(), { enabled: true, scanDms: s.automod_scan_dms === 'true' })
-        : { enabled: false, mode: 'off', allow: [], deny: [], scanDms: false };
-    } catch {
-      payload = { enabled: false, mode: 'off', allow: [], deny: [], scanDms: false };
-    }
-    if (cb) cb(payload);
-    socket.emit('link-policy', payload);
-  });
-
-  socket.on('get-automod-domains', () => {
-    if (!_canManageAutomod()) return socket.emit('automod-domain-list', []);
-    try { _emitDomains(); } catch { socket.emit('automod-domain-list', []); }
   });
 
   socket.on('add-automod-domain', (data) => {
@@ -1759,7 +1666,7 @@ module.exports = function register(socket, ctx) {
       socket.emit('error-msg', `${mode === 'deny' ? 'Blocked' : 'Allowed'} ${host}${includeSubs ? ' and its subdomains' : ''}`);
       logAudit({ actor: socket.user, action: 'automod_domain_add',
         target_type: 'domain', target_name: host, details: { mode, includeSubs, note } });
-      _emitDomains();
+      sendDomains();
     } catch (err) {
       console.error('add-automod-domain error:', err);
       socket.emit('error-msg', 'Failed to save that domain');
@@ -1780,61 +1687,10 @@ module.exports = function register(socket, ctx) {
         logAudit({ actor: socket.user, action: 'automod_domain_remove',
           target_type: 'domain', target_name: host });
       }
-      _emitDomains();
+      sendDomains();
     } catch (err) {
       console.error('remove-automod-domain error:', err);
       socket.emit('error-msg', 'Failed to remove that domain');
-    }
-  });
-
-  // Recent automod activity, newest first. Doubles as the "is my config too
-  // strict?" feedback loop: an admin who sees legitimate domains piling up
-  // here can allow them straight from the same panel.
-  socket.on('get-automod-log', (data) => {
-    if (!_canManageAutomod()) return socket.emit('automod-log', { entries: [], hostCounts: [] });
-    const limit = (data && Number.isInteger(data.limit) && data.limit > 0 && data.limit <= 500) ? data.limit : 100;
-    try {
-      const entries = db.prepare(`
-        SELECT i.id, i.rule, i.host, i.excerpt, i.created_at, i.user_id, i.channel_id,
-               COALESCE(u.display_name, u.username, '[deleted user]') AS username,
-               c.code AS channel_code, c.name AS channel_name
-        FROM automod_infractions i
-        LEFT JOIN users u ON i.user_id = u.id
-        LEFT JOIN channels c ON i.channel_id = c.id
-        ORDER BY i.created_at DESC LIMIT ?
-      `).all(limit);
-      entries.forEach(e => { e.created_at = utcStamp(e.created_at); });
-      // As in the audit log, a channel code (an invite) is the admin's alone,
-      // and someone else sees what was blocked only in channels they can open.
-      if (!socket.user.isAdmin) {
-        const seen = new Map();
-        const canSee = (id) => {
-          if (!seen.has(id)) {
-            const ch = reachableChannel(ctx, socket.user, id);
-            seen.set(id, !!ch && !ch.is_dm);
-          }
-          return seen.get(id);
-        };
-        for (let i = entries.length - 1; i >= 0; i--) {
-          const e = entries[i];
-          if (e.channel_id != null && !canSee(e.channel_id)) entries.splice(i, 1);
-          else e.channel_code = null;
-        }
-      }
-      entries.forEach(e => { delete e.channel_id; });
-
-      // Most-blocked hosts in the last week, so a domain that everyone keeps
-      // trying to share is easy to spot and allow in one click.
-      const hostCounts = db.prepare(`
-        SELECT host, COUNT(*) AS hits FROM automod_infractions
-        WHERE host IS NOT NULL AND created_at >= datetime('now', '-7 days')
-        GROUP BY host ORDER BY hits DESC LIMIT 15
-      `).all();
-
-      socket.emit('automod-log', { entries, hostCounts });
-    } catch (err) {
-      console.error('get-automod-log error:', err);
-      socket.emit('automod-log', { entries: [], hostCounts: [] });
     }
   });
 

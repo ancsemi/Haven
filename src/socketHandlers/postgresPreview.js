@@ -6,10 +6,10 @@ const path = require('path');
 const { verifyTokenAsync, generateTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
-const { parseBorderTransform, profileLinksFromRow, utcStamp, toReplyContext } = require('./helpers');
+const { parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
-const { createPostgresPosting } = require('./postgresPosting');
+const { createPostgresPosting, postingSettings } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
@@ -20,7 +20,9 @@ const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
 const { runAsync } = require('../db/transactionSteps');
 const { registerRoleViews } = require('./roleViews');
-const { createPostgresChannelSettings } = require('./postgresChannelSettings');
+const registerChannelSettings = require('./channelSettings');
+const registerChannelFunctions = require('./postgresChannelSettings');
+const registerAdminLists = require('./adminLists');
 const { topicList, forumTopics, decorateTopics } = require('./postgresForum');
 const registerForumVotes = require('./forumVotes');
 const registerForumUnread = require('./forumUnread');
@@ -38,6 +40,7 @@ const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
 const createReadPositions = require('../db/readPositions');
+const automod = require('../automod');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
 function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
@@ -52,7 +55,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
   });
-  const registerChannelSettings = createPostgresChannelSettings({ io, db, permissions, broadcastChannelLists, logAudit });
+  const channelSettings = {
+    io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
+  };
   const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
   const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
   const profiles = {
@@ -108,6 +113,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     } catch (err) {
       console.warn('[postgres-preview] room rename announcement failed:', err.code || err.message);
     }
+  }
+
+  async function linkPolicy() {
+    const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
+    return automod.linkPolicyWithSettings(await postingSettings(db), domains);
   }
 
   function forgetRoom(code) {
@@ -280,20 +290,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       visible.gif_search_available = 'false'; // external integrations are outside this preview
       socket.emit('server-settings', visible, {});
     });
-    on('get-link-policy', async (data, callback) => {
-      const saved = await settings();
-      const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
-      const payload = {
-        enabled: saved.automod_enabled === 'true', mode: saved.automod_link_mode || 'allowlist',
-        scanDms: saved.automod_scan_dms === 'true',
-        allow: domains.filter(r => r.mode === 'allow').map(r => ({ domain: r.domain, includeSubdomains: !!r.include_subdomains })),
-        deny: domains.filter(r => r.mode === 'deny').map(r => ({ domain: r.domain, includeSubdomains: !!r.include_subdomains })),
-        blockIpUrls: saved.automod_block_ip_urls === 'true', blockPunycode: saved.automod_block_punycode === 'true',
-        blockObfuscated: saved.automod_block_obfuscated === 'true',
-      };
-      if (typeof callback === 'function') callback(payload);
-      socket.emit('link-policy', payload);
-    });
     on('get-voice-counts', async () => {
       const channels = await db.prepare('SELECT c.id, c.code, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
       for (const ch of channels) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, ch)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
@@ -400,7 +396,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerPreferences(socket, { db }, on);
     registerEncryptionKeys(socket, { io, db }, on);
     registerRoleViews(socket, on, db, permissions);
-    registerChannelSettings(socket, on);
+    registerChannelSettings(socket, channelSettings, on);
+    registerChannelFunctions(socket, channelSettings, on);
+    registerAdminLists(socket, { db, linkPolicy }, on);
     registerChannelStructure(socket, {
       io, db, broadcastChannelLists, generateChannelCode, roomAudience, forgetRoom,
       creationTopicRefusal: posting.creationTopicRefusal,
@@ -412,7 +410,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerForumTopics(socket, { io, db, logAudit, postingChecks: posting.postingChecks }, on);
     registerPolls(socket, polls, on);
     registerReadMarkers(socket, { io, db }, on);
-    registerBootstrapReads(socket, on, db, permissions, accessible);
+    registerBootstrapReads(socket, on);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.
     for (const event of ['visibility-change','get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
@@ -450,68 +448,14 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   };
 }
 
-// Reads the browser issues on every connection, including while its admin
-// panels are hidden. Keep the same permission and ownership filters as the
-// SQLite handlers; writes for those panels are still outside the preview.
-function registerBootstrapReads(socket, on, db, permissions, accessible) {
-  const canManage = async () => socket.user.isAdmin || await permissions.userHasPermission(socket.user.id, 'manage_server');
+// Reads the browser issues on every connection, for features that are not in
+// the preview: they answer that nothing is connected.
+function registerBootstrapReads(socket, on) {
   on('ping-check', async () => socket.emit('pong-check'));
   on('get-listening', async () => socket.emit('listening-state', { token: null }));
   on('get-connections', async () => socket.emit('connections', {
     connections: [], available: { steam: false, spotify: false, lastfm: false },
   }));
-  on('get-invite-codes', async () => {
-    const all = await canManage();
-    if (!all && !await permissions.userHasPermission(socket.user.id, 'invite_users')) return;
-    const rows = await db.prepare(`SELECT ic.*, ic.spent AS use_count,
-      (ic.expires_at IS NOT NULL AND ic.expires_at <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')) AS is_expired
-      FROM invite_codes ic ${all ? '' : 'WHERE ic.created_by = ?'} ORDER BY ic.created_at DESC`).all(...(all ? [] : [socket.user.id]));
-    for (const row of rows) {
-      row.created_at = utcStamp(row.created_at);
-      row.expires_at = utcStamp(row.expires_at);
-      row.enabled = !!row.enabled;
-      row.is_expired = !!row.is_expired;
-      try { const parsed = JSON.parse(row.channels || '[]'); row.channels = Array.isArray(parsed) ? parsed : []; }
-      catch { row.channels = []; /* malformed: an invite with no channels */ }
-    }
-    socket.emit('invite-codes-list', rows);
-  });
-  on('get-media-cache-stats', async () => {
-    if (!await canManage()) return;
-    const stats = require('../mediaProxy').stats();
-    socket.emit('media-cache-stats', { items: stats.items, bytes: stats.bytes });
-  });
-  on('get-automod-domains', async () => {
-    if (!await canManage()) return socket.emit('automod-domain-list', []);
-    const rows = await db.prepare(`SELECT d.domain, d.mode, d.include_subdomains, d.note, d.created_at,
-      COALESCE(u.display_name, u.username) AS added_by_name
-      FROM automod_domains d LEFT JOIN users u ON d.added_by = u.id ORDER BY d.mode, d.domain`).all();
-    rows.forEach(row => { row.created_at = utcStamp(row.created_at); });
-    socket.emit('automod-domain-list', rows);
-  });
-  on('get-automod-log', async data => {
-    if (!await canManage()) return socket.emit('automod-log', { entries: [], hostCounts: [] });
-    const limit = Number.isInteger(data?.limit) && data.limit > 0 && data.limit <= 500 ? data.limit : 100;
-    const rows = await db.prepare(`SELECT i.id, i.rule, i.host, i.excerpt, i.created_at, i.user_id, i.channel_id,
-      COALESCE(u.display_name, u.username, '[deleted user]') AS username, c.code AS channel_code, c.name AS channel_name
-      FROM automod_infractions i LEFT JOIN users u ON i.user_id = u.id LEFT JOIN channels c ON i.channel_id = c.id
-      ORDER BY i.created_at DESC LIMIT ?`).all(limit);
-    const entries = [];
-    for (const row of rows) {
-      if (!socket.user.isAdmin && row.channel_id != null) {
-        try { if ((await accessible(socket, row.channel_code)).is_dm) continue; }
-        catch { continue; /* no access to that channel: leave its entry out */ }
-      }
-      if (!socket.user.isAdmin) row.channel_code = null;
-      delete row.channel_id;
-      row.created_at = utcStamp(row.created_at);
-      entries.push(row);
-    }
-    const hostCounts = await db.prepare(`SELECT host, COUNT(*) AS hits FROM automod_infractions
-      WHERE host IS NOT NULL AND created_at >= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '7 days'
-      GROUP BY host ORDER BY hits DESC LIMIT 15`).all();
-    socket.emit('automod-log', { entries, hostCounts });
-  });
 }
 
 module.exports = { setupPostgresPreview };

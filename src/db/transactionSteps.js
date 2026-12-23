@@ -49,8 +49,9 @@ async function serializableSteps(db, work) {
 // Run the steps, then the effect they return: in the same turn on SQLite,
 // once the transaction has committed on PostgreSQL. failed() gets an error
 // from the steps only, never one from delivering a change already saved.
-function deliverSteps(db, work, failed) {
-  if (db.kind === 'postgres') return transactionSteps(db, work).then(effect => effect?.(), failed);
+// PostgreSQL can run them as serializableSteps instead.
+function deliverSteps(db, work, failed, steps = transactionSteps) {
+  if (db.kind === 'postgres') return steps(db, work).then(effect => effect?.(), failed);
   let effect;
   try {
     effect = transactionSteps(db, work);

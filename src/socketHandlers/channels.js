@@ -5,11 +5,9 @@ const { removeChannelMember } = require('../channelMemberRemoval');
 const { reachableChannel, closedChannel } = require('./channelAccess');
 const channelTypes = require('../channelTypes');
 const registerChannelStructure = require('./channelStructure');
+const registerChannelSettings = require('./channelSettings');
 const directMessages = require('../db/directMessages');
-const {
-  roomForSettings, updateRoomSettings, renameRoom, normalizeCategory, roomTopic, subchannelSortMode,
-  roomsForReorder, roomPositionUpdate,
-} = require('../db/channelSettings');
+const { roomForSettings, updateRoomSettings } = require('../db/channelSettings');
 
 module.exports = function register(socket, ctx) {
   const {
@@ -57,20 +55,6 @@ module.exports = function register(socket, ctx) {
     }
   };
 
-  // (#5424) Organizing a parent's sub-channels is sub-channel management, not
-  // server administration. A user may do it if they hold manage_sub_channels
-  // for that parent (channel-scoped roles cascade onto the parent), or
-  // create_channel. parentId === null means top-level / server structure,
-  // which still requires a server-wide create_channel (or admin).
-  // (#5467) That create_channel check is now scoped to the parent being
-  // reorganized. A server-wide grant still passes everywhere (server-scoped
-  // roles are checked regardless of channelId), but a grant made on one
-  // specific channel no longer reaches every other channel's structure.
-  const _canManageSubsOf = (parentId) =>
-    socket.user.isAdmin ||
-    (!!parentId && userHasPermission(socket.user.id, 'manage_sub_channels', parentId)) ||
-    userHasPermission(socket.user.id, 'create_channel', parentId || null);
-
   // (#5467) Editing an existing channel's configuration (feature toggles,
   // slow mode, voice limits, notification type, AFK, self-destruct, code
   // settings) is channel management, not server administration. It used to
@@ -113,6 +97,11 @@ module.exports = function register(socket, ctx) {
   });
 
   registerChannelStructure(socket, ctx);
+  registerChannelSettings(socket, {
+    ...ctx,
+    // text() answers what to do about a refusal; enforceAutomod tells them.
+    postingChecks: () => ({ text: (_tx, _permissions, text, opts) => (enforceAutomod(text, opts) ? () => { /* already told */ } : null) }),
+  });
 
   // ── Create temporary voice channel (#163) ───────────────
   socket.on('create-temp-channel', (data) => {
@@ -538,44 +527,6 @@ module.exports = function register(socket, ctx) {
     emitOnlineUsers(code);
   });
 
-  // ── Rename channel ──────────────────────────────────────
-  socket.on('rename-channel', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const name = typeof data.name === 'string' ? data.name.trim() : '';
-    if (!name || name.length === 0 || name.length > 50) {
-      return socket.emit('error-msg', 'Channel name must be 1-50 characters');
-    }
-    if (!CHANNEL_NAME_RE.test(name)) {
-      return socket.emit('error-msg', 'Channel name contains invalid characters');
-    }
-
-    const channel = roomForSettings(db, code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-
-    // Only a channel the renamer is in, through its gate.
-    if (!socket.user.isAdmin && !reachableChannel(ctx, socket.user, channel.id)) return socket.emit('error-msg', 'Channel not found');
-    const permChannel = channel.parent_channel_id || channel.id;
-    const renamePermission = channel.parent_channel_id ? 'rename_sub_channel' : 'rename_channel';
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, renamePermission, permChannel)) {
-      return socket.emit('error-msg', 'You don\'t have permission to rename channels');
-    }
-
-    try {
-      renameRoom(db, channel, name);
-      broadcastChannelLists();
-      io.to(code).emit('channel-renamed', { code, name });
-      _audit({ actor: socket.user, action: 'channel_rename',
-        target_type: 'channel', target_id: channel.id, target_name: name,
-        details: { code, oldName: channel.name, newName: name } });
-    } catch (err) {
-      console.error('Rename channel error:', err);
-      socket.emit('error-msg', 'Failed to rename channel');
-    }
-  });
-
   // ── Channel feature toggles ─────────────────────────────
   socket.on('toggle-channel-permission', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -646,48 +597,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('Toggle permission error:', err);
       socket.emit('error-msg', 'Failed to toggle permission');
-    }
-  });
-
-  socket.on('toggle-welcome-channel', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin) return socket.emit('error-msg', 'Only admins can change welcome message settings');
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = roomForSettings(db, code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    const newVal = channel.show_welcome ? 0 : 1;
-    try {
-      updateRoomSettings(db, channel.id, { show_welcome: newVal });
-      auditChannel(channel.id, 'welcome_messages', !!newVal);
-      broadcastChannelLists();
-      socket.emit('toast', { message: newVal ? '👋 New-member welcome messages will post in this channel' : 'Welcome messages disabled for this channel', type: 'success' });
-    } catch (err) {
-      console.error('Toggle welcome channel error:', err);
-      socket.emit('error-msg', 'Failed to toggle welcome messages');
-    }
-  });
-
-  socket.on('set-slow-mode', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const interval = parseInt(data.interval);
-    if (isNaN(interval) || interval < 0 || interval > 3600) {
-      return socket.emit('error-msg', 'Slow mode interval must be 0-3600 seconds');
-    }
-    const channel = roomForSettings(db, code, 'id');
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSettingsOf(channel.id)) return socket.emit('error-msg', 'You don\'t have permission to set slow mode');
-    try {
-      updateRoomSettings(db, channel.id, { slow_mode_interval: interval });
-      auditChannel(channel.id, 'slow_mode_seconds', interval);
-      broadcastChannelLists();
-      io.to(`channel:${code}`).emit('slow-mode-updated', { code, interval });
-      socket.emit('toast', { message: interval > 0 ? `Slow mode set to ${interval}s` : 'Slow mode disabled', type: 'success' });
-    } catch (err) {
-      console.error('Set slow mode error:', err);
-      socket.emit('error-msg', 'Failed to set slow mode');
     }
   });
 
@@ -772,23 +681,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('Set default role error:', err);
       socket.emit('error-msg', 'Failed to set default role');
-    }
-  });
-
-  socket.on('set-sort-alphabetical', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const sortVal = subchannelSortMode(data);
-    const channel = roomForSettings(db, code, 'id');
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSettingsOf(channel.id)) return socket.emit('error-msg', 'You don\'t have permission to change sort settings');
-    try {
-      updateRoomSettings(db, channel.id, { sort_alphabetical: sortVal });
-      broadcastChannelLists();
-    } catch (err) {
-      console.error('Set sort mode error:', err);
-      socket.emit('error-msg', 'Failed to update sort setting');
     }
   });
 
@@ -896,108 +788,6 @@ module.exports = function register(socket, ctx) {
     _audit({ actor: socket.user, action: 'channel_role_gate',
       target_type: 'channel', target_id: channel.id, target_name: code,
       details: { roleGate: stored ? JSON.parse(stored) : null } });
-  });
-
-  socket.on('set-notification-type', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const type = typeof data.type === 'string' ? data.type : '';
-    if (!['default', 'announcement'].includes(type)) return socket.emit('error-msg', 'Invalid notification type');
-    const channel = roomForSettings(db, code, 'id');
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSettingsOf(channel.id)) {
-      return socket.emit('error-msg', 'You don\'t have permission to change channel notification type');
-    }
-    try {
-      updateRoomSettings(db, channel.id, { notification_type: type });
-      auditChannel(channel.id, 'notification_type', type);
-      broadcastChannelLists();
-      const labels = { default: '🔔 Channel notifications reset to default', announcement: '📢 Channel set to announcement mode' };
-      socket.emit('toast', { message: labels[type], type: 'success' });
-    } catch (err) {
-      console.error('Set notification type error:', err);
-      socket.emit('error-msg', 'Failed to set notification type');
-    }
-  });
-
-  // ── Channel reordering ──────────────────────────────────
-  socket.on('reorder-channels', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const order = data.order;
-    if (!Array.isArray(order) || order.length > 500) return;
-    // (#5424) If every channel in this reorder is a sub-channel under one
-    // parent, manage_sub_channels on that parent is enough. A top-level (or
-    // mixed-parent) reorder still requires create_channel.
-    let _reorderParent = null;
-    try {
-      const codes = order.map(it => (it && typeof it.code === 'string') ? it.code : null).filter(Boolean);
-      if (codes.length) {
-        const rows = roomsForReorder(db, codes);
-        const parents = new Set(rows.map(r => r.parent_channel_id));
-        if (parents.size === 1) _reorderParent = [...parents][0];
-      }
-    } catch { /* fall through to the stricter create_channel check, so this fails closed */ }
-    if (!_canManageSubsOf(_reorderParent)) return socket.emit('error-msg', 'You don\'t have permission to reorder channels');
-    try {
-      const update = roomPositionUpdate(db);
-      const txn = db.transaction(() => {
-        for (const item of order) {
-          if (typeof item.code === 'string' && typeof item.position === 'number') {
-            update.run(item.position, item.code);
-          }
-        }
-      });
-      txn();
-      broadcastChannelLists();
-    } catch (err) {
-      console.error('Reorder channels error:', err);
-      socket.emit('error-msg', 'Failed to reorder channels');
-    }
-  });
-
-  // ── Channel categories ──────────────────────────────────
-  socket.on('set-channel-category', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = roomForSettings(db, code, 'id, parent_channel_id');
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSubsOf(channel.parent_channel_id)) return socket.emit('error-msg', 'You don\'t have permission to set categories'); // (#5424)
-    const category = normalizeCategory(db, data.category, channel.id);
-    try {
-      updateRoomSettings(db, channel.id, { category });
-      broadcastChannelLists();
-      socket.emit('toast', { message: category ? `Category set to "${category}"` : 'Category removed', type: 'success' });
-    } catch (err) {
-      console.error('Set category error:', err);
-      socket.emit('error-msg', 'Failed to set category');
-    }
-  });
-
-  // ── Channel topics ──────────────────────────────────────
-  socket.on('set-channel-topic', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = roomForSettings(db, code, 'id');
-    if (!channel) return;
-    if (!socket.user.isAdmin && !reachableChannel(ctx, socket.user, channel.id)) return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'set_channel_topic', channel.id)) {
-      return socket.emit('error-msg', 'You don\'t have permission to set channel topics');
-    }
-    const topic = roomTopic(data.topic);
-    // A channel topic sits above the message list for everyone in the channel,
-    // so it is a link-placement surface like any other. (v3.42.0)
-    if (topic && enforceAutomod(topic, { surface: 'channel', channelId: channel.id })) return;
-    try {
-      updateRoomSettings(db, channel.id, { topic });
-      auditChannel(channel.id, 'topic', topic);
-    } catch (err) {
-      console.error('Set topic error:', err);
-      return socket.emit('error-msg', 'Failed to update topic');
-    }
-    io.to(`channel:${code}`).emit('channel-topic-changed', { code, topic });
   });
 
   // ── Channel code settings ───────────────────────────────

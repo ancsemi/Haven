@@ -18,7 +18,7 @@ module.exports = function register(socket, ctx) {
   const user = socket.user;
   const has = (perm, channelId = null) => user.isAdmin || userHasPermission(user.id, perm, channelId);
 
-  // Same meaning as _canManageSubsOf and _canManageSubsScoped in channels.js.
+  // canOrganize means the same as in channelSettings.js.
   const canOrganize = (parentId) =>
     user.isAdmin ||
     (!!parentId && userHasPermission(user.id, 'manage_sub_channels', parentId)) ||
