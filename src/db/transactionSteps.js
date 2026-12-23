@@ -46,4 +46,28 @@ async function serializableSteps(db, work) {
   }
 }
 
-module.exports = { runSync, transactionSteps, serializableSteps };
+// Run the steps, then the effect they return: in the same turn on SQLite,
+// once the transaction has committed on PostgreSQL. failed() gets an error
+// from the steps only, never one from delivering a change already saved.
+function deliverSteps(db, work, failed) {
+  if (db.kind === 'postgres') return transactionSteps(db, work).then(effect => effect?.(), failed);
+  let effect;
+  try {
+    effect = transactionSteps(db, work);
+  } catch (err) {
+    return failed(err);
+  }
+  return effect?.();
+}
+
+// Changes to the same thing (one message's votes, say) one after another, so
+// what they broadcast arrives in commit order. SQLite commits and broadcasts
+// in one turn and passes no queue.
+function inOrder(queue, key, change) {
+  if (!queue) return change();
+  const current = (queue.get(key) || Promise.resolve()).then(change, change);
+  queue.set(key, current);
+  return current.finally(() => { if (queue.get(key) === current) queue.delete(key); });
+}
+
+module.exports = { runSync, runAsync, transactionSteps, serializableSteps, deliverSteps, inOrder };

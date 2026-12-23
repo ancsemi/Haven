@@ -10,6 +10,7 @@ const { sanitizeText, stripRoleMentions, toReplyContext, utcStamp, NEW_DMS_PER_H
 const { waitMessage } = require('./postingWait');
 const createPermissions = require('./asyncPermissions');
 const { REPLY_CONTEXT_SELECT, getActiveMute, muteNotice, insertMessage } = require('../db/messagePosting');
+const { runAsync } = require('../db/transactionSteps');
 const directMessages = require('../db/directMessages');
 const { pickTopicTags, topicTitle } = require('../forumTopics');
 
@@ -304,8 +305,34 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       .catch(() => { /* only the sender's own unread marker; it catches up on their next read */ });
   }
 
+  // What the handlers shared with SQLite ask before posting (messages.js has
+  // the SQLite set). Slow mode counts the post once its transaction commits.
+  function postingChecks(socket) {
+    const user = socket.user;
+    let slowKey;
+    const refusalOf = check => { try { check(); return null; } catch (err) { return err.message; } };
+    const levelIn = (perms, channelId) => (user.isAdmin ? 100 : perms.getUserEffectiveLevel(user.id, channelId));
+    return {
+      run: (work, failed) => withPostingTransaction(user, async tx => ({ effect: await runAsync(work(tx)), slowKey }))
+        .then(({ effect }) => effect?.(), failed),
+      flood: () => refusalOf(() => checkFlood(user)),
+      youngAccount: async (tx, perms, channelId) => refuseYoungAccount(socket, await postingSettings(tx), await levelIn(perms, channelId)),
+      async text(tx, perms, text, { surface, channelId }) {
+        const refusal = await textRefusal(tx, text, user, await postingSettings(tx), { surface, effectiveLevel: await levelIn(perms, channelId) });
+        return refusal ? () => {
+          socket.emit('automod-refused', { surface });
+          socket.emit('error-msg', refusal);
+        } : null;
+      },
+      async slowMode(tx, perms, channel) {
+        const level = await levelIn(perms, channel.id);
+        return refusalOf(() => { slowKey = checkSlowMode(user, channel, level); });
+      },
+    };
+  }
+
   return {
-    send, startDm, checkFlood, checkSlowMode, withPostingTransaction, checkChannelPosting, cleanRoomText,
+    postingChecks, send, startDm, checkFlood, checkSlowMode, withPostingTransaction, checkChannelPosting, cleanRoomText,
     creationTopicRefusal,
     close: () => { floodTimes.clear(); slowTimes.clear(); pendingPosts.clear(); },
   };

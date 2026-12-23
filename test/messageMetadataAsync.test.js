@@ -119,7 +119,7 @@ sockets.on('connection', socket => {
       return result;
     });
   };
-  require('../src/socketHandlers/threadReadState')(socket, ctx);
+  require('../src/socketHandlers/readMarkers')(socket, ctx);
   registerUsers(socket, ctx);
   registerGroups(socket, ctx);
   for (const row of db.prepare('SELECT c.code FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id)) socket.join('channel:' + row.code);

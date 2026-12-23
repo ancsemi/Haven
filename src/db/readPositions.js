@@ -140,6 +140,19 @@ module.exports = function createReadPositions(db) {
         ${upsert(driver)}
       `).run(code, userId);
     },
+    // The markers as saved, to tell the account's other devices: a message
+    // can arrive after the write above, and must not count as read.
+    async savedReads(userId, code = null) {
+      const driver = db.async || db;
+      return driver.prepare(`
+        SELECT c.code AS "channelCode", rp.last_read_message_id AS "messageId"
+        FROM read_positions rp
+        JOIN channels c ON c.id = rp.channel_id
+        JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = rp.user_id
+        WHERE rp.user_id = ? AND rp.last_read_message_id > 0 AND ${latestTopSql('c.id')} IS NOT NULL
+          ${code === null ? '' : 'AND c.code = ?'}
+      `).all(userId, ...(code === null ? [] : [code]));
+    },
     async markForumRead(userId, code, isAdmin) {
       const driver = db.async || db;
       const maximum = driver.kind === 'postgres'

@@ -10,17 +10,22 @@ const createChannelLists = require('./channelList');
 const { parseBorderTransform, profileLinksFromRow, utcStamp, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
-const { createPostgresPosting, postingSettings, checkText } = require('./postgresPosting');
+const { createPostgresPosting } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
-const { createPostgresThreads, emitThreadRead, historyThreads } = require('./postgresThreads');
+const { createPostgresThreads, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
 const { listInvites } = require('../db/groupDms');
 const { registerGroupDms } = require('./groupDms');
 const { createPostgresProfiles } = require('./postgresProfiles');
 const { registerRoleViews } = require('./roleViews');
 const { createPostgresChannelSettings } = require('./postgresChannelSettings');
-const { createPostgresForum, topicList, forumTopics, decorateTopics } = require('./postgresForum');
-const { createPostgresPolls, decoratePolls } = require('./postgresPolls');
+const { topicList, forumTopics, decorateTopics } = require('./postgresForum');
+const registerForumVotes = require('./forumVotes');
+const registerForumUnread = require('./forumUnread');
+const registerForumTopics = require('./forumTopics');
+const registerReadMarkers = require('./readMarkers');
+const registerPolls = require('./polls');
+const { decoratePolls } = registerPolls;
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault, themePreferenceAllowed } = require('../themeMetadata');
 const { cleanChannelOrder, deletableKeys } = require('./users');
@@ -36,7 +41,6 @@ const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
 const createEncryptionKeyReads = require('../db/encryptionKeys');
 const createReadPositions = require('../db/readPositions');
-const emitChannelRead = require('./channelReadEvents');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
 function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
@@ -53,10 +57,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
   });
   const registerChannelSettings = createPostgresChannelSettings({ io, db, permissions, broadcastChannelLists, logAudit });
-  const registerForum = createPostgresForum({
-    io, db, permissions, broadcastChannelLists, logAudit, postingChecks: { postingSettings, checkText },
-  });
-  const registerPolls = createPostgresPolls({ io, db, posting, readPositions, channelMembers });
+  const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
+  const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -199,19 +201,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     if (!socket.user.isAdmin && !await permissions.roleGateAllows(socket.user.id, ch)) throw new Error('This channel needs a role you do not hold');
     return ch;
   }
-  async function emitSavedReads(userId, channelId = null) {
-    // Use the saved marker, since a message can arrive after the receipt write.
-    const rows = await db.prepare(`
-      SELECT c.code AS "channelCode", rp.last_read_message_id AS "messageId"
-      FROM read_positions rp
-      JOIN channels c ON c.id = rp.channel_id
-      JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = rp.user_id
-      JOIN messages m ON m.id = rp.last_read_message_id AND m.channel_id = c.id AND m.thread_id IS NULL
-      WHERE rp.user_id = ? ${channelId === null ? '' : 'AND c.id = ?'}
-    `).all(userId, ...(channelId === null ? [] : [channelId]));
-    emitChannelRead(io, userId, rows);
-  }
-
   io.on('connection', socket => {
     let queue = Promise.resolve();
     const handlers = new Set();
@@ -441,56 +430,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
       socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
     });
-    on('mark-read', async data => {
-      const ch = await accessible(socket, data?.code);
-      if (!Number.isInteger(data.messageId) || data.messageId <= 0) return;
-      if (!await db.prepare('SELECT 1 FROM messages WHERE id = ? AND channel_id = ? AND thread_id IS NULL').get(data.messageId, ch.id)) return;
-      const result = await readPositions.markRead(socket.user.id, ch.code, data.messageId);
-      if (result.changes) emitChannelRead(io, socket.user.id, [{ channelCode: ch.code, messageId: data.messageId }]);
-    });
-    on('mark-read-channel', async data => {
-      const ch = await accessible(socket, data?.code);
-      const result = await readPositions.markChannelRead(socket.user.id, ch.code);
-      if (result.changes) await emitSavedReads(socket.user.id, ch.id);
-    });
-    on('mark-all-read', async (data, callback) => {
-      try {
-        const channels = await readPositions.markAllRead(socket.user.id);
-        try {
-          await emitSavedReads(socket.user.id);
-        } catch (err) {
-          console.warn('[postgres-preview] channel read notification failed:', err.code || err.message);
-        }
-        if (typeof callback === 'function') callback({ ok: true, channels });
-      } catch (err) {
-        console.error('Mark all read error:', err);
-        if (typeof callback === 'function') callback({ error: 'Could not mark everything read' });
-      }
-    });
-    on('mark-forum-read', async data => {
-      if (typeof data?.code !== 'string') return;
-      const code = data.code.trim();
-      if (!/^[a-f0-9]{8}$/i.test(code)) return;
-      if (!await readPositions.markForumRead(socket.user.id, code, socket.user.isAdmin)) return;
-      for (const s of io.sockets.sockets.values()) {
-        if (s.user && s.user.id === socket.user.id) s.emit('forum-read', { channelCode: code });
-      }
-    });
-    on('mark-thread-read', async data => {
-      if (!Number.isInteger(data?.parentId)) return;
-      const parent = await readPositions.markThreadRead(socket.user.id, data.parentId, socket.user.isAdmin);
-      if (!parent) return;
-      emitThreadRead(io, socket, parent.channel_code, data.parentId);
-    });
-    on('get-thread-read-state', async (data, callback) => {
-      if (typeof callback !== 'function') return;
-      const ids = Array.isArray(data?.parentIds) ? [...new Set(data.parentIds.filter(id => Number.isInteger(id) && id > 0))].slice(0, 200) : [];
-      const rows = await readPositions.threadState(socket.user.id, ids);
-      const reads = {};
-      for (const row of rows) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, { id: row.channel_id, role_gate: row.role_gate })) reads[row.parentId] = row.lastRead;
-      callback({ reads });
-    });
-
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerProfiles(socket, on, accessible);
     registerRoleViews(socket, on, db, permissions);
@@ -501,8 +440,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     }, on);
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
-    registerForum(socket, on);
-    registerPolls(socket, on);
+    registerForumVotes(socket, forumVotes, on);
+    registerForumUnread(socket, { io, db }, on);
+    registerForumTopics(socket, { io, db, logAudit, postingChecks: posting.postingChecks }, on);
+    registerPolls(socket, polls, on);
+    registerReadMarkers(socket, { io, db }, on);
     registerBootstrapReads(socket, on, db, permissions, accessible);
     registerKeys(socket, on, db, io);
     // Cosmetic presence pings do not write anything until their full feature
