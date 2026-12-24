@@ -960,6 +960,7 @@ _renderChannels() {
           if (parentEl) {
             const bubble = document.createElement('span');
             bubble.className = 'channel-badge channel-badge-bubble';
+            bubble.classList.toggle('mention-badge', this._mentionAmong(subs.map(s => s.code)));
             bubble.textContent = subTotal > 99 ? '99+' : subTotal;
             parentEl.appendChild(bubble);
           }
