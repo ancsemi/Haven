@@ -12,8 +12,11 @@
 //   offset, so a summer time change is not followed).
 //
 // A deleted message is not counted: its row is gone.
+//
+// Both answer directly on SQLite and with a promise on PostgreSQL.
 
 const { utcStamp } = require('./socketHandlers/helpers');
+const { runSync, runAsync } = require('./db/transactionSteps');
 
 const COUNTED = "m.user_id IS NOT NULL AND COALESCE(m.is_webhook, 0) = 0 AND COALESCE(m.type, 'user') = 'user'";
 const SELF_DM = 'c.is_dm = 1 AND COALESCE(c.is_group, 0) = 0 AND COALESCE(c.is_self_dm, 0) = 1';
@@ -22,17 +25,19 @@ const MAX_DAYS = 365;
 const MIN_OFFSET = -720;
 const MAX_OFFSET = 840;
 
+const onEither = work => (db, ...args) => (db.kind === 'postgres' ? runAsync : runSync)(work(db, ...args));
+
 // serverOnly leaves DMs and group DMs out of the counts and the dates.
-function memberStats(db, userId, { serverOnly = false } = {}) {
-  const row = db.prepare(`
+const memberStats = onEither(function* (db, userId, { serverOnly = false } = {}) {
+  const row = yield db.prepare(`
     SELECT
       SUM(CASE WHEN c.is_dm = 0 AND COALESCE(c.is_forum, 0) = 0 AND m.thread_id IS NULL THEN 1 ELSE 0 END) AS channel,
       SUM(CASE WHEN c.is_dm = 0 AND COALESCE(c.is_forum, 0) = 0 AND m.thread_id IS NOT NULL THEN 1 ELSE 0 END) AS thread,
-      SUM(CASE WHEN c.is_dm = 0 AND c.is_forum = 1 AND m.thread_id IS NULL THEN 1 ELSE 0 END) AS forumTopic,
-      SUM(CASE WHEN c.is_dm = 0 AND c.is_forum = 1 AND m.thread_id IS NOT NULL THEN 1 ELSE 0 END) AS forumReply,
+      SUM(CASE WHEN c.is_dm = 0 AND c.is_forum = 1 AND m.thread_id IS NULL THEN 1 ELSE 0 END) AS "forumTopic",
+      SUM(CASE WHEN c.is_dm = 0 AND c.is_forum = 1 AND m.thread_id IS NOT NULL THEN 1 ELSE 0 END) AS "forumReply",
       SUM(CASE WHEN c.is_dm = 1 AND COALESCE(c.is_group, 0) = 0 THEN 1 ELSE 0 END) AS dm,
-      SUM(CASE WHEN c.is_dm = 1 AND c.is_group = 1 THEN 1 ELSE 0 END) AS groupDm,
-      MIN(m.created_at) AS firstAt, MAX(m.created_at) AS lastAt
+      SUM(CASE WHEN c.is_dm = 1 AND c.is_group = 1 THEN 1 ELSE 0 END) AS "groupDm",
+      MIN(m.created_at) AS "firstAt", MAX(m.created_at) AS "lastAt"
     FROM messages m JOIN channels c ON c.id = m.channel_id
     WHERE m.user_id = ? AND ${COUNTED} AND NOT (${SELF_DM})${serverOnly ? ' AND c.is_dm = 0' : ''}
   `).get(userId);
@@ -47,35 +52,40 @@ function memberStats(db, userId, { serverOnly = false } = {}) {
     total: Object.values(counts).reduce((a, b) => a + b, 0),
     firstAt: utcStamp(row.firstAt) || null, lastAt: utcStamp(row.lastAt) || null,
   };
-}
+});
 
-// '+90 minutes' / '-300 minutes', as SQLite's date modifiers take them.
-const shift = (minutes) => `${minutes >= 0 ? '+' : ''}${minutes} minutes`;
+// A message's local date and hour, each taking the offset in minutes.
+const LOCAL_TIME = {
+  sqlite: `date(m.created_at, ? || ' minutes') AS d, CAST(strftime('%H', m.created_at, ? || ' minutes') AS INTEGER) AS h`,
+  postgres: `to_char(m.created_at + CAST(? AS INTEGER) * INTERVAL '1 minute', 'YYYY-MM-DD') AS d,
+        CAST(EXTRACT(HOUR FROM m.created_at + CAST(? AS INTEGER) * INTERVAL '1 minute') AS INTEGER) AS h`,
+};
+const DAY_MS = 86400000;
 
 // channelIds: the server channels to count. Gives null when the options are
 // out of range, so the caller can say so.
-function activity(db, channelIds, { days = 30, utcOffsetMinutes = 0 } = {}) {
+const activity = onEither(function* (db, channelIds, { days = 30, utcOffsetMinutes = 0 } = {}) {
   if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) return null;
   if (!Number.isInteger(utcOffsetMinutes) || utcOffsetMinutes < MIN_OFFSET || utcOffsetMinutes > MAX_OFFSET) return null;
 
-  // Local midnight `days - 1` days ago, as a UTC time to compare against.
-  const local = shift(utcOffsetMinutes);
-  const since = db.prepare('SELECT datetime(date(\'now\', ?, ?), ?) AS t')
-    .get(local, `-${days - 1} days`, shift(-utcOffsetMinutes)).t;
-  const today = db.prepare("SELECT date('now', ?) AS d").get(local).d;
+  // The asker's days as UTC midnights, and the moment the first one starts
+  // for them, as stored times are written.
+  const today = Math.floor((Date.now() + utcOffsetMinutes * 60000) / DAY_MS) * DAY_MS;
+  const first = today - (days - 1) * DAY_MS;
+  const since = new Date(first - utcOffsetMinutes * 60000).toISOString().slice(0, 19).replace('T', ' ');
 
   const byDate = new Map();
   const byHour = new Array(24).fill(0);
   if (channelIds.length) {
     // One channel at a time, so each count walks the (channel, time) index.
     const q = db.prepare(`
-      SELECT date(m.created_at, ?) AS d, CAST(strftime('%H', m.created_at, ?) AS INTEGER) AS h, COUNT(*) AS n
+      SELECT ${LOCAL_TIME[db.kind === 'postgres' ? 'postgres' : 'sqlite']}, COUNT(*) AS n
       FROM messages m
       WHERE m.channel_id = ? AND m.created_at >= ? AND ${COUNTED}
       GROUP BY d, h
     `);
     for (const id of channelIds) {
-      for (const r of q.all(local, local, id, since)) {
+      for (const r of yield q.all(utcOffsetMinutes, utcOffsetMinutes, id, since)) {
         byDate.set(r.d, (byDate.get(r.d) || 0) + r.n);
         byHour[r.h] += r.n;
       }
@@ -84,12 +94,11 @@ function activity(db, channelIds, { days = 30, utcOffsetMinutes = 0 } = {}) {
 
   // Every day in the range, quiet ones as 0, oldest first.
   const byDay = [];
-  const end = new Date(`${today}T00:00:00Z`);
-  for (let i = days - 1; i >= 0; i--) {
-    const date = new Date(end.getTime() - i * 86400000).toISOString().slice(0, 10);
+  for (let day = first; day <= today; day += DAY_MS) {
+    const date = new Date(day).toISOString().slice(0, 10);
     byDay.push({ date, count: byDate.get(date) || 0 });
   }
   return { days, utcOffsetMinutes, total: byHour.reduce((a, b) => a + b, 0), byDay, byHour };
-}
+});
 
 module.exports = { memberStats, activity, MAX_DAYS };

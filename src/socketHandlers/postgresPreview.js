@@ -48,6 +48,8 @@ const { notifyExpiry } = require('./channelManagement');
 const registerChannelStructure = require('./channelStructure');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
+const registerBlockedNames = require('./blockedNames');
+const registerMessageStats = require('./messageStats');
 const { timeoutNotices } = require('../staffTimeoutNotice');
 const createReadPositions = require('../db/readPositions');
 const registerCalendar = require('./calendar');
@@ -428,6 +430,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     }, on);
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
+    registerBlockedNames(socket, { db, logAudit }, on);
+    registerMessageStats(socket, { db, postingChecks: posting.postingChecks }, on);
     registerForumVotes(socket, forumVotes, on);
     registerForumUnread(socket, { io, db }, on);
     registerForumTopics(socket, { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks }, on);

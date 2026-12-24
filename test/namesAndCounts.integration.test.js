@@ -161,6 +161,16 @@ onBothServers('message counts: your own, and for staff only what they can read',
     }
   });
 
+  await t.test('a permission check that fails refuses', async () => {
+    await db.prepare('ALTER TABLE role_permissions RENAME TO role_permissions_away').run();
+    try {
+      assert.deepEqual(await ask(staff, 'get-member-message-stats', { userId: bob.id }), denied);
+      assert.deepEqual(await ask(staff, 'get-message-activity', {}), denied);
+    } finally {
+      await db.prepare('ALTER TABLE role_permissions_away RENAME TO role_permissions').run();
+    }
+  });
+
   await t.test('activity covers the channels the asker can read', async () => {
     const all = await ask(admin, 'get-message-activity');
     assert.equal(all.days, 30);
@@ -203,6 +213,10 @@ onBothServers('message counts: your own, and for staff only what they can read',
     const first = await ask(admin, 'get-message-activity', { days: 4, channelCode: 'c0a00001' });
     assert.deepEqual([first.total, first.byDay[0]], [2, { date: day(at(3, 0)), count: 2 }]);
     assert.equal((await ask(admin, 'get-message-activity', { days: 3, channelCode: 'c0a00001' })).total, 0);
+    // Two hours ahead both messages are on the next day, though in UTC they were sent before it began.
+    const lastDay = Math.floor((Date.now() + 120 * 60000) / DAY) * DAY;
+    const ahead = await ask(admin, 'get-message-activity', { days: (lastDay - at(2, 0)) / DAY + 1, utcOffsetMinutes: 120, channelCode: 'c0a00001' });
+    assert.deepEqual([ahead.total, ahead.byDay[0]], [2, { date: day(at(2, 0)), count: 2 }]);
   });
 
   await t.test('numbers out of range are refused, and so is asking again and again', async () => {
