@@ -16,7 +16,7 @@
 // Both answer directly on SQLite and with a promise on PostgreSQL.
 
 const { utcStamp } = require('./socketHandlers/helpers');
-const { runSync, runAsync } = require('./db/transactionSteps');
+const onEither = require('./db/onEither');
 
 const COUNTED = "m.user_id IS NOT NULL AND COALESCE(m.is_webhook, 0) = 0 AND COALESCE(m.type, 'user') = 'user'";
 const SELF_DM = 'c.is_dm = 1 AND COALESCE(c.is_group, 0) = 0 AND COALESCE(c.is_self_dm, 0) = 1';
@@ -24,8 +24,6 @@ const SELF_DM = 'c.is_dm = 1 AND COALESCE(c.is_group, 0) = 0 AND COALESCE(c.is_s
 const MAX_DAYS = 365;
 const MIN_OFFSET = -720;
 const MAX_OFFSET = 840;
-
-const onEither = work => (db, ...args) => (db.kind === 'postgres' ? runAsync : runSync)(work(db, ...args));
 
 // serverOnly leaves DMs and group DMs out of the counts and the dates.
 const memberStats = onEither(function* (db, userId, { serverOnly = false } = {}) {
