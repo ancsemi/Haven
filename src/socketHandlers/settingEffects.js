@@ -35,11 +35,7 @@ function createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onRe
   // sit stale and quietly allow something the admin has just blocked.
   function broadcastLinkPolicy() {
     try {
-      const s = automod.settings();
-      const payload = automod.enabled()
-        ? Object.assign(automod.policy(), { enabled: true, scanDms: s.automod_scan_dms === 'true' })
-        : { enabled: false, mode: 'off', allow: [], deny: [], scanDms: false };
-      io.except('bot-sockets').emit('link-policy', payload);
+      io.except('bot-sockets').emit('link-policy', automod.linkPolicy());
     } catch (err) {
       // Clients would keep enforcing the old link policy until they reconnect.
       console.error('link policy broadcast failed:', err.message);
