@@ -574,18 +574,12 @@ module.exports = function register(socket, ctx) {
         if (blocked) return socket.emit('error-msg', blocked);
       }
       try {
-        const conflict = db.prepare(`
-          SELECT id FROM users
-          WHERE id != ?
-            AND (LOWER(display_name) = LOWER(?)
-                 OR (display_name IS NULL AND LOWER(username) = LOWER(?)))
-          LIMIT 1
-        `).get(targetId, raw, raw);
-        if (conflict) {
+        if (profile.conflictingDisplayName(db, targetId, raw)) {
           return socket.emit('error-msg', 'That display name is already taken on this server');
         }
       } catch (err) {
         console.error('Display name conflict check failed:', err);
+        return socket.emit('error-msg', 'Failed to update display name');
       }
       newName = raw;
       newDisplayCol = raw;
