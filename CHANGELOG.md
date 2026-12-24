@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- In Settings, a page picked during a search keeps its list of sections after the search is cleared.
 - The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
 - The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.
 - "Open DMs in fullscreen" (Settings > Chat) now applies to every way of opening a DM: the Message button, right-click > Message and DM links, not only a click in the sidebar (#6037).
