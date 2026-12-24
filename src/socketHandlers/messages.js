@@ -5,13 +5,13 @@ const { nsfwAllowed } = require('../messageNsfw');
 const { pollVotesView } = require('../polls');
 const { deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
+const registerMessageMarks = require('./messageMarks');
 const registerForumTopics = require('./forumTopics');
 const topicCohostEvents = require('./topicCohosts');
 const topicCohosts = require('../topicCohosts');
 const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
 const { getActiveTokenizer, minQueryChars, buildMatchQuery } = require('../searchIndex');
 const selfDestruct = require('../selfDestruct');
-const { isUsableEmoji } = require('../builtinEmojis');
 const { applyTagsToMessage, applyTagsToFiles, fileTags, messageTags, setMessageTags, normalizeTagName, escapeLike, extractUploadPath, extractUploadPaths, effectiveLimits } = require('../uploadTags');
 const { votesFor, pieceVotesFor } = require('../forumVotes');
 const forumBlog = require('../forumBlog');
@@ -24,12 +24,11 @@ const protectedMessages = require('../protectedMessages');
 const mediaGroup = require('../mediaGroup');
 const { sizeCeiling, sizeRefusal, isGroupEnvelope, isPairEnvelope, editNeedsOriginalImage } = require('../messageLimits');
 const { REPLY_CONTEXT_SELECT, insertMessage, getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
-const { addReaction, removeReaction, reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
+const { reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
 const { threadParent, threadMessages, threadReplyContexts, insertThreadReply, threadSummaries,
         channelThreads, formatChannelThreads, formatThreadParent, formatThreadMessage } = require('../db/messageThreads');
 const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
-        ownDeleteOverride, deleteMessage, findPin, countPins, insertPin, deletePin, clearDestructAt,
-        setProtection, listPins, formatPins } = require('../db/messageManagement');
+        ownDeleteOverride, deleteMessage, deletePin } = require('../db/messageManagement');
 const { takeSilent } = require('../silentMessages');
 const botComponents = require('../botComponents');
 const { botIds } = require('../botAccounts');
@@ -52,18 +51,6 @@ module.exports = function register(socket, ctx) {
   // Who deleted, for bots that hear of deletes (src/messageLog.js).
   const actingPerson = () => ({ id: socket.user.id, username: socket.user.username, displayName: socket.user.displayName });
   const readPositions = createReadPositions(db);
-  // A moderator acting on a message in a channel goes on the audit log, with
-  // the channel and whose message it was. DMs are left out: what happens in
-  // a conversation is its two people's business.
-  const auditMessage = (action, messageId, channelId, extra = {}) => {
-    if (typeof logAudit !== 'function') return;
-    const ch = db.prepare('SELECT name, is_dm FROM channels WHERE id = ?').get(channelId);
-    if (!ch || ch.is_dm) return;
-    const author = db.prepare('SELECT u.id, COALESCE(u.display_name, u.username) AS name FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?').get(messageId);
-    logAudit({ actor: socket.user, action,
-      target_type: 'message', target_id: messageId, target_name: author ? author.name : null,
-      details: { channel: ch.name, ...extra } });
-  };
   const { youngAccountWait, refuseYoungAccount } = require('./postingWait')(socket, ctx);
   // The upload tags this person may use in a channel: those not limited to a
   // role, and those limited to one they hold there (src/uploadTagRoles.js).
@@ -102,14 +89,6 @@ module.exports = function register(socket, ctx) {
     if (now - last < waitMs) return `Slow mode: wait ${Math.ceil((waitMs - (now - last)) / 1000)}s before sending another message`;
     slowModeTracker.set(key, now);
     return null;
-  }
-
-  // In a DM only its members; elsewhere the admin, or someone the gate lets in.
-  function canTouchChannel(channelId) {
-    const ch = db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(channelId);
-    if (!ch) return false;
-    if (socket.user.isAdmin && !ch.is_dm) return true;
-    return hasChannelAccess(channelId);
   }
 
   function hasChannelAccess(channelId) {
@@ -2501,268 +2480,8 @@ module.exports = function register(socket, ctx) {
     cb({ success: true, moved: result.moved.length, brought: result.brought.length, kept: result.kept.length });
   });
 
-  // ── Pin / Unpin message ─────────────────────────────────
-  socket.on('pin-message', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!isInt(data.messageId)) return;
-
-    const code = socket.currentChannel;
-    const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
-      return socket.emit('error-msg', 'You don\'t have permission to pin messages');
-    }
-
-    if (!channel) return;
-    // currentChannel is where the person last was, not proof they still
-    // reach it: a gate, a role or going private can have taken it away.
-    if (!canTouchChannel(channel.id)) return;
-
-    const msg = messageForAction(db, channel.id, data.messageId);
-    if (!msg) return socket.emit('error-msg', 'Message not found');
-
-    const existing = findPin(db, data.messageId);
-    if (existing) return socket.emit('error-msg', 'Message is already pinned');
-
-    const pinCount = countPins(db, channel.id);
-    if (pinCount.cnt >= 50) {
-      return socket.emit('error-msg', 'Channel has reached the 50-pin limit');
-    }
-
-    try {
-      insertPin(db, data.messageId, channel.id, socket.user.id);
-      auditMessage('message_pin', data.messageId, channel.id);
-      // Pinning keeps a self-destructing message, as it keeps one from
-      // auto-cleanup: the timer is dropped.
-      if (msg.destruct_at) {
-        clearDestructAt(db, msg.id);
-        selfDestruct.forget(msg.destruct_at);
-      }
-    } catch (err) {
-      console.error('Pin message error:', err);
-      return socket.emit('error-msg', 'Failed to pin message');
-    }
-
-    io.to(`channel:${code}`).emit('message-pinned', {
-      channelCode: code,
-      messageId: data.messageId,
-      pinnedBy: socket.user.displayName
-    });
-  });
-
-  socket.on('unpin-message', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!isInt(data.messageId)) return;
-
-    const code = socket.currentChannel;
-    const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
-      return socket.emit('error-msg', 'You don\'t have permission to unpin messages');
-    }
-
-    if (!channel) return;
-    // currentChannel is where the person last was, not proof they still
-    // reach it: a gate, a role or going private can have taken it away.
-    if (!canTouchChannel(channel.id)) return;
-
-    const pin = findPin(db, data.messageId);
-    if (!pin || pin.channel_id !== channel.id) return socket.emit('error-msg', 'Message is not pinned');
-
-    try {
-      deletePin(db, data.messageId);
-      auditMessage('message_unpin', data.messageId, channel.id);
-    } catch (err) {
-      console.error('Unpin message error:', err);
-      return socket.emit('error-msg', 'Failed to unpin message');
-    }
-
-    io.to(`channel:${code}`).emit('message-unpinned', {
-      channelCode: code,
-      messageId: data.messageId
-    });
-  });
-
-  // ── Archive / Unarchive message ─────────────────────────
-  socket.on('archive-message', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!isInt(data.messageId)) return;
-
-    const code = socket.currentChannel;
-    const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
-      return socket.emit('error-msg', 'You don\'t have permission to archive messages');
-    }
-
-    if (!channel) return;
-    // currentChannel is where the person last was, not proof they still
-    // reach it: a gate, a role or going private can have taken it away.
-    if (!canTouchChannel(channel.id)) return;
-
-    const msg = messageForAction(db, channel.id, data.messageId);
-    if (!msg) return socket.emit('error-msg', 'Message not found');
-    if (msg.is_archived) return socket.emit('error-msg', 'Message is already archived');
-
-    try {
-      // A protected message is kept: its self-destruct and burn-after-read
-      // timers stop, the same as auto-cleanup and self-purge leave it alone.
-      setProtection(db, data.messageId, true);
-      auditMessage('message_protect', data.messageId, channel.id);
-      if (msg.destruct_at) selfDestruct.forget(msg.destruct_at);
-    } catch (err) {
-      console.error('Archive message error:', err);
-      return socket.emit('error-msg', 'Failed to archive message');
-    }
-
-    io.to(`channel:${code}`).emit('message-archived', {
-      channelCode: code,
-      messageId: data.messageId,
-      archivedBy: socket.user.displayName
-    });
-  });
-
-  socket.on('unarchive-message', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!isInt(data.messageId)) return;
-
-    const code = socket.currentChannel;
-    const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
-      return socket.emit('error-msg', 'You don\'t have permission to unarchive messages');
-    }
-
-    if (!channel) return;
-    // currentChannel is where the person last was, not proof they still
-    // reach it: a gate, a role or going private can have taken it away.
-    if (!canTouchChannel(channel.id)) return;
-
-    const msg = messageForAction(db, channel.id, data.messageId);
-    if (!msg) return socket.emit('error-msg', 'Message not found');
-    if (!msg.is_archived) return socket.emit('error-msg', 'Message is not archived');
-
-    try {
-      setProtection(db, data.messageId, false);
-      auditMessage('message_unprotect', data.messageId, channel.id);
-    } catch (err) {
-      console.error('Unarchive message error:', err);
-      return socket.emit('error-msg', 'Failed to unarchive message');
-    }
-
-    io.to(`channel:${code}`).emit('message-unarchived', {
-      channelCode: code,
-      messageId: data.messageId
-    });
-  });
-
-  // ── Get pinned messages ─────────────────────────────────
-  socket.on('get-pinned-messages', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const channel = messageChannel(db, code);
-    if (!channel) return;
-
-    const member = hasChannelAccess(channel.id);
-    if (!member) return;
-
-    const pins = listPins(db, channel.id, groupHistoryFloor(db, channel, socket.user.id));
-    socket.emit('pinned-messages', { channelCode: code, pins: formatPins(pins) });
-  });
-
-  // ── Reactions ───────────────────────────────────────────
-  socket.on('add-reaction', (data) => {
-    try {
-      if (!data || typeof data !== 'object') return;
-      if (!isInt(data.messageId) || !isString(data.emoji, 1, 70)) return;
-      const reactMute = activeMuteNotice(socket.user.id);
-      if (reactMute) return socket.emit('error-msg', reactMute);
-
-      // A Unicode emoji, or :name: for one of Haven's own or the server's custom ones.
-      if (!isUsableEmoji(db, data.emoji)) return;
-
-      // Look up the channel from the message itself, not socket.currentChannel.
-      // Reactions can be triggered from the DM PiP while the user's main pane
-      // (and therefore socket.currentChannel) is a completely different
-      // channel. Using socket.currentChannel made the reaction silently
-      // fail because the message wouldn't be found in that channel. (#bug-#4)
-      const msg = db.prepare(
-        'SELECT m.id, c.code, c.id as channel_id, c.is_dm, c.reactions_enabled FROM messages m JOIN channels c ON m.channel_id = c.id WHERE m.id = ?'
-      ).get(data.messageId);
-      if (!msg) return;
-      const code = msg.code;
-      if (!msg.is_dm) {
-        const reactMute = activeMuteNotice(socket.user.id);
-        if (reactMute) return socket.emit('error-msg', reactMute);
-      }
-
-      // Verify membership of the channel the message lives in. Being the
-      // admin is no key to other people's DMs.
-      const member = hasChannelAccess(msg.channel_id);
-      if (!member && (!socket.user.isAdmin || msg.is_dm)) return;
-      if (msg.reactions_enabled === 0) {
-        return socket.emit('error-msg', 'Reactions are disabled in this channel');
-      }
-
-      addReaction(db, data.messageId, socket.user.id, data.emoji);
-      ctx.applySelfRoleReaction?.(socket, data.messageId, data.emoji, true);
-      // On a message Ferry carried, the Discord copy gets the bot's reaction.
-      ctx.ferryReactionChanged?.({ messageId: data.messageId, channelId: msg.channel_id, emoji: data.emoji, added: true });
-
-      const reactions = ferryReactions.listFor(db, data.messageId);
-
-      io.to(`channel:${code}`).emit('reactions-updated', {
-        channelCode: code,
-        messageId: data.messageId,
-        reactions
-      });
-      ctx.emitRolePickers?.(code, data.messageId);
-
-      // Webhook event: reaction-added (3.13.0)
-      try {
-        fireWebhookEvent?.(msg.channel_id, code, 'reaction-added', {
-          messageId: data.messageId,
-          emoji: data.emoji,
-          author: { id: socket.user.id, username: socket.user.displayName }
-        });
-      } catch { /* fireWebhookEvent catches and logs its own errors; this only guards the call */ }
-    } catch (err) {
-      console.error('add-reaction error:', err.message);
-    }
-  });
-
-  socket.on('remove-reaction', (data) => {
-    try {
-      if (!data || typeof data !== 'object') return;
-      if (!isInt(data.messageId) || !isString(data.emoji, 1, 70)) return;
-
-      // Look up the channel from the message (see add-reaction comment).
-      const msgRow = db.prepare(
-        'SELECT m.id, c.code, c.id as channel_id, c.is_dm, c.reactions_enabled FROM messages m JOIN channels c ON m.channel_id = c.id WHERE m.id = ?'
-      ).get(data.messageId);
-      if (!msgRow) return;
-      const code = msgRow.code;
-
-      const member = hasChannelAccess(msgRow.channel_id);
-      if (!member && (!socket.user.isAdmin || msgRow.is_dm)) return;
-      if (msgRow.reactions_enabled === 0) {
-        return socket.emit('error-msg', 'Reactions are disabled in this channel');
-      }
-
-      removeReaction(db, data.messageId, socket.user.id, data.emoji);
-      ctx.applySelfRoleReaction?.(socket, data.messageId, data.emoji, false);
-      ctx.ferryReactionChanged?.({ messageId: data.messageId, channelId: msgRow.channel_id, emoji: data.emoji, added: false });
-
-      const reactions = ferryReactions.listFor(db, data.messageId);
-
-      io.to(`channel:${code}`).emit('reactions-updated', {
-        channelCode: code,
-        messageId: data.messageId,
-        reactions
-      });
-      ctx.emitRolePickers?.(code, data.messageId);
-    } catch (err) {
-      console.error('remove-reaction error:', err.message);
-    }
-  });
+  // ── Pins, protection and reactions ──────────────────────
+  registerMessageMarks(socket, ctx);
 
   // ── Polls ───────────────────────────────────────────────
   // The checks the shared handlers make before posting, with this socket's
