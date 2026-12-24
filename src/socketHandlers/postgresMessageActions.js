@@ -1,13 +1,10 @@
 'use strict';
 
-const { isUsableEmoji } = require('../builtinEmojis');
 const mediaGroup = require('../mediaGroup');
 const { looksEncrypted, isGroupEnvelope, sizeCeiling, sizeRefusal, editNeedsOriginalImage } = require('../messageLimits');
 const { getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
-const { addReaction, removeReaction, listReactions } = require('../db/messageReactions');
 const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
-        ownDeleteOverride, deleteMessage, findPin, countPins, insertPin, deletePin, clearDestructAt,
-        setProtection, listPins, formatPins } = require('../db/messageManagement');
+        ownDeleteOverride, deleteMessage } = require('../db/messageManagement');
 const protectedMessages = require('../protectedMessages');
 const createPermissions = require('./asyncPermissions');
 const { editChannelCode, isString, sanitizeText, utcStamp } = require('./helpers');
@@ -16,14 +13,12 @@ const { pingSafe } = require('./polls');
 
 const unavailable = 'This message feature is not available on this server yet';
 
-async function lockChannel(tx, user, code, messageId, { pinning = false, requireMember = false } = {}) {
-  // Reactions identify their channel by message id. An explicit channel also
-  // lets a repeat delete confirm a missing message after checking access.
-  // Pin writes take the stronger lock before counting, even for different
-  // messages in the same channel.
-  const channel = await messageChannel(tx, code, { messageId, pinning });
+async function lockChannel(tx, user, code, messageId) {
+  // Finding the channel first lets a repeat delete confirm a missing message
+  // after checking access.
+  const channel = await messageChannel(tx, code, { messageId });
   if (!channel) return;
-  if (requireMember || !user.isAdmin || channel.is_dm) {
+  if (!user.isAdmin || channel.is_dm) {
     const member = await messageChannelMember(tx, channel.id, user.id);
     if (!member) throw new Error('Not a member of this channel');
   }
@@ -64,13 +59,13 @@ async function auditMessage(db, user, channel, messageId, { action, targetName }
 function createPostgresMessageActions(io, db, channelMembers) {
   const pending = new Map();
 
-  async function changeMessage(socket, messageId, code, apply, { pinning = false } = {}) {
+  async function changeMessage(socket, messageId, code, apply) {
     // Keep broadcasts for the same message in write order across sockets.
     // The database locks still protect the writes from other connections.
     const previous = pending.get(messageId) || Promise.resolve();
     const current = previous.catch(() => { /* the earlier request reports its own failure */ }).then(async () => {
       const result = await db.withTransaction(async tx => {
-        const target = await lockChannel(tx, socket.user, code, messageId, { pinning });
+        const target = await lockChannel(tx, socket.user, code, messageId);
         if (!target) return;
         const payload = await apply(tx, target);
         if (!payload) return;
@@ -164,25 +159,6 @@ function createPostgresMessageActions(io, db, channelMembers) {
     });
   }
 
-  async function react(socket, data, added) {
-    if (!Number.isSafeInteger(data?.messageId) || data.messageId <= 0 || !isString(data.emoji, 1, 70)) return;
-    const userId = socket.user.id;
-    return changeMessage(socket, data.messageId, null, async (tx, { channel }) => {
-      if (!await lockMessage(tx, channel.id, data.messageId)) return;
-      if (channel.reactions_enabled === 0) throw new Error('Reactions are disabled in this channel');
-      if (added) {
-        const mute = muteNotice(await getActiveMute(tx, userId));
-        if (mute) throw new Error(mute);
-        if (!await isUsableEmoji(tx, data.emoji)) return;
-        await addReaction(tx, data.messageId, userId, data.emoji);
-      } else {
-        await removeReaction(tx, data.messageId, userId, data.emoji);
-      }
-      const reactions = await listReactions(tx, data.messageId);
-      return { event: 'reactions-updated', reactions };
-    });
-  }
-
   async function remove(socket, data) {
     if (!Number.isSafeInteger(data?.messageId) || data.messageId <= 0) return;
     const code = editChannelCode(data.channelCode, socket.currentChannel);
@@ -225,64 +201,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
     });
   }
 
-  async function pin(socket, data, pinned) {
-    const code = socket.currentChannel;
-    if (!code || !Number.isSafeInteger(data?.messageId) || data.messageId <= 0) return;
-    const user = socket.user;
-    return changeMessage(socket, data.messageId, code, async (tx, { channel, permissions }) => {
-      if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'pin_message', channel.id)) {
-        throw new Error(`You don't have permission to ${pinned ? 'pin' : 'unpin'} messages`);
-      }
-      const message = await lockMessage(tx, channel.id, data.messageId, { historyOnly: false });
-      if (!message) throw new Error(pinned ? 'Message not found' : 'Message is not pinned');
-      const existing = await findPin(tx, message.id);
-      if (!pinned) {
-        if (!existing || existing.channel_id !== channel.id) throw new Error('Message is not pinned');
-        await deletePin(tx, message.id);
-        return { event: 'message-unpinned', audit: await messageAudit(tx, channel, message, 'message_unpin') };
-      }
-      if (message.burn_seconds > 0) throw new Error(unavailable);
-      if (existing) throw new Error('Message is already pinned');
-      if ((await countPins(tx, channel.id)).cnt >= 50) throw new Error('Channel has reached the 50-pin limit');
-      await insertPin(tx, message.id, channel.id, user.id);
-      // Pinning keeps a self-destructing message, so its timer is dropped.
-      if (message.destruct_at) await clearDestructAt(tx, message.id);
-      const audit = await messageAudit(tx, channel, message, 'message_pin');
-      return { event: 'message-pinned', pinnedBy: user.displayName, audit };
-    }, { pinning: true });
-  }
-
-  async function protect(socket, data, archived) {
-    const code = socket.currentChannel;
-    if (!code || !Number.isSafeInteger(data?.messageId) || data.messageId <= 0) return;
-    const user = socket.user;
-    return changeMessage(socket, data.messageId, code, async (tx, { channel, permissions }) => {
-      if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'archive_messages', channel.id)) {
-        throw new Error(`You don't have permission to ${archived ? 'archive' : 'unarchive'} messages`);
-      }
-      const message = await lockMessage(tx, channel.id, data.messageId, { historyOnly: false });
-      if (!message) throw new Error('Message not found');
-      if (!!message.is_archived === archived) throw new Error(archived ? 'Message is already archived' : 'Message is not archived');
-      await setProtection(tx, message.id, archived);
-      const audit = await messageAudit(tx, channel, message, archived ? 'message_protect' : 'message_unprotect');
-      if (archived) {
-        return { event: 'message-archived', archivedBy: user.displayName, audit };
-      }
-      return { event: 'message-unarchived', audit };
-    });
-  }
-
-  async function getPins(socket, data) {
-    const code = typeof data?.code === 'string' ? data.code.trim() : '';
-    if (!/^[a-f0-9]{8}$/i.test(code)) return;
-    const pins = await db.withTransaction(async tx => {
-      const target = await lockChannel(tx, socket.user, code, null, { requireMember: true });
-      if (target) return listPins(tx, target.channel.id, 0);
-    });
-    if (pins) socket.emit('pinned-messages', { channelCode: code, pins: formatPins(pins) });
-  }
-
-  return { edit, react, remove, pin, protect, getPins };
+  return { edit, remove, pending };
 }
 
 module.exports = { createPostgresMessageActions };

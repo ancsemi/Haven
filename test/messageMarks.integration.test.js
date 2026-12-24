@@ -139,7 +139,9 @@ onBothServers('pins and protection', async (t, server) => {
       assert.deepEqual(got.filter(([name]) => name !== 'error-msg'), [], event);
       assert.deepEqual((await heard([own, away], MARK_EVENTS, away, event, { messageId: id })).filter(([name]) => name !== 'error-msg'), []);
     }
-    for (const [client, target] of [[away, code], [gone, left.code]]) {
+    // Reading the list takes being in the channel, for the admin too.
+    const admin = await connect((await account('Chief', { isAdmin: true })).token);
+    for (const [client, target] of [[away, code], [gone, left.code], [admin, left.code]]) {
       assert.deepEqual((await heard([client], ['pinned-messages'], client, 'get-pinned-messages', { code: target })), []);
     }
     for (const message of [id, there]) {
