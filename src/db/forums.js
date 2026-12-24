@@ -1,7 +1,6 @@
 'use strict';
 
-// Forum queries: votes and topic mutes for both backends, the rest for the
-// PostgreSQL preview (socketHandlers/postgresForum.js).
+// Forum queries for both backends.
 // Each helper is one statement and runs on either backend: on SQLite it
 // returns the result, on PostgreSQL a promise of it, as in messageReactions.js.
 
@@ -38,28 +37,23 @@ function messagePlace(db, messageId) {
 }
 
 // t is the reply, p the topic: is t part of the blog post (src/forumBlog.js)?
-// The same rule as forumBlog's PART_SQL, which uses SQLite's IS for a
-// null-safe equals.
-function blogPart(db) {
-  const same = db.kind === 'postgres' ? 'IS NOT DISTINCT FROM' : 'IS';
-  return `(p.user_id IS NOT NULL AND t.user_id ${same} p.user_id
+// Never NULL, so NOT of it is exactly the comments.
+const BLOG_PART = `(p.user_id IS NOT NULL AND t.user_id IS NOT DISTINCT FROM p.user_id
       AND COALESCE(t.is_webhook, 0) = 0 AND COALESCE(t.blog_comment, 0) = 0)`;
-}
 
 function isBlogPart(db, messageId) {
   return db.prepare(`SELECT 1 FROM messages t JOIN messages p ON p.id = t.thread_id
-    WHERE t.id = ? AND ${blogPart(db)}`).get(messageId);
+    WHERE t.id = ? AND ${BLOG_PART}`).get(messageId);
 }
 
-// The replies in a topic that are part of its blog post, as forumBlog.js
-// partIdsOf().
+// The replies in a topic that are part of its blog post.
 function blogPartIds(db, topicId) {
   return db.prepare(`SELECT t.id FROM messages t JOIN messages p ON p.id = t.thread_id
-    WHERE t.thread_id = ? AND ${blogPart(db)}`).all(topicId);
+    WHERE t.thread_id = ? AND ${BLOG_PART}`).all(topicId);
 }
 
 function blogSettings(db, channelId) {
-  return db.prepare('SELECT forum_blog, forum_blog_pics_only FROM channels WHERE id = ?').get(channelId);
+  return db.prepare('SELECT is_forum, is_dm, forum_blog, forum_blog_pics_only FROM channels WHERE id = ?').get(channelId);
 }
 
 // The forum a top-level message (a topic) lives in, or nothing for a reply.
@@ -94,8 +88,8 @@ function unmuteTopic(db, userId, topicId) {
   return db.prepare('DELETE FROM forum_topic_mutes WHERE user_id = ? AND topic_id = ?').run(userId, topicId);
 }
 
-// Topic lists, as forumHistory() in socketHandlers/messages.js. A topic's
-// activity is its newest reply, or the topic itself; its score is likes
+// Topic lists. A topic's activity is its newest reply, or the topic itself,
+// so a reply brings an old topic back to the newest end; its score is likes
 // minus dislikes. CAST keeps the score an integer: PostgreSQL sums a BIGINT
 // column into NUMERIC.
 const ACTIVITY = 'COALESCE((SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id), m.created_at)';
@@ -115,11 +109,14 @@ function tagFilter(db, tags, mode) {
   return { sql: ` AND (${tags.map(() => one).join(mode === 'all' ? ' AND ' : ' OR ')})`, params: tags };
 }
 
-// The forum's topics this viewer may read, with the same history rules as
-// the preview's other channels: no self-destructing or burning messages,
-// and the membership check inside the query.
-function topicRows(db, channelId, viewer, list) {
-  const tag = tagFilter(db, list.tags, list.tagMode);
+// The forum's topics. PostgreSQL adds the history rules of the preview's
+// other channels: no self-destructing or burning messages, and the membership
+// check inside the query, since it runs after the caller's own check.
+function topicRows(db, channelId, viewer, { tags, tagMode }) {
+  const tag = tagFilter(db, tags, tagMode);
+  const pg = db.kind === 'postgres';
+  const history = pg ? `AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
+        AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.user_id = ?))` : '';
   return {
     sql: `SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar,
         m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id,
@@ -131,29 +128,33 @@ function topicRows(db, channelId, viewer, list) {
         CASE WHEN m.type = 'welcome' THEN u.username END AS "welcomeName",
         ${ACTIVITY} AS activity_at, ${SCORE} AS score
       FROM messages m LEFT JOIN users u ON m.user_id = u.id
-      WHERE m.channel_id = ? AND m.thread_id IS NULL
-        AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
-        AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.user_id = ?))${tag.sql}`,
-    params: [channelId, viewer.all ? 1 : 0, viewer.userId, ...tag.params],
+      WHERE m.channel_id = ? AND m.thread_id IS NULL ${history}${tag.sql}`,
+    params: [channelId, ...(pg ? [viewer.all ? 1 : 0, viewer.userId] : []), ...tag.params],
   };
 }
 
-// One page of topics in the chosen order, newest first, or oldest first
-// after a cursor. A cursor is a topic id, read as that topic's place in the
-// order; one that no longer exists gives an empty page.
-function topicPage(db, channelId, viewer, list) {
+// A topic's place in the chosen order, for a page that starts from it. Read
+// on its own: joined into the page query, SQLite works it out for every topic.
+function topicPlace(db, topicId, sort) {
+  return db.prepare(`SELECT ${sortExpr(sort)} AS place FROM messages m WHERE m.id = ?`).get(topicId);
+}
+
+// One page of topics in the chosen order, newest first, or oldest first after
+// a cursor. cursor is { id, place, newer }, from topicPlace().
+function topicPage(db, channelId, viewer, list, cursor = null) {
   const topics = topicRows(db, channelId, viewer, list);
   const key = sortColumn(list.sort);
-  const cursor = list.before || list.after;
-  if (!cursor) {
-    return db.prepare(`SELECT * FROM (${topics.sql}) topic ORDER BY ${key} DESC, id DESC LIMIT ?`)
-      .all(...topics.params, list.limit);
-  }
-  const [op, dir] = list.before ? ['<', 'DESC'] : ['>', 'ASC'];
-  return db.prepare(`SELECT topic.* FROM (${topics.sql}) topic,
-      (SELECT ${sortExpr(list.sort)} AS k FROM messages m WHERE m.id = ?) cursor_key
-    WHERE topic.${key} ${op} cursor_key.k OR (topic.${key} = cursor_key.k AND topic.id ${op} ?)
-    ORDER BY topic.${key} ${dir}, topic.id ${dir} LIMIT ?`).all(...topics.params, cursor, cursor, list.limit);
+  const [op, dir] = cursor?.newer ? ['>', 'ASC'] : ['<', 'DESC'];
+  return db.prepare(`SELECT * FROM (${topics.sql}) topic
+    ${cursor ? `WHERE ${key} ${op} ? OR (${key} = ? AND id ${op} ?)` : ''}
+    ORDER BY ${key} ${dir}, id ${dir} LIMIT ?`)
+    .all(...topics.params, ...(cursor ? [cursor.place, cursor.place, cursor.id] : []), list.limit);
+}
+
+// One topic, whatever its tags, as a list of one or none.
+function topicById(db, channelId, viewer, topicId) {
+  const topics = topicRows(db, channelId, viewer, { tags: [] });
+  return db.prepare(`SELECT * FROM (${topics.sql}) topic WHERE id = ?`).all(...topics.params, topicId);
 }
 
 // Pinned topics ride on the first page whatever their place in the order.
@@ -167,8 +168,7 @@ function pinnedTopics(db, channelId, viewer, list) {
 
 const marks = ids => ids.map(() => '?').join(',');
 
-// Likes, dislikes and this reader's own vote on each topic, as
-// forumVotes.js votesFor().
+// Likes, dislikes and this reader's own vote on each message that has any.
 function topicVotes(db, userId, ids) {
   return db.prepare(`SELECT message_id, ${TOTALS}, MAX(CASE WHEN user_id = ? THEN value END) AS mine
     FROM forum_votes WHERE message_id IN (${marks(ids)}) GROUP BY message_id`).all(userId, ...ids);
@@ -184,16 +184,15 @@ function topicReads(db, userId, ids) {
     .all(userId, ...ids);
 }
 
-// Replies that are not part of the blog post itself, as forumBlog.js
-// commentCounts().
+// Replies that are not part of the blog post itself.
 function blogCommentCounts(db, ids) {
   return db.prepare(`SELECT t.thread_id, COUNT(*) AS n FROM messages t JOIN messages p ON p.id = t.thread_id
-    WHERE t.thread_id IN (${marks(ids)}) AND NOT ${blogPart(db)}
+    WHERE t.thread_id IN (${marks(ids)}) AND NOT ${BLOG_PART}
     GROUP BY t.thread_id`).all(...ids);
 }
 
 module.exports = {
   voteTotals, saveVote, clearVote,
   voteTarget, messagePlace, isBlogPart, topicChannel, topicForMeta, setTopicMeta, muteTopic, unmuteTopic,
-  blogPartIds, blogSettings, topicPage, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
+  blogPartIds, blogSettings, topicPlace, topicPage, topicById, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
 };

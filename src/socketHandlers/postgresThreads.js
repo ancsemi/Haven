@@ -14,7 +14,9 @@ const { sizeRefusal } = require('../messageLimits');
 const { toReplyContext, utcStamp } = require('./helpers');
 const { postingSettings } = require('./postgresPosting');
 const { isBlogPart } = require('../db/forums');
-const { topicThreadFields, blogMode, blogCommentAllowed, authorComment, blogCommentCount } = require('./postgresForum');
+const { blogMode, commentAllowed, authorComment, threadExtras } = require('../forumBlog');
+const { runAsync } = require('../db/transactionSteps');
+const { topicThreadFields } = require('./forumLists');
 
 function checkThreadChannel(channel) {
   if (channel.is_dm) throw new Error('Threads are not available in DMs');
@@ -36,7 +38,7 @@ function emitThreadRead(io, socket, channelCode, parentId) {
 async function historyThreads(db, channel, userId, messages) {
   if (channel.is_dm || !messages.length) return new Map();
   const threads = await threadSummaries(db, messages.map(message => message.id), channel.id);
-  // Forum topics show an unread dot instead (postgresForum.js decorateTopics).
+  // Forum topics show an unread dot instead (forumLists.js decorateTopics).
   if (channel.is_forum) return threads;
   const roots = messages.filter(message => threads.has(message.id)).map(message => ({ id: message.id, userId: message.user_id }));
   const unread = await threadNotify.newCounts(db, userId, roots, channel.id);
@@ -101,9 +103,9 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       const seen = messages.reduce((latest, message) => Math.max(latest, message.id), 0);
       await advanceThreadRead(tx, socket.user.id, parentId, seen);
       const formatted = messages.map(message => formatThreadMessage(message, replies.get(message.reply_to), reactions.get(message.id)));
-      const forum = channel.is_forum ? await topicThreadFields(tx, channel, parent, socket.user.id, formatted) : {};
       return {
-        parentId, channelCode: channel.code, blog: false, blogPicsOnly: false, closed: false, ...forum,
+        parentId, channelCode: channel.code,
+        ...await runAsync(topicThreadFields(tx, channel, parent, socket.user.id, formatted)),
         ...formatThreadParent(parent),
         messages: formatted,
       };
@@ -159,27 +161,27 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         // Outside a blog, replying to the parent itself is a plain thread
         // reply. In a blog it is a comment on the post's first picture.
         // Keep banners otherwise only for another reply in the same thread.
-        const blog = await blogMode(tx, channel);
+        const blog = await runAsync(blogMode(tx, channel.id));
         let reply;
         if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0) {
           if (data.replyTo !== parentId) reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id);
           else if (blog.on) [reply] = await threadReplyContexts(tx, [parentId], parentId, channel.id);
         }
         const replyTo = reply?.id ?? null;
-        if (blog.picsOnly && !await blogCommentAllowed(tx, parent, user.id, replyTo)) {
+        if (blog.picsOnly && !await runAsync(commentAllowed(tx, parent, { userId: user.id, replyTo }))) {
           throw new Error('In this blog, comments go on a picture: open its comments and write there');
         }
         const slowKey = posting.checkSlowMode(user, channel, level);
         const row = await insertThreadReply(tx, {
           channelId: channel.id, userId: user.id, parentId, content, replyTo, silent: picked.silent ? 1 : 0,
-          blogComment: authorComment(parent, user.id, replyTo, data.asComment),
+          blogComment: authorComment(parent, { userId: user.id, replyTo, asComment: data.asComment }),
         });
         await advanceThreadRead(tx, user.id, parentId, row.lastInsertRowid);
         const summaries = await threadSummaries(tx, [parentId], channel.id);
         const thread = summaries.get(parentId);
         // In a blog the server, not the sender, says whether this is part of
         // the post or a comment, and the topic card counts the comments.
-        if (blog.on) thread.comments = await blogCommentCount(tx, parentId);
+        Object.assign(thread, await runAsync(threadExtras(tx, channel.id, parentId)));
         const members = await channelMembers(tx, channel, permissions);
         const memberIds = new Set(members.map(member => member.id));
         const followers = (await threadNotify.followerIds(tx, parentId, channel.id)).filter(id => memberIds.has(id));

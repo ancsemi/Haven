@@ -23,10 +23,11 @@ const { registerRoleViews } = require('./roleViews');
 const registerChannelSettings = require('./channelSettings');
 const registerChannelFunctions = require('./postgresChannelSettings');
 const registerAdminLists = require('./adminLists');
-const { topicList, forumTopics, decorateTopics } = require('./postgresForum');
+const { topicList, forumTopics, decorateTopics } = require('./forumLists');
 const registerForumVotes = require('./forumVotes');
 const registerForumUnread = require('./forumUnread');
 const registerForumTopics = require('./forumTopics');
+const registerTopicCohosts = require('./topicCohosts');
 const registerReadMarkers = require('./readMarkers');
 const registerPolls = require('./polls');
 const { decoratePolls } = registerPolls;
@@ -49,7 +50,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const presence = createPostgresPresence(io, db, permissions);
   const logAudit = entry => writeAudit(db, entry);
   const posting = createPostgresPosting(io, db, readPositions, channelMembers);
-  const messageActions = createPostgresMessageActions(io, db, channelMembers);
+  const messageActions = createPostgresMessageActions(io, db, channelMembers, roomAudience);
   const threads = createPostgresThreads(io, db, posting, channelMembers);
   const lists = createChannelLists({
     db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
@@ -353,7 +354,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       const before = Number.isInteger(data.before) ? data.before : null;
       const after = Number.isInteger(data.after) ? data.after : null;
       // A forum lists its topics by activity, date or score, filtered by tag.
-      const messages = ch.is_forum ? await forumTopics(db, ch, socket.user, topicList(data)) : await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
+      const messages = ch.is_forum ? await runAsync(forumTopics(db, ch, socket.user, topicList(data))) : await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
         COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') AS username,
         u.avatar, COALESCE(u.avatar_shape, 'circle') AS avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') AS animate_profile,
         CASE WHEN m.type = 'welcome' THEN u.username END AS "welcomeName"
@@ -385,7 +386,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         delete m.animate_profile;
         for (const key of ['created_at', 'edited_at']) if (m[key] && !m[key].endsWith('Z')) m[key] = m[key].replace(' ', 'T') + 'Z';
       }
-      if (ch.is_forum) await decorateTopics(db, ch, socket.user.id, messages);
+      if (ch.is_forum) await runAsync(decorateTopics(db, ch, socket.user, messages));
       await decoratePolls(db, socket.user.id, messages);
       const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
       const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
@@ -407,7 +408,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerModerationReview(socket, moderation, on);
     registerForumVotes(socket, forumVotes, on);
     registerForumUnread(socket, { io, db }, on);
-    registerForumTopics(socket, { io, db, logAudit, postingChecks: posting.postingChecks }, on);
+    registerForumTopics(socket, { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks }, on);
+    registerTopicCohosts(socket, { io, db, roomAudience }, on);
     registerPolls(socket, polls, on);
     registerReadMarkers(socket, { io, db }, on);
     registerBootstrapReads(socket, on);

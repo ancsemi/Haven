@@ -13,6 +13,9 @@ const createPermissions = require('./asyncPermissions');
 const { editChannelCode, isString, sanitizeText, utcStamp } = require('./helpers');
 const { postingSettings, checkText } = require('./postgresPosting');
 const { pingSafe } = require('./polls');
+const { runAsync } = require('../db/transactionSteps');
+const { CHANGED_MEANWHILE, isCohost, creditCohost, setEditor, cohostsFor } = require('../topicCohosts');
+const { cohostNews } = require('./topicCohosts');
 
 const unavailable = 'This message feature is not available on this server yet';
 
@@ -61,7 +64,7 @@ async function auditMessage(db, user, channel, messageId, { action, targetName }
   }
 }
 
-function createPostgresMessageActions(io, db, channelMembers) {
+function createPostgresMessageActions(io, db, channelMembers, roomAudience) {
   const pending = new Map();
 
   async function changeMessage(socket, messageId, code, apply, { pinning = false } = {}) {
@@ -80,7 +83,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
       });
       if (!result) return;
       const { channel, members, payload } = result;
-      const { event, audit, senderOnly, ...data } = payload;
+      const { event, audit, senderOnly, also, ...data } = payload;
       const update = { channelCode: channel.code, messageId, ...data };
       if (senderOnly) return socket.emit(event, update);
       // The audit is best effort, after the write has committed.
@@ -92,6 +95,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
         allowed.has(io.sockets.sockets.get(id)?.user?.id));
       if (receivers.length) io.to(receivers).emit(event, update);
       if (!allowed.has(socket.user.id) && socket.user.isAdmin && !channel.is_dm) socket.emit(event, update);
+      also?.();
     });
     pending.set(messageId, current);
     try {
@@ -111,7 +115,17 @@ function createPostgresMessageActions(io, db, channelMembers) {
       const message = await lockMessage(tx, channel.id, data.messageId);
       if (!message) return;
       if (message.type && message.type !== 'user') throw new Error('This message cannot be edited');
-      if (message.user_id !== user.id) throw new Error('You can only edit your own messages');
+      // A forum topic can also be edited by the co-hosts its author picked.
+      // Thread replies are refused above, so in a forum this is a topic.
+      const forumTopic = !!channel.is_forum && !channel.is_dm;
+      const cohost = forumTopic && message.user_id !== user.id && !!await isCohost(tx, message.id, user.id);
+      if (message.user_id !== user.id && !cohost) throw new Error('You can only edit your own messages');
+      // The app says which text its editor started from, so a save does not
+      // wipe out a co-author's unseen one.
+      if (forumTopic && typeof data.was === 'string' && message.content !== data.was &&
+          (cohost || (await runAsync(cohostsFor(tx, [message.id]))).size)) {
+        throw new Error(CHANGED_MEANWHILE);
+      }
       if (message.is_archived) throw new Error('This message is protected. Unprotect it first.');
       if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'edit_own_messages', channel.id)) {
         throw new Error("You don't have permission to edit messages");
@@ -123,9 +137,8 @@ function createPostgresMessageActions(io, db, channelMembers) {
         throw new Error(`Message too long (max ${maxChars} characters)`);
       }
       const trimmed = data.content.trim();
-      // Thread replies are refused above, so in a forum this is a topic.
       const size = sizeRefusal(channel.is_dm ? trimmed : data.content, channel, {
-        maxChars, maxAttachments: saved.max_attachments, forumTopic: !!channel.is_forum,
+        maxChars, maxAttachments: saved.max_attachments, forumTopic,
       });
       if (size) throw new Error(size);
 
@@ -160,7 +173,15 @@ function createPostgresMessageActions(io, db, channelMembers) {
       }
 
       const updated = await updateMessageContent(tx, message.id, content);
-      return { event: 'message-edited', userId: user.id, content, editedAt: utcStamp(updated.edited_at) };
+      const edited = { event: 'message-edited', userId: user.id, content, editedAt: utcStamp(updated.edited_at) };
+      if (forumTopic) await setEditor(tx, message.id, user.id);
+      if (!cohost) return edited;
+      await creditCohost(tx, message.id, user.id);
+      return {
+        ...edited, editedBy: user.displayName,
+        audit: await messageAudit(tx, channel, message, 'topic_edit'),
+        also: await runAsync(cohostNews({ io, roomAudience }, tx, channel, message)),
+      };
     });
   }
 
