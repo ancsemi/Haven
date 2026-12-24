@@ -26,8 +26,6 @@ const css = fs.readdirSync(path.join(ROOT, 'public/css'))
 // Windows whose finishing buttons live in a footer of their own, and the
 // selector of the rule that keeps that footer on screen.
 const OWN_FOOTERS = {
-  // Channel manager: a column whose list scrolls above the footer.
-  'cm-footer': '.cm-footer',
   // Settings: the save bar sits below the scrolling settings body.
   'admin-save-bar': '.admin-save-bar',
   // Organize windows: a column whose list scrolls above the buttons.

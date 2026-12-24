@@ -207,6 +207,8 @@ _listenFeatureEvents() {
       // arrive before the history does. (#6017)
       if (wasEmpty && this._lastRenderedChannel === data.channelCode
           && this._lastRenderedMessages && this._lastRenderedMessages.length) {
+        // A message link just brought someone here: stay on that message.
+        if (this._jumpSettleId && !this._forumActive) this._jumpTargetId = this._jumpSettleId;
         try { this._renderMessages(this._lastRenderedMessages, this._lastRenderedReadId); } catch (err) { console.warn('[Messages] re-render after the member list arrived failed', err); }
       }
     }

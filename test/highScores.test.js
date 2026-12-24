@@ -27,20 +27,26 @@ function play(seed, goal) {
   }
   return { flaps, ticks: s.tick, score: s.score };
 }
+// A round this simple player gets through: it crashes early on some seeds.
+function playedRound(goal) {
+  for (let i = 0; i < 500; i++) {
+    const r = issueRound(7, 'flappy', NOW);
+    const p = play(r.seed, goal);
+    if (p.score >= goal) return { r, p };
+  }
+  return assert.fail('no round was played to the goal');
+}
 const NOW = 1_800_000_000_000;
 const lasted = (p) => NOW + p.ticks * 1000 / 60;
 
 test('a played round scores what the player got', () => {
-  const r = issueRound(7, 'flappy', NOW);
-  const p = play(r.seed, 12);
-  assert.ok(p.score >= 12, `the test player got ${p.score}`);
+  const { r, p } = playedRound(12);
   assert.equal(scoreRound(7, 'flappy', { round: r.round, flaps: p.flaps, ticks: p.ticks }, lasted(p)), p.score);
   assert.equal(scoreRound(7, 'flappy', { round: r.round, flaps: p.flaps, ticks: p.ticks, score: 7777 }, lasted(p)), p.score, 'a number sent along is ignored');
 });
 
 test('a round is refused when it is not this one, not theirs, or faster than real time', () => {
-  const r = issueRound(7, 'flappy', NOW);
-  const p = play(r.seed, 12);
+  const { r, p } = playedRound(12);
   const send = { round: r.round, flaps: p.flaps, ticks: p.ticks };
   const at = lasted(p);
   assert.equal(scoreRound(8, 'flappy', send, at), null, 'someone else');

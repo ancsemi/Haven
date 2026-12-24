@@ -5,7 +5,9 @@ module.exports = function register(socket, ctx) {
   const uid = socket.user.id;
   const socketsOf = (id) => [...io.sockets.sockets.values()].filter(s => s.user?.id === id);
   const tell = async (to, code, cid, reader) => { if (await enabled(db, to) && await enabled(db, reader)) { const st = { code, ...await status(db, cid, reader, true, to) }; for (const s of socketsOf(to)) s.emit('dm-receipt', st); } };
-  setImmediate(async () => { try { for (const d of await markDelivered(db, uid)) await tell(d.peer, d.code, d.cid, uid); } catch (err) { console.error('dm-receipt delivered error:', err); } });
+  // An invisible member looks offline, so nothing here says they are connected.
+  const hidden = async (id) => (await (db.async || db).prepare('SELECT status FROM users WHERE id = ?').get(id))?.status === 'invisible';
+  setImmediate(async () => { try { if (await hidden(uid)) return; for (const d of await markDelivered(db, uid)) await tell(d.peer, d.code, d.cid, uid); } catch (err) { console.error('dm-receipt delivered error:', err); } });
   let recent = [];
   const limited = () => { const now = Date.now(); recent = recent.filter(t => now - t < 10000); return recent.length >= 40 || (recent.push(now), false); };
   socket.on('get-dm-receipt', async (data, callback) => {
@@ -15,7 +17,7 @@ module.exports = function register(socket, ctx) {
       const p = await peerOf(db, typeof data?.code === 'string' ? data.code : '', uid);
       if (!p) return cb({ off: true });
       if (!(await enabled(db, uid)) || !(await enabled(db, p.peer))) return cb({ code: data.code, off: true });
-      cb({ code: data.code, ...await status(db, p.cid, p.peer, socketsOf(p.peer).length > 0, uid) });
+      cb({ code: data.code, ...await status(db, p.cid, p.peer, socketsOf(p.peer).length > 0 && !(await hidden(p.peer)), uid) });
     } catch (err) { console.error('get-dm-receipt error:', err); cb({ error: 'Could not load the receipt' }); }
   });
   socket.on('get-message-readers', async (data, callback) => {
@@ -37,5 +39,5 @@ module.exports = function register(socket, ctx) {
       await tell(p.peer, code, p.cid, uid);
     } catch (err) { console.error('read receipt error:', err); }
   });
-  socket.on('disconnect', async () => { try { await markDelivered(db, uid); } catch (err) { console.error('dm-receipt delivered error:', err); } });
+  socket.on('disconnect', async () => { try { if (await hidden(uid)) return; await markDelivered(db, uid); } catch (err) { console.error('dm-receipt delivered error:', err); } });
 };

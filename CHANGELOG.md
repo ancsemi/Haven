@@ -6,14 +6,32 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
-## [4.33.0] - Unreleased
-
+## [4.34.0] - Unreleased
 
 ### Added
 - Sign in again after time away: an admin setting (Settings > Admin > Security) that makes a device sign in again once it has been disconnected from the server for longer than 1, 4 or 12 hours, or 1, 3 or 7 days. Each device is counted on its own, so a lost phone is signed out even while the same account stays online somewhere else, and checking over the web API never counts as being online. Off by default.
 - Right-click a server icon in the server bar for Remove server. The red x in the corner of a server icon now appears only after the pointer has rested on the icon for half a second, so switching servers no longer removes one by accident.
 - Muting and unmuting your microphone can play a sound of your choice, at its own volume (Settings > Sounds: Mic Muted, Mic Unmuted, Mute Cue Vol). Two new built-in sounds, Beep and Click, are easier to hear over a game, and uploaded sounds work too. Nothing changes until you pick (thanks SerChiz).
 - Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
+
+### Changed
+- More of Haven is in Brazilian Portuguese: the emoji Favorites tab and the Create Channel options (thanks jepharaujo, #6025, #6026).
+- More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls and moderation tools (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039).
+
+### Fixed
+- The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
+- The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.
+- "Open DMs in fullscreen" (Settings > Chat) now applies to every way of opening a DM: the Message button, right-click > Message and DM links, not only a click in the sidebar (#6037).
+- The chat you have open notifies again while Haven sits behind another window or is minimized, in the browser as in Haven Desktop (#6036). A window that is showing but not in front used to count as being read.
+- A locked phone no longer marks messages read. Haven's page can keep "showing" behind a phone's lock screen, so it counted everything arriving as seen, and the computer's notification and unread badge vanished before anyone looked. A phone now only reads messages after a touch in the last two minutes, and Haven Desktop only while its window is focused.
+- Notifications reach every device. Using Haven on the computer used to keep the phone quiet about everything; now the phone is still pushed, except for the channel open on the screen being used. Reading a message on one device clears its notification on the others that are open.
+- Save, Cancel and the other buttons that finish a window stay pinned to its bottom edge, so they are on screen however long the window is. Edit Profile's Save used to sit below everything else, a long scroll down.
+- Profile theme colors blend the way you would expect. White to red now fades through pink; some browsers drew it through orange. The fade is worked out by Haven, so every browser draws the same colors.
+- Banner color is a clear choice between Match avatar and Pick a color, with the current one lit. Match avatar used to be a button that greyed out whenever it was already on, so it looked broken.
+
+## [4.33.0] - 2026-12-23
+
+### Added
 - Manage channels: one window for moving, tagging and ordering channels. Tick as many channels as you like (Shift+click ticks a range), then move them under another channel or to the top level, give them a tag or remove it, and move them up or down. Nothing changes for anyone until you press Save, and then it all saves at once. Open it from a channel's ⋯ menu or the 📋 button above the channel list; its Sorting button opens the sorting options.
 - Read receipts (#5995). In a DM, Sent, Delivered and Seen show under your last message, with the time it was seen. In channels and group chats, right-click your own message and pick Seen by to list who has read it and when. Both are off until you turn them on in Settings > Chat (Read receipts in DMs and group chats, Read receipts in channels): a DM shows them only when both people have the switch on, and Seen by lists only people who turned it on. Turning a switch off removes you from the lists straight away, and nothing about when you read is kept while it is off.
 - Settings pages list their sections in the menu. Picking a page such as Safety or People & roles opens a short list under it (Moderation, Security, Auto-Mod, Mod Mode); clicking one jumps to it, and the list marks the section you are reading. On a phone the list is a second row under the pages.
@@ -40,23 +58,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The channel ⋯ menu is shorter. Organize, Move to and Promote to Channel are replaced by Manage channels, and Channel Type, Channel Functions, Roles, Webhooks and Merge into are grouped under Channel settings.
 - Everything a bot sends in a DM or group chat is end to end encrypted, its embeds and components included, which now go inside the encrypted text instead of beside it, and its pictures, videos and files, which are refused at upload when they are not encrypted. Haven refuses anything else with an error telling the bot's author what to change. Clicks on a bot's buttons there, the forms it opens and the answers to them are encrypted between the person and the bot, and the app checks the embeds and forms with the same rules the server uses in a channel. Messages to a bot in a DM must be encrypted too, so a bot that has not published an encryption key cannot be messaged. A bot that sent plain DMs, or embeds beside its encrypted text, has to encrypt them now. See "Encryption for bots" in GUIDE.md.
 - Unread counts in the sidebar come in two colors. A channel with new messages shows its count in the accent color; a mention of you, a reply to you or a DM shows it in red with an @ in front, so a ping stands out from ordinary chatter instead of looking the same as it. A collapsed category, parent channel or tag row takes the color of whatever is folded into it, and reading the channel, or opening the @ list, puts the badge back to the plain unread color. Themes that give the unread badge a color of their own keep it; the mention color follows the theme's own red.
-
-### Security
-- A round of security fixes across the server, from a full review of the code: game scores, message handling, moderation, roles, sign-in, bots and profiles all got stricter checks. Updating is recommended for everyone.
-- The Shippy Container leaderboard only takes scores from rounds the server can confirm. An admin can remove an entry with the ✕ next to it.
-- Bots made by members who are not the admin follow the same rules as the person who made them: auto-mod applies to what they post, and they can only ping @everyone, @here or a role if that person can.
+- Updated two libraries Haven uses, axios and semver, to versions with their latest security fixes.
 
 ### Fixed
 - Haven reconnects by itself after you change your password, sign out other devices or turn on two-factor sign-in. The page used to stay disconnected until you switched away and back.
-- The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
-- The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.
-- "Open DMs in fullscreen" (Settings > Chat) now applies to every way of opening a DM: the Message button, right-click > Message and DM links, not only a click in the sidebar (#6037).
-- The chat you have open notifies again while Haven sits behind another window or is minimized, in the browser as in Haven Desktop (#6036). A window that is showing but not in front used to count as being read.
-- A locked phone no longer marks messages read. Haven's page can keep "showing" behind a phone's lock screen, so it counted everything arriving as seen, and the computer's notification and unread badge vanished before anyone looked. A phone now only reads messages after a touch in the last two minutes, and Haven Desktop only while its window is focused.
-- Notifications reach every device. Using Haven on the computer used to keep the phone quiet about everything; now the phone is still pushed, except for the channel open on the screen being used. Reading a message on one device clears its notification on the others that are open.
-- Save, Cancel and the other buttons that finish a window stay pinned to its bottom edge, so they are on screen however long the window is. Edit Profile's Save used to sit below everything else, a long scroll down.
-- Profile theme colors blend the way you would expect. White to red now fades through pink; some browsers drew it through orange. The fade is worked out by Haven, so every browser draws the same colors.
-- Banner color is a clear choice between Match avatar and Pick a color, with the current one lit. Match avatar used to be a button that greyed out whenever it was already on, so it looked broken.
 - The RGB theme costs less and stops while Haven is in the background. It changed every color about 18 times a second whether or not anyone was looking, about a fifth of a processor core even with another window in front. It now changes about six times a second, which still looks like a smooth cycle, and holds its colors while another window has the keyboard.
 - Theme effects and other looping decoration no longer keep the graphics card busy. A glow that pulses forever (Candlelight, Cross Light, the stained glass, embers, frost, an unseen mentions badge, a shimmering role name) made the browser redraw the whole window at the monitor's refresh rate, which measured about 6% of a large graphics card on an empty page and far more in a busy server. They now change about ten times a second, which looks the same and costs close to nothing (0.1%), and more of them pause while Haven is in the background.
 - A role given to someone twice in the same place is listed once in role assignment (#6004).

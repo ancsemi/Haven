@@ -42,7 +42,8 @@ _paintDmReceipts() {
     const el = box.querySelector(`[data-msg-id="${id}"]`), tag = document.createElement('div'), seen = r.read >= id;
     tag.className = 'dm-receipt';
     tag.textContent = seen ? (r.readAt ? t('dm_receipts.seen_at', { time: this._receiptTime(r.readAt) }) : t('dm_receipts.seen')) : t(r.delivered >= id ? 'dm_receipts.delivered' : 'dm_receipts.sent');
-    el?.append(tag);
+    // Inside the text column: beside it, the tag sat to the right on a follow-up.
+    (el?.querySelector('.message-body') || el)?.append(tag);
   };
   paint('messages', this.channels?.find(c => c.code === this.currentChannel)?.is_dm ? this.currentChannel : null);
   paint('dm-pip-messages', this._activeDMPip || null);
