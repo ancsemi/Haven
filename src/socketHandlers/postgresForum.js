@@ -9,6 +9,7 @@
 const {
   messagePlace, isBlogPart, blogPartIds, blogSettings, topicPage, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
 } = require('../db/forums');
+const { closedByModerator } = require('../forumTopics');
 
 // How a get-messages request in a forum wants its topics, as messages.js
 // reads it: the order ('active' by default, 'created' or 'top'), and up to
@@ -82,6 +83,8 @@ async function decorateTopics(db, channel, userId, messages) {
     message.votes = voteView(votes.get(message.id));
     delete message.score;
     message.tags = parseTags(message.tags);
+    if (closedByModerator(message)) message.closedByMod = true;
+    delete message.closed_by;
     message.closed = !!message.closed;
   }
 }

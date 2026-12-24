@@ -5,10 +5,11 @@
 //   set-topic-meta { messageId, title, tags, closed?, nsfw? }
 //
 // The author, or anyone who may delete messages in the forum (what
-// moderators hold), may retitle, retag, close or mark a topic NSFW. A co-host
-// (src/topicCohosts.js) may retitle and retag.
+// moderators hold), may retitle, retag, close or mark a topic NSFW. An author
+// cannot reopen a topic a moderator closed. A co-host (src/topicCohosts.js)
+// may retitle and retag.
 
-const { pickTopicTags, topicTitle, topicAuthorRefusal } = require('../forumTopics');
+const { pickTopicTags, topicTitle, topicAuthorRefusal, closedByModerator } = require('../forumTopics');
 const { nsfwAllowed } = require('../messageNsfw');
 const { deliverSteps } = require('../db/transactionSteps');
 const { getActiveMute, muteNotice } = require('../db/messagePosting');
@@ -40,7 +41,8 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       const isMod = !!user.isAdmin || !!(yield perms.userHasPermission(user.id, 'delete_message', channel.id));
       const cohost = !mine && !isMod && !!(yield isCohost(tx, topic.id, user.id));
       if (!mine && !isMod && !cohost) return refuse('You don\'t have permission to edit this topic');
-      if (cohost && typeof data.closed === 'boolean' && data.closed !== !!topic.closed) {
+      const closing = typeof data.closed === 'boolean' && data.closed !== !!topic.closed;
+      if (cohost && closing) {
         return refuse('Only the author or a moderator can close or reopen this topic');
       }
       // The author changing their own topic is held to what edit-message asks.
@@ -51,6 +53,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
           archived: topic.is_archived,
         });
         if (refusal) return refuse(refusal);
+        if (closing && closedByModerator(topic)) return refuse('A moderator closed this topic, so only a moderator can reopen it');
       }
       const nsfw = typeof data.nsfw === 'boolean' && data.nsfw !== !!topic.nsfw ? (data.nsfw ? 1 : 0) : null;
       if (nsfw !== null && !nsfwAllowed({ msg: topic, user, isMod, nsfw: data.nsfw })) {
@@ -65,14 +68,17 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       // Closed (#5624) and NSFW (#5633) change only when the editor sent
       // them, so an older client that edits the title leaves them alone.
       const tags = pickTopicTags(topic.forum_tags, data.tags);
-      const closed = typeof data.closed === 'boolean' ? (data.closed ? 1 : 0) : null;
-      const row = yield setTopicMeta(tx, topic.id, { title, tags: tags.length ? JSON.stringify(tags) : null, closed, nsfw, nsfwBy: nsfw ? user.id : null });
+      const closed = closing ? (data.closed ? 1 : 0) : null;
+      const row = yield setTopicMeta(tx, topic.id, { title, tags: tags.length ? JSON.stringify(tags) : null, closed, closedBy: closed ? user.id : null,
+        nsfw, nsfwBy: nsfw ? user.id : null });
       const changed = title !== (topic.title || null) || JSON.stringify(tags) !== (topic.tags || '[]');
       if (cohost && changed) yield creditCohost(tx, topic.id, user.id);
       const author = !mine && topic.user_id != null ? yield messageAuthor(tx, topic.user_id) : null;
       return () => {
         const update = { title, tags, closed: !!row.closed };
-        io.to(`channel:${channel.code}`).emit('topic-updated', { channelCode: channel.code, messageId: topic.id, ...update, nsfw: !!row.nsfw });
+        // Sent only when set, as in history.
+        const locked = closedByModerator({ ...row, user_id: topic.user_id }) ? { closedByMod: true } : {};
+        io.to(`channel:${channel.code}`).emit('topic-updated', { channelCode: channel.code, messageId: topic.id, ...update, ...locked, nsfw: !!row.nsfw });
         if (cohost && changed && db.kind !== 'postgres') tellRoom(io, db, channel.code, topic);
         if (!mine) {
           return ctx.logAudit?.({ actor: user, action: 'topic_edit', target_type: 'message', target_id: topic.id,

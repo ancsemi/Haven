@@ -3359,7 +3359,7 @@ initFerry({
         if (clean) db.prepare('UPDATE messages SET title = ? WHERE id = ?').run(clean, messageId);
       }
       if (Array.isArray(tags)) db.prepare('UPDATE messages SET tags = ? WHERE id = ?').run(tags.length ? JSON.stringify(tags) : null, messageId);
-      if (typeof closed === 'boolean') db.prepare('UPDATE messages SET closed = ? WHERE id = ?').run(closed ? 1 : 0, messageId);
+      if (typeof closed === 'boolean') db.prepare('UPDATE messages SET closed = ?, closed_by = NULL WHERE id = ?').run(closed ? 1 : 0, messageId);
       const row = db.prepare('SELECT title, tags, closed, nsfw FROM messages WHERE id = ?').get(messageId);
       if (!row) return;
       let tagList = [];

@@ -553,6 +553,7 @@ CREATE TABLE "messages" (
   "title" TEXT DEFAULT NULL,
   "tags" TEXT DEFAULT NULL,
   "closed" BIGINT DEFAULT 0,
+  "closed_by" BIGINT DEFAULT NULL,
   "nsfw" BIGINT DEFAULT 0,
   "e2e_files" TEXT DEFAULT NULL,
   "destruct_at" TEXT DEFAULT NULL,

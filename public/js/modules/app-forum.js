@@ -385,7 +385,7 @@ _createForumTopicEl(msg) {
         <span class="forum-topic-replies" data-thread-parent="${msg.id}">${this._forumBlogRepliesLabel?.(msg) || (count ? `💬 ${t('forum.replies', { count })}` : t('thread_runtime.reply_to_topic'))}</span>
         ${this._forumVotesHtml ? this._forumVotesHtml(msg) : ''}
         <span class="forum-topic-when" title="${this._fmtDateTime(when)}">${this._forumAgo(when)}</span>
-        ${canEdit || this._forumIsCohost(msg) ? `<span class="forum-topic-actions">${canEdit ? this._forumCloseButtonHtml(msg) : ''}<button type="button" class="forum-topic-edit" title="${t('forum.edit_post')}">✎</button></span>` : ''}
+        ${canEdit || this._forumIsCohost(msg) ? `<span class="forum-topic-actions">${this._forumCanSetClosed(msg) ? this._forumCloseButtonHtml(msg) : ''}<button type="button" class="forum-topic-edit" title="${t('forum.edit_post')}">✎</button></span>` : ''}
       </div>
     </div>`;
   this._forumBindVotes?.(el, msg);
@@ -424,6 +424,13 @@ _forumCanEditTopic(msg) {
   return !!(this.user && msg && (msg.user_id === this.user.id || this.user.isAdmin || (this._hasPerm && this._hasPerm('delete_message'))));
 },
 
+// Everyone who may edit a topic may close it, but only a moderator reopens
+// one a moderator closed.
+_forumCanSetClosed(msg) {
+  if (!this._forumCanEditTopic(msg)) return false;
+  return !(msg.closed && msg.closedByMod) || !!(this.user.isAdmin || (this._hasPerm && this._hasPerm('delete_message')));
+},
+
 _forumCloseButtonHtml(msg) {
   const label = this._escapeHtml(t(msg.closed ? 'forum.reopen_topic' : 'forum.close_topic'));
   return `<button type="button" class="forum-close-btn" title="${label}">${msg.closed ? '🔓' : '🔒'} <span>${label}</span></button>`;
@@ -452,7 +459,7 @@ _showForumTopicContextMenu(e, msg) {
   if (canEdit || this._forumIsCohost(msg)) items.push(item('edit', '✏️', t('forum.edit_post')));
   if (this._forumIsCohost(msg)) items.push(item('leave-cohost', '👋', t('forum.cohost_leave')));
   if (canPin) items.push(msg.pinned ? item('unpin', '📌', t('msg_toolbar.unpin')) : item('pin', '📌', t('msg_toolbar.pin')));
-  if (canEdit) items.push(msg.closed ? item('reopen', '🔓', t('forum.reopen_topic')) : item('close', '🔒', t('forum.close_topic')));
+  if (this._forumCanSetClosed(msg)) items.push(msg.closed ? item('reopen', '🔓', t('forum.reopen_topic')) : item('close', '🔒', t('forum.close_topic')));
   if (canEdit) items.push(msg.nsfw ? item('unnsfw', '🔞', t('forum.unmark_nsfw')) : item('nsfw', '🔞', t('forum.mark_nsfw_menu')));
   if (this._forumMoveTargets().length && (this.user?.isAdmin || this._hasPerm('move_messages'))) items.push(item('move', '📦', t('forum.move_topic')));
   if (this._forumCanSelect()) items.push(item('select', '☑️', t('forum.select')));
@@ -680,7 +687,7 @@ _forumApplyTopicUpdate(data) {
   topic.title = data.title || null;
   topic.tags = Array.isArray(data.tags) ? data.tags : [];
   const wasClosed = !!topic.closed;
-  if (typeof data.closed === 'boolean') topic.closed = data.closed;
+  if (typeof data.closed === 'boolean') { topic.closed = data.closed; topic.closedByMod = !!data.closedByMod; }
   // The topic's thread, if it is open, locks or unlocks with it.
   if (typeof data.closed === 'boolean' && this._activeThreadParent === data.messageId) this._applyThreadClosed?.(data.closed);
   if (typeof data.nsfw === 'boolean') topic.nsfw = data.nsfw;
@@ -758,7 +765,7 @@ _openForumComposer(existing = null, draft = null) {
         ${tags.length ? `<div class="forum-field"><span>${t('forum.tags')} <small>${t('forum.tags_hint')}</small></span><div class="forum-tag-picker">${tags.map(tg => `<button type="button" class="forum-tag-chip${picked.has(tg.name) ? ' active' : ''}" data-tag="${this._escapeHtml(tg.name)}">${tg.emoji ? this._escapeHtml(tg.emoji) + ' ' : ''}${this._escapeHtml(tg.name)}</button>`).join('')}</div></div>` : ''}
         ${mine ? this._forumCohostFieldHtml() : ''}
         ${existing && !canClose ? '' : `<label class="forum-field forum-field-closed forum-field-nsfw"><span><input type="checkbox" id="forum-post-nsfw"${(existing || draft) && (existing || draft).nsfw ? ' checked' : ''}> 🔞 ${t('forum.mark_nsfw')}</span></label>`}
-        ${canClose ? `<div class="forum-field forum-state-field"><span>${t('forum.state')}</span><div class="forum-state-switch" role="radiogroup" aria-label="${this._escapeHtml(t('forum.state'))}"><label><input type="radio" name="forum-post-state" value="open"${existing.closed ? '' : ' checked'}><span>🔓 ${t('forum.state_open')}</span></label><label><input type="radio" name="forum-post-state" id="forum-post-closed" value="closed"${existing.closed ? ' checked' : ''}><span>🔒 ${t('forum.closed')}</span></label></div><small>${t('forum.state_hint')}</small></div>` : ''}
+        ${canClose && this._forumCanSetClosed(existing) ? `<div class="forum-field forum-state-field"><span>${t('forum.state')}</span><div class="forum-state-switch" role="radiogroup" aria-label="${this._escapeHtml(t('forum.state'))}"><label><input type="radio" name="forum-post-state" value="open"${existing.closed ? '' : ' checked'}><span>🔓 ${t('forum.state_open')}</span></label><label><input type="radio" name="forum-post-state" id="forum-post-closed" value="closed"${existing.closed ? ' checked' : ''}><span>🔒 ${t('forum.closed')}</span></label></div><small>${t('forum.state_hint')}</small></div>` : ''}
       </div>
       <div class="modal-actions modal-footer">${canDelete ? `<button type="button" class="btn-sm btn-danger forum-post-delete" id="forum-post-delete">🗑️ ${t('forum.delete_topic')}</button>` : ''}<button type="button" class="btn-sm" id="forum-post-cancel">${t('modals.common.cancel')}</button><button type="button" class="btn-sm btn-accent" id="forum-post-go">${existing ? t('modals.common.save') : t('forum.post')}</button></div>
     </div>`;
@@ -1069,7 +1076,7 @@ _forumApplyThreadChrome(parentId) {
       ${flags ? `<div class="forum-topic-tags thread-forum-tags">${flags}</div>` : ''}
       <div class="thread-forum-meta">${this._escapeHtml(topic.username || '')}${this._forumCohostsHtml(topic)} · <span title="${this._escapeHtml(this._fmtDateTime(when))}">${this._forumAgo(when)}</span>${this._forumEditedHtml(topic)}${this._forumVotesHtml ? this._forumVotesHtml(topic) : ''}</div>
     </div>
-    ${this._forumCanEditTopic(topic) ? this._forumCloseButtonHtml(topic) : ''}
+    ${this._forumCanSetClosed(topic) ? this._forumCloseButtonHtml(topic) : ''}
     <button type="button" class="btn-sm thread-forum-layout" title="${this._escapeHtml(t(full ? 'thread_runtime.forum_side_title' : 'thread_runtime.forum_full_title'))}">${t(full ? 'thread_runtime.forum_side' : 'thread_runtime.forum_full')}</button>`;
   bar.style.display = 'flex';
   this._forumBindVotes?.(bar, topic);

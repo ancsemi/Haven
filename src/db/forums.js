@@ -73,17 +73,18 @@ function topicChannel(db, topicId) {
 // locked the channel and the membership, in that order.
 function topicForMeta(db, channelId, messageId) {
   const lock = db.kind === 'postgres' ? 'FOR NO KEY UPDATE OF m' : '';
-  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, m.is_archived, m.nsfw, m.nsfw_by, m.closed, m.title, m.tags, c.is_dm, c.forum_tags
+  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, m.is_archived, m.nsfw, m.nsfw_by, m.closed, m.closed_by, m.title, m.tags, c.is_dm, c.forum_tags
     FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.channel_id = ? ${lock}`).get(messageId, channelId);
 }
 
 // Title and tags are always replaced. Closed and NSFW change only when
 // given (not null), so an older client leaves them alone.
-function setTopicMeta(db, messageId, { title, tags, closed, nsfw, nsfwBy = null }) {
-  const row = db.prepare(`UPDATE messages SET title = ?, tags = ?, closed = COALESCE(?, closed)
+function setTopicMeta(db, messageId, { title, tags, closed, closedBy = null, nsfw, nsfwBy = null }) {
+  return db.prepare(`UPDATE messages SET title = ?, tags = ?
+    ${closed === null ? '' : ', closed = ?, closed_by = ?'}
     ${nsfw === null ? '' : ', nsfw = ?, nsfw_by = ?'}
-    WHERE id = ? RETURNING closed, nsfw`);
-  return nsfw === null ? row.get(title, tags, closed, messageId) : row.get(title, tags, closed, nsfw, nsfwBy, messageId);
+    WHERE id = ? RETURNING closed, closed_by, nsfw`)
+    .get(title, tags, ...(closed === null ? [] : [closed, closedBy]), ...(nsfw === null ? [] : [nsfw, nsfwBy]), messageId);
 }
 
 function muteTopic(db, userId, topicId) {
@@ -123,7 +124,7 @@ function topicRows(db, channelId, viewer, list) {
   return {
     sql: `SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar,
         m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id,
-        m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.title, m.tags, m.closed, m.nsfw,
+        m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.title, m.tags, m.closed, m.closed_by, m.nsfw,
         COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
         COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') AS username,
         u.id AS user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') AS avatar_shape, u.border, u.border_transform,

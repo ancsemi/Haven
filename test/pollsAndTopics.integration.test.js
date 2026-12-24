@@ -181,6 +181,33 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
     assert.deepEqual(audit.map(entry => [entry.target_id, entry.target_name, JSON.parse(entry.details)]),
       [[topic.id, 'Author', { channel: 'Topics', title: 'Moderated', tags: [], closed: true }]]);
 
+    // The author closed it, so the author may reopen it. Once a moderator has
+    // closed it, the author may still retitle it but not open it again.
+    const closedState = async () => {
+      const { messages } = await emit(writer, 'get-messages', 'message-history', { code: channel.code });
+      const shown = messages.find(message => message.id === topic.id);
+      assert.equal('closed_by' in shown, false, 'who closed it is not sent');
+      return [shown.closed, shown.closedByMod === true];
+    };
+    // Each edit has its own title, so a late packet from the one before is not taken for it.
+    let edits = 0;
+    const edit = (client, data) => {
+      const title = `State ${++edits}`;
+      const seen = packet(client, 'topic-updated', update => update.title === title);
+      client.emit('set-topic-meta', { messageId: topic.id, title, ...data });
+      return seen;
+    };
+    assert.deepEqual(await closedState(), [true, false]);
+    assert.equal((await edit(writer, { closed: false })).closed, false);
+    assert.equal((await edit(moderator, { closed: true })).closedByMod, true);
+    assert.equal(await refused(writer, { closed: false }), 'A moderator closed this topic, so only a moderator can reopen it');
+    assert.equal((await edit(writer, { closed: true })).closedByMod, true, 'closing it again does not take it over');
+    assert.equal(await refused(writer, { closed: false }), 'A moderator closed this topic, so only a moderator can reopen it');
+    assert.deepEqual(await closedState(), [true, true]);
+    assert.equal('closedByMod' in (await edit(moderator, { closed: false })), false);
+    await edit(writer, { closed: true });
+    assert.deepEqual(await closedState(), [true, false]);
+
     // The mark a moderator set stays put for the author.
     await db.prepare('UPDATE messages SET nsfw_by = ? WHERE id = ?').run(admin.id, topic.id);
     assert.equal(await refused(writer, { nsfw: false }), "You can't change the NSFW mark on this message");
