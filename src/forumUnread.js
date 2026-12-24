@@ -73,13 +73,6 @@ function forget(channelId) {
   for (const key of cache.keys()) if (key.endsWith(suffix)) cache.delete(key);
 }
 
-function mutedIn(db, userId, topicIds) {
-  if (!topicIds || !topicIds.length) return new Set();
-  const ph = topicIds.map(() => '?').join(',');
-  return new Set(db.prepare(`SELECT topic_id FROM forum_topic_mutes WHERE user_id = ? AND topic_id IN (${ph})`)
-    .all(userId, ...topicIds).map(r => r.topic_id));
-}
-
 // The count on either backend: the value itself on SQLite, a promise of it
 // on PostgreSQL.
 function countAsync(db, userId, channelId) {
@@ -100,4 +93,4 @@ function countAsync(db, userId, channelId) {
   `).get(userId, channelId, userId, userId).then(row => (row ? row.n : 0));
 }
 
-module.exports = { ensureTable, count, countAsync, countCached, forget, mutedIn };
+module.exports = { ensureTable, count, countAsync, countCached, forget };

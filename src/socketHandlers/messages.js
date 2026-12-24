@@ -1,20 +1,20 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
-const { nsfwAllowed } = require('../messageNsfw');
 const { pollVotesView } = require('../polls');
-const { deliverSteps } = require('../db/transactionSteps');
+const { runSync, deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
 const registerForumTopics = require('./forumTopics');
-const topicCohostEvents = require('./topicCohosts');
+const registerTopicCohosts = require('./topicCohosts');
 const topicCohosts = require('../topicCohosts');
 const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
 const { getActiveTokenizer, minQueryChars, buildMatchQuery } = require('../searchIndex');
 const selfDestruct = require('../selfDestruct');
 const { isUsableEmoji } = require('../builtinEmojis');
 const { applyTagsToMessage, applyTagsToFiles, fileTags, messageTags, setMessageTags, normalizeTagName, escapeLike, extractUploadPath, extractUploadPaths, effectiveLimits } = require('../uploadTags');
-const { votesFor, pieceVotesFor } = require('../forumVotes');
 const forumBlog = require('../forumBlog');
+const { isBlogPart } = require('../db/forums');
+const { topicList, forumTopics, decorateTopics, topicThreadFields } = require('./forumLists');
 const highlights = require('../messageHighlights');
 const quotes = require('../messageQuotes');
 const ferryReactions = require('../ferryReactions');
@@ -149,91 +149,6 @@ module.exports = function register(socket, ctx) {
   }
 
   // ── Get message history ─────────────────────────────────
-  // ── Forum channels (#144) ──────────────────────────────
-  // A forum channel is an ordinary channel whose top-level messages are
-  // topics. Replies live in each topic's thread, and the channel lists topics
-  // by their latest activity (the topic itself or its newest reply) instead of
-  // by when they were posted, so a reply bumps an old topic back to the newest
-  // end. Cursors keep the same shape as the chronological queries (a message
-  // id) but resolve to that message's activity stamp first, so "older than X"
-  // means "less recently active than X".
-  const FORUM_ACTIVITY = 'COALESCE((SELECT MAX(t.created_at) FROM messages t WHERE t.thread_id = m.id), m.created_at)';
-  // Likes minus dislikes, for the Most liked order (#5742).
-  const FORUM_SCORE = '(SELECT COALESCE(SUM(v.value), 0) FROM forum_votes v WHERE v.message_id = m.id)';
-  const FORUM_SELECT = `
-    SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.title, m.tags, m.closed, m.nsfw,
-           COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-           COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile,
-           ${FORUM_ACTIVITY} AS activity_at, ${FORUM_SCORE} AS score
-    FROM messages m LEFT JOIN users u ON m.user_id = u.id
-    WHERE m.channel_id = ? AND m.thread_id IS NULL`;
-  // Sort key for a forum page: 'active' (default, latest reply bumps the
-  // topic), 'created' (date posted) or 'top' (most liked). Tags filter with
-  // 'some' (any of the picked tags) or 'all' (every picked tag), read from
-  // the JSON array on the topic row.
-  function forumKeyExpr(sort) { return sort === 'created' ? 'm.created_at' : sort === 'top' ? FORUM_SCORE : FORUM_ACTIVITY; }
-  function forumKeyCol(sort) { return sort === 'created' ? 'created_at' : sort === 'top' ? 'score' : 'activity_at'; }
-  function forumTagSql(tags, mode) {
-    if (!tags.length) return { sql: '', params: [] };
-    const one = "EXISTS (SELECT 1 FROM json_each(COALESCE(m.tags, '[]')) je WHERE je.value = ?)";
-    return { sql: ` AND (${tags.map(() => one).join(mode === 'all' ? ' AND ' : ' OR ')})`, params: tags };
-  }
-  function forumKeyOf(id, sort) {
-    const row = db.prepare(`SELECT ${forumKeyExpr(sort)} AS k FROM messages m WHERE m.id = ?`).get(id);
-    return row ? row.k : null;
-  }
-  // Less recently active (or older) than the cursor message, newest first
-  // (reversed by the caller, like the chronological "before" query).
-  function forumOlder(channelId, cursorId, limit, opts) {
-    const at = forumKeyOf(cursorId, opts.sort);
-    if (at == null) return [];
-    const key = forumKeyCol(opts.sort); const tag = forumTagSql(opts.tags, opts.tagMode);
-    return db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
-      WHERE ${key} < ? OR (${key} = ? AND id < ?)
-      ORDER BY ${key} DESC, id DESC LIMIT ?
-    `).all(channelId, ...tag.params, at, at, cursorId, limit);
-  }
-  function forumNewer(channelId, cursorId, limit, opts) {
-    const at = forumKeyOf(cursorId, opts.sort);
-    if (at == null) return [];
-    const key = forumKeyCol(opts.sort); const tag = forumTagSql(opts.tags, opts.tagMode);
-    return db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
-      WHERE ${key} > ? OR (${key} = ? AND id > ?)
-      ORDER BY ${key} ASC, id ASC LIMIT ?
-    `).all(channelId, ...tag.params, at, at, cursorId, limit);
-  }
-  function forumHistory(channelId, { before, after, around, limit, sort = 'active', tags = [], tagMode = 'some' }) {
-    const opts = { sort, tags, tagMode };
-    if (before) return forumOlder(channelId, before, limit, opts);
-    if (after) return forumNewer(channelId, after, limit, opts);
-    if (around) {
-      const half = Math.floor(limit / 2);
-      const target = db.prepare(`SELECT * FROM (${FORUM_SELECT}) WHERE id = ?`).all(channelId, around);
-      return [...forumOlder(channelId, around, half, opts).reverse(), ...target, ...forumNewer(channelId, around, half, opts)];
-    }
-    const key = forumKeyCol(sort); const tag = forumTagSql(tags, tagMode);
-    // Pinned topics ride on the first page whatever their last activity, so
-    // they are on top from the start rather than only once they happen to
-    // load. Later pages may hand one back again; the client skips repeats.
-    const pinned = db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
-      WHERE id IN (SELECT message_id FROM pinned_messages WHERE channel_id = ?)
-      ORDER BY ${key} DESC, id DESC
-    `).all(channelId, ...tag.params, channelId);
-    const page = db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
-      ORDER BY ${key} DESC, id DESC LIMIT ?
-    `).all(channelId, ...tag.params, limit);
-    const seen = new Set(pinned.map(r => r.id));
-    return [...pinned, ...page.filter(r => !seen.has(r.id))];
-  }
-  function parseTags(raw) {
-    if (!raw) return [];
-    try { const a = JSON.parse(raw); return Array.isArray(a) ? a.filter(t => typeof t === 'string') : []; } catch { return []; }
-  }
-
   // What a bot account sent along with its text, checked; nothing for anyone
   // else. { embeds, components, any } or { error }.
   function botParts(data) {
@@ -316,11 +231,8 @@ module.exports = function register(socket, ctx) {
     const after  = isInt(data.after)  ? data.after  : null;
     const around = isInt(data.around) ? data.around : null;
     const limit = isInt(data.limit) && data.limit > 0 && data.limit <= 100 ? data.limit : 80;
-    const sort = data.sort === 'created' || data.sort === 'top' ? data.sort : 'active';
-    const tags = Array.isArray(data.tags) ? data.tags.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 30)).slice(0, 10) : [];
-    const tagMode = data.tagMode === 'all' ? 'all' : 'some';
 
-    const channel = db.prepare('SELECT id, is_forum, role_gate, forum_blog, is_dm, is_group FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_forum, role_gate, is_dm, is_group FROM channels WHERE code = ?').get(code);
     if (!channel) return;
 
     const member = db.prepare(
@@ -352,7 +264,7 @@ module.exports = function register(socket, ctx) {
     // desktop, long enough on a small board to drop the connection.
     let messages;
     if (channel.is_forum) {
-      messages = forumHistory(channel.id, { before, after, around: center, limit, sort, tags, tagMode });
+      messages = runSync(forumTopics(db, channel, socket.user, { ...topicList(data), around: center }));
     } else if (before) {
       messages = db.prepare(`
         SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
@@ -493,30 +405,11 @@ module.exports = function register(socket, ctx) {
     // ── Thread metadata enrichment ─────────────────────────
     const threadMap = threadSummaries(db, msgIds);
 
-    // Which reply this account last saw in each topic, for the unread dot on
-    // forum cards (#5641).
-    const threadReadMap = new Map();
-    if (channel.is_forum && msgIds.length > 0) {
-      const rph = msgIds.map(() => '?').join(',');
-      db.prepare(`SELECT thread_id, last_read_reply_id FROM thread_reads WHERE user_id = ? AND thread_id IN (${rph})`)
-        .all(socket.user.id, ...msgIds)
-        .forEach(r => threadReadMap.set(r.thread_id, r.last_read_reply_id));
-    }
-    // Likes and dislikes on forum topics, with this reader's own vote (#5742).
-    const topicVotes = channel.is_forum ? votesFor(db, socket.user.id, msgIds) : null;
-    // The co-hosts this reader may see, and who edited last (#6042).
-    const topicHosts = channel.is_forum ? topicCohosts.cohostsFor(db, msgIds) : null;
-    const topicEditors = channel.is_forum ? topicCohosts.editorsFor(db, msgIds) : null;
-    // Topics this reader muted: they never light up the forum in the sidebar.
-    const mutedTopics = channel.is_forum ? forumUnread.mutedIn(db, socket.user.id, msgIds) : null;
     // Replies you have not seen in the chat threads you follow, for the
     // marker on each thread under its message (threadNotify.js).
     const threadNew = !channel.is_forum && threadMap.size > 0
       ? threadNotify.newCounts(db, socket.user.id, messages.filter(m => threadMap.has(m.id)).map(m => ({ id: m.id, userId: m.user_id })))
       : null;
-    // Blog mode: each card counts only the comments, not the author's own
-    // follow-ups (#5742).
-    const blogComments = channel.is_forum && Number(channel.forum_blog) === 1 ? forumBlog.commentCounts(db, msgIds) : null;
     // The login name a welcome message greets, so the client can link it to
     // the member's profile. Login names never change, so it still matches the
     // text; a deleted account has no user_id and stays plain text.
@@ -550,26 +443,8 @@ module.exports = function register(socket, ctx) {
       if (botAuthors.has(m.user_id)) obj.bot = true;
       obj.thread = threadMap.get(m.id) || null;
       if (threadNew && obj.thread && threadNew.has(m.id)) obj.thread = { ...obj.thread, newCount: threadNew.get(m.id) };
-      // A forum topic is unread until you open it (your own topics start
-      // read), and again whenever a reply lands after the last one you saw.
-      if (channel.is_forum && !m.thread_id) {
-        const tinfo = obj.thread || { count: 0, lastReplyAt: null, lastReplyId: 0, participants: [] };
-        const lastId = tinfo.lastReplyId || 0;
-        const seen = threadReadMap.get(m.id);
-        tinfo.unread = seen !== undefined ? lastId > seen : (m.user_id !== socket.user.id || lastId > 0);
-        if (blogComments) tinfo.comments = blogComments.get(m.id) || 0;
-        if (mutedTopics.has(m.id)) tinfo.muted = true;
-        obj.thread = tinfo;
-        obj.votes = topicVotes.get(m.id) || { likes: 0, dislikes: 0, mine: 0 };
-        delete obj.score;
-        const hosts = topicCohosts.visibleTo(topicHosts.get(m.id), m.user_id, socket.user);
-        if (hosts.length) obj.cohosts = hosts;
-        if (topicEditors.has(m.id)) obj.edited_by_name = topicEditors.get(m.id);
-      }
-      if ('tags' in m) obj.tags = parseTags(m.tags);
       const atags = attachmentTagMap.get(m.id);
       if (atags && atags.length) obj.attachmentTags = atags;
-      if ('closed' in m) obj.closed = !!m.closed;
       // Sent only when set, so ordinary messages carry nothing extra.
       if (m.nsfw) obj.nsfw = true; else delete obj.nsfw;
       if (m.poll_data) {
@@ -609,6 +484,7 @@ module.exports = function register(socket, ctx) {
       }
       return obj;
     });
+    if (channel.is_forum) runSync(decorateTopics(db, channel, socket.user, enriched));
 
     // Include the user's last-read position so the client can show a
     // "NEW MESSAGES" divider between read and unread messages.
@@ -2262,8 +2138,8 @@ module.exports = function register(socket, ctx) {
     }
     // Two people can have the same post open. The app says which text its
     // editor started from, so a save does not wipe out the other's unseen.
-    if (forumTopic && isString(data.was, 0, sizeCeiling(_editMax, true)) && (cohost || topicCohosts.cohostsFor(db, [msg.id]).size) && messageText(db, msg.id) !== data.was) {
-      return socket.emit('error-msg', 'Someone else changed this post while you were editing. Your version is back in the window, and saving again replaces theirs.');
+    if (forumTopic && isString(data.was, 0, sizeCeiling(_editMax, true)) && (cohost || runSync(topicCohosts.cohostsFor(db, [msg.id])).size) && messageText(db, msg.id) !== data.was) {
+      return socket.emit('error-msg', topicCohosts.CHANGED_MEANWHILE);
     }
     // A protected message is kept as it was, as a record; editing it would
     // undo that as surely as deleting it.
@@ -2317,7 +2193,7 @@ module.exports = function register(socket, ctx) {
       editedBy: cohost ? socket.user.displayName : undefined,
       editedAt: new Date().toISOString()
     });
-    if (cohost) topicCohostEvents.tellRoom(io, db, code, msg);
+    if (cohost) runSync(registerTopicCohosts.cohostNews(ctx, db, { code }, msg))();
   });
 
   // ── Delete message ──────────────────────────────────────
@@ -2779,7 +2655,7 @@ module.exports = function register(socket, ctx) {
   };
   registerPolls(socket, shared);
   registerForumTopics(socket, shared);
-  topicCohostEvents.register(socket, ctx);
+  registerTopicCohosts(socket, shared);
 
   // ═══════════════════════════════════════════════════════
   // THREADS
@@ -2843,9 +2719,6 @@ module.exports = function register(socket, ctx) {
       });
     }
 
-    // Blog mode (#5742): which replies are the author's additions to the post.
-    const blogParts = forumBlog.blogOn(db, channel.id) ? forumBlog.partIdsOf(db, parentId) : null;
-
     const threadBotParts = botComponents.lookup(db, msgIds);
     const threadBots = botIds(db, messages.map(m => m.user_id));
     const enriched = messages.map(m => {
@@ -2854,20 +2727,14 @@ module.exports = function register(socket, ctx) {
       if (threadBots.has(m.user_id)) obj.bot = true;
       const atags = threadTagMap.get(m.id);
       if (atags && atags.length) obj.attachmentTags = atags;
-      if (blogParts) obj.post_part = blogParts.has(m.id);
       return obj;
     });
 
     socket.emit('thread-messages', {
       parentId,
-      // Blog mode (#5742): the client shows the post_part replies with the
+      // Closed and blog mode: the client shows the post_part replies with the
       // post and the rest under Comments.
-      blog: !!blogParts,
-      blogPicsOnly: !!blogParts && forumBlog.picsOnly(db, channel.id),
-      // Each picture's likes and dislikes, and this reader's own vote (#5784).
-      pieceVotes: blogParts ? pieceVotesFor(db, socket.user.id, [parentId, ...blogParts]) : undefined,
-      // A closed forum topic: only moderators and admins may still reply.
-      closed: !!(parent.is_forum && parent.closed),
+      ...runSync(topicThreadFields(db, { id: channel.id, is_forum: parent.is_forum }, parent, socket.user.id, enriched)),
       ...formatThreadParent(parent),
       messages: enriched
     });
@@ -2956,6 +2823,7 @@ module.exports = function register(socket, ctx) {
     if (!safeContent && !parts.any) return;
 
     let replyTo = isInt(data.replyTo) ? data.replyTo : null;
+    const blog = runSync(forumBlog.blogMode(db, channel.id));
     if (replyTo) {
       // A reply in the thread, or the topic's own opening post (a comment on
       // the first picture of a blog post, #5753).
@@ -2963,9 +2831,9 @@ module.exports = function register(socket, ctx) {
       if (!replyMsg || (replyMsg.thread_id !== parentId && replyTo !== parentId)) replyTo = null;
       // Outside a blog, a reply to the thread's first message is just a
       // reply in the thread; some clients send it on every message.
-      if (replyTo === parentId && !forumBlog.blogOn(db, channel.id)) replyTo = null;
+      if (replyTo === parentId && !blog.on) replyTo = null;
     }
-    if (!forumBlog.commentAllowed(db, { channelId: channel.id, parentId, userId: socket.user.id, replyTo })) {
+    if (blog.picsOnly && !runSync(forumBlog.commentAllowed(db, parent, { userId: socket.user.id, replyTo }))) {
       return socket.emit('error-msg', 'In this blog, comments go on a picture: open its comments and write there');
     }
     if (ephemeralTo) {
@@ -2979,7 +2847,7 @@ module.exports = function register(socket, ctx) {
       return;
     }
 
-    const blogComment = forumBlog.authorComment(db, { parentId, userId: socket.user.id, replyTo, asComment: data.asComment });
+    const blogComment = forumBlog.authorComment(parent, { userId: socket.user.id, replyTo, asComment: data.asComment });
 
     try {
       const result = insertThreadReply(db, {
@@ -3017,8 +2885,7 @@ module.exports = function register(socket, ctx) {
       if (replyTo) message.replyContext = toReplyContext(threadReplyContexts(db, [replyTo])[0]);
       // Blog mode (#5742): the server, not the sender, says whether this is
       // part of the post or a comment.
-      const blogMode = forumBlog.blogOn(db, channel.id);
-      if (blogMode) message.post_part = forumBlog.isPart(db, message.id);
+      if (blog.on) message.post_part = !!isBlogPart(db, message.id);
 
       // Everyone in the channel gets the reply; the ones taking part in the
       // thread are named so only they hear it (threadNotify.js).
@@ -3068,7 +2935,7 @@ module.exports = function register(socket, ctx) {
           // Lets forum cards light up for everyone but the person who replied (#5641).
           senderId: socket.user.id,
           participants: participants.map(p => ({ username: p.username, avatar: p.avatar, avatarShape: p.avatar_shape })),
-          ...(blogMode ? forumBlog.threadExtras(db, channel.id, parentId) : {})
+          ...runSync(forumBlog.threadExtras(db, channel.id, parentId))
         }
       });
 

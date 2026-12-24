@@ -40,5 +40,5 @@ test('the thread panel drops the banner and groups such replies like plain ones'
 
 test('the server stores no reply to the thread root outside a blog', () => {
   const src = read('src/socketHandlers/messages.js');
-  assert.match(src, /if \(replyTo === parentId && !forumBlog\.blogOn\(db, channel\.id\)\) replyTo = null;/);
+  assert.match(src, /if \(replyTo === parentId && !blog\.on\) replyTo = null;/);
 });
