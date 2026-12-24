@@ -3,11 +3,10 @@
 const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
 const { removeChannelMember } = require('../channelMemberRemoval');
 const { reachableChannel, closedChannel } = require('./channelAccess');
-const channelTypes = require('../channelTypes');
 const registerChannelStructure = require('./channelStructure');
 const registerChannelSettings = require('./channelSettings');
+const registerChannelFunctions = require('./channelFunctions');
 const directMessages = require('../db/directMessages');
-const { roomForSettings, updateRoomSettings } = require('../db/channelSettings');
 
 module.exports = function register(socket, ctx) {
   const {
@@ -102,6 +101,41 @@ module.exports = function register(socket, ctx) {
     // text() answers what to do about a refusal; enforceAutomod tells them.
     postingChecks: () => ({ text: (_tx, _permissions, text, opts) => (enforceAutomod(text, opts) ? () => { /* already told */ } : null) }),
   });
+
+  // What switching a Channel Function does to people who are connected. The
+  // change is saved by now, so a failure here must not stop it being announced.
+  function functionChanged({ id, code }, permission, enabled) {
+    try {
+      // Going private keeps everyone who is already in (#5563), but anyone
+      // else who still has the room open on a socket is shown the door now
+      // rather than on their next reconnect.
+      if (permission === 'private' && enabled) {
+        const isMember = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?');
+        for (const [, s] of io.sockets.sockets) {
+          if (!s.user || s.user.isAdmin) continue;
+          if (!isMember.get(id, s.user.id)) ctx.liveAccess?.cutOff(s.user.id, [code], 'This channel is private now');
+        }
+      }
+      if (permission === 'voice' && !enabled) {
+        botAudioManager?.stopChannel(code, 'voice-disabled');
+        const room = voiceUsers.get(code);
+        if (room && room.size > 0) {
+          for (const entry of Array.from(room.values())) {
+            const targetSocket = io.sockets.sockets.get(entry.socketId);
+            if (!targetSocket) continue;
+            // Force clients out of voice immediately so they don't keep
+            // reconnecting to a channel that no longer permits voice.
+            targetSocket.emit('voice-channel-gone', { code });
+            handleVoiceLeave(targetSocket, code);
+          }
+          broadcastVoiceUsers(code);
+        }
+      }
+    } catch (err) {
+      console.error(`Applying the ${permission} change to people in the channel failed:`, err);
+    }
+  }
+  registerChannelFunctions(socket, { ...ctx, functionChanged });
 
   // ── Create temporary voice channel (#163) ───────────────
   socket.on('create-temp-channel', (data) => {
@@ -525,79 +559,6 @@ module.exports = function register(socket, ctx) {
     });
 
     emitOnlineUsers(code);
-  });
-
-  // ── Channel feature toggles ─────────────────────────────
-  socket.on('toggle-channel-permission', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const permission = typeof data.permission === 'string' ? data.permission.trim() : '';
-    const validPerms = ['streams', 'music', 'media', 'voice', 'text', 'read_only', 'soundboard', 'forum', 'calendar', 'private', 'nsfw', 'reactions', 'forum_blog', 'forum_blog_pics_only'];
-    if (!validPerms.includes(permission)) return socket.emit('error-msg', 'Invalid permission');
-
-    const channel = roomForSettings(db, code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSettingsOf(channel.id)) return socket.emit('error-msg', 'You don\'t have permission to toggle channel permissions');
-
-    const colMap = { streams: 'streams_enabled', music: 'music_enabled', media: 'media_enabled', voice: 'voice_enabled', text: 'text_enabled', read_only: 'read_only', soundboard: 'soundboard_enabled', forum: 'is_forum', calendar: 'is_calendar', private: 'is_private', nsfw: 'is_nsfw', reactions: 'reactions_enabled', forum_blog: 'forum_blog', forum_blog_pics_only: 'forum_blog_pics_only' };
-    const colName = colMap[permission];
-    const current = channel[colName];
-    const newVal = current ? 0 : 1;
-
-    if ((permission === 'streams' || permission === 'music') && newVal === 1 && channel.voice_enabled === 0) {
-      return socket.emit('error-msg', 'Enable voice first: streams and music require voice');
-    }
-
-    try {
-      updateRoomSettings(db, channel.id, { [colName]: newVal });
-      // A channel is a forum or a calendar, not both: turning one on turns
-      // the other off.
-      if (newVal === 1 && (permission === 'forum' || permission === 'calendar')) {
-        db.prepare(`UPDATE channels SET ${permission === 'forum' ? 'is_calendar' : 'is_forum'} = 0 WHERE id = ?`).run(channel.id);
-      }
-      // Changing a function by hand takes the channel out of its type
-      // (src/channelTypes.js), so the type's icon stops showing for it.
-      if (channel.type_id && channelTypes.FUNCTIONS.includes(permission)) {
-        db.prepare('UPDATE channels SET type_id = NULL WHERE id = ?').run(channel.id);
-      }
-      // Going private keeps everyone who is already in (#5563), but anyone
-      // else who still has the room open on a socket is shown the door now
-      // rather than on their next reconnect.
-      if (permission === 'private' && newVal === 1) {
-        const isMember = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?');
-        for (const [, s] of io.sockets.sockets) {
-          if (!s.user || s.user.isAdmin) continue;
-          if (!isMember.get(channel.id, s.user.id)) ctx.liveAccess?.cutOff(s.user.id, [channel.code], 'This channel is private now');
-        }
-      }
-      if (permission === 'voice' && newVal === 0) {
-        botAudioManager?.stopChannel(code, 'voice-disabled');
-        db.prepare('UPDATE channels SET streams_enabled = 0, music_enabled = 0 WHERE id = ?').run(channel.id);
-        const room = voiceUsers.get(code);
-        if (room && room.size > 0) {
-          for (const entry of Array.from(room.values())) {
-            const targetSocket = io.sockets.sockets.get(entry.socketId);
-            if (!targetSocket) continue;
-            // Force clients out of voice immediately so they don't keep
-            // reconnecting to a channel that no longer permits voice.
-            targetSocket.emit('voice-channel-gone', { code });
-            handleVoiceLeave(targetSocket, code);
-          }
-          broadcastVoiceUsers(code);
-        }
-      }
-
-      const labelMap = { streams: 'Screen sharing', music: 'Music sharing', media: 'Media uploads', voice: 'Voice chat', text: 'Text chat', read_only: 'Read-only mode', soundboard: 'Soundboard', forum: 'Forum mode', private: 'Private', nsfw: 'NSFW', reactions: 'Reactions', forum_blog: 'Blog mode', forum_blog_pics_only: 'Comments on pictures only', calendar: 'Calendar' };
-      broadcastChannelLists();
-      io.to(`channel:${code}`).emit('channel-permission-updated', { code, permission, enabled: !!newVal });
-      auditChannel(channel.id, permission, !!newVal);
-      socket.emit('toast', { message: `${labelMap[permission]} ${newVal ? 'enabled' : 'disabled'} for this channel`, type: 'success' });
-    } catch (err) {
-      console.error('Toggle permission error:', err);
-      socket.emit('error-msg', 'Failed to toggle permission');
-    }
   });
 
   // (#5389) Per-channel default role. Setting it auto-grants the role
