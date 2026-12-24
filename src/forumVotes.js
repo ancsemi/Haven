@@ -31,13 +31,6 @@ function migrateForumVotes(db, addColumn) {
   `);
 }
 
-// { likes, dislikes } for one topic.
-function totalsOf(db, messageId) {
-  const r = db.prepare(`SELECT COALESCE(SUM(value = 1), 0) AS likes, COALESCE(SUM(value = -1), 0) AS dislikes
-    FROM forum_votes WHERE message_id = ?`).get(messageId);
-  return { likes: r.likes, dislikes: r.dislikes };
-}
-
 // Map of message id to { likes, dislikes, mine } for a page of topics, where
 // mine is this reader's own vote (1, -1 or 0).
 function votesFor(db, userId, ids) {
@@ -64,43 +57,4 @@ function pieceVotesFor(db, userId, ids) {
   return out;
 }
 
-// Set one person's vote: 1, -1, or 0 to take it back.
-function setVote(db, messageId, userId, value) {
-  if (value === 0) {
-    db.prepare('DELETE FROM forum_votes WHERE message_id = ? AND user_id = ?').run(messageId, userId);
-  } else {
-    db.prepare(`INSERT INTO forum_votes (message_id, user_id, value) VALUES (?, ?, ?)
-      ON CONFLICT(message_id, user_id) DO UPDATE SET value = excluded.value, created_at = CURRENT_TIMESTAMP`).run(messageId, userId, value);
-  }
-  return totalsOf(db, messageId);
-}
-
-// Why this person may not cast `value` on a message in this forum, or null
-// when they may. Topic votes and picture votes (#5784) share it, so both
-// follow the same rules. `row` carries channel_id, role_gate and
-// forum_votes. Any error refuses the vote.
-function voteRefusal(ctx, user, row, value) {
-  const { db } = ctx;
-  let allowed = false;
-  try {
-    // Only people who can see the forum may vote in it.
-    const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(row.channel_id, user.id);
-    const banned = db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id);
-    allowed = !!member && !banned && (user.isAdmin || ctx.roleGateAllows(user.id, { id: row.channel_id, role_gate: row.role_gate }));
-  } catch (err) {
-    console.warn('[forum-votes] access check failed, refusing the vote:', err.message);
-    allowed = false;
-  }
-  if (!allowed) return 'Not a member of this channel';
-
-  const mode = row.forum_votes || 0;
-  if (mode === MODES.off) return 'Votes are turned off in this forum';
-  if (value === -1 && mode !== MODES.both) return 'Dislikes are turned off in this forum';
-
-  // A muted member cannot vote, the same as reacting.
-  const mute = db.prepare("SELECT 1 FROM mutes WHERE user_id = ? AND expires_at > datetime('now') LIMIT 1").get(user.id);
-  if (mute) return 'You are in a timeout';
-  return null;
-}
-
-module.exports = { MODES, MODE_NAMES, migrateForumVotes, totalsOf, votesFor, pieceVotesFor, setVote, voteRefusal };
+module.exports = { MODES, MODE_NAMES, migrateForumVotes, votesFor, pieceVotesFor };

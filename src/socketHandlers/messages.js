@@ -2,7 +2,10 @@
 
 const bcrypt = require('bcryptjs');
 const { nsfwAllowed } = require('../messageNsfw');
-const { topicAuthorRefusal } = require('../forumTopics');
+const { pollVotesView } = require('../polls');
+const { deliverSteps } = require('../db/transactionSteps');
+const registerPolls = require('./polls');
+const registerForumTopics = require('./forumTopics');
 const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
 const { getActiveTokenizer, minQueryChars, buildMatchQuery } = require('../searchIndex');
 const selfDestruct = require('../selfDestruct');
@@ -35,8 +38,7 @@ const storage = require('../storage');
 const { groupHistoryFloor } = require('../groupHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
-const { advanceThreadRead, openThreadRead, latestTopSql } = createReadPositions;
-const emitChannelRead = require('./channelReadEvents');
+const { advanceThreadRead, openThreadRead } = createReadPositions;
 const { mentionsMeCondition } = require('../mentionFilter');
 
 module.exports = function register(socket, ctx) {
@@ -143,33 +145,6 @@ module.exports = function register(socket, ctx) {
       for (const rel of releasableUploads(db, rels, [r.user_id])) await storage.softDelete(rel);
     }
   }
-
-  // A poll's votes as one person sees them. In an anonymous poll, everyone
-  // else's vote is a blank entry: the counts stay right and your own vote
-  // still shows as yours, but no names or ids leave the server. Only the
-  // page used to hide them.
-  function pollVotesView(poll, votes, viewerId) {
-    const out = {};
-    poll.options.forEach((_, i) => { out[i] = []; });
-    for (const v of votes) {
-      if (!out[v.option_index]) out[v.option_index] = [];
-      out[v.option_index].push(poll.anonymous && v.user_id !== viewerId
-        ? { user_id: 0, username: '' }
-        : { user_id: v.user_id, username: v.username });
-    }
-    return out;
-  }
-  function emitPollUpdate(code, messageId, poll, votes) {
-    const base = { channelCode: code, messageId, totalVotes: votes.length };
-    if (!poll.anonymous) {
-      io.to(`channel:${code}`).emit('poll-updated', { ...base, votes: pollVotesView(poll, votes, null) });
-      return;
-    }
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.rooms.has(`channel:${code}`)) s.emit('poll-updated', { ...base, votes: pollVotesView(poll, votes, s.user.id) });
-    }
-  }
-
 
   // ── Get message history ─────────────────────────────────
   // ── Forum channels (#144) ──────────────────────────────
@@ -2226,59 +2201,6 @@ module.exports = function register(socket, ctx) {
     try { const a = JSON.parse(raw); return Array.isArray(a) ? a.filter(t => t && typeof t.name === 'string') : []; } catch { return []; }
   }
 
-  // Retitle or retag a forum topic. The author, or anyone who may manage
-  // messages in the channel, may do it.
-  socket.on('set-topic-meta', (data) => {
-    if (!data || typeof data !== 'object' || !isInt(data.messageId)) return;
-    const msg = db.prepare('SELECT m.id, m.user_id, m.channel_id, m.thread_id, m.is_archived, m.title, m.nsfw, m.nsfw_by, c.code, c.is_forum, c.is_dm, c.forum_tags FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(data.messageId);
-    if (!msg || !msg.is_forum || msg.thread_id) return socket.emit('error-msg', 'Not a forum topic');
-    const mine = msg.user_id === socket.user.id;
-    // There is no manage_messages permission, so this used to let nobody but
-    // the author and admins in. delete_message is what moderators hold.
-    const isMod = !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'delete_message', msg.channel_id);
-    if (!mine && !isMod) {
-      return socket.emit('error-msg', 'You don\'t have permission to edit this topic');
-    }
-    if (!socket.user.isAdmin && !hasChannelAccess(msg.channel_id)) return socket.emit('error-msg', 'Not a forum topic');
-    // The author changing their own topic is held to what edit-message asks.
-    if (!isMod) {
-      const refusal = topicAuthorRefusal({
-        mute: activeMuteNotice(socket.user.id),
-        mayEdit: userHasPermission(socket.user.id, 'edit_own_messages', msg.channel_id),
-        archived: msg.is_archived,
-      });
-      if (refusal) return socket.emit('error-msg', refusal);
-    }
-    // A title is shown like message text, so it gets the same cleaning and
-    // the same automod check.
-    const title = typeof data.title === 'string' ? sanitizeText(data.title.trim().replace(/\s+/g, ' ').slice(0, 120)) : null;
-    if (title && enforceAutomod(title, { surface: 'edit', channelId: msg.channel_id })) return;
-    const allowed = new Set(parseChannelTags(msg.forum_tags).map(t => t.name));
-    const tags = Array.isArray(data.tags) ? [...new Set(data.tags.filter(t => typeof t === 'string').map(t => t.trim()).filter(t => allowed.has(t)))].slice(0, 5) : [];
-    // Closed is only changed when the editor sent it, so an older client that
-    // edits the title leaves it alone (#5624).
-    const closed = typeof data.closed === 'boolean' ? (data.closed ? 1 : 0) : null;
-    // Same rule for the NSFW flag (#5633).
-    // The editor always sends the flag, so only a change to it is a change.
-    const nsfw = typeof data.nsfw === 'boolean' && data.nsfw !== !!msg.nsfw ? (data.nsfw ? 1 : 0) : null;
-    if (nsfw !== null && !nsfwAllowed({ msg, user: socket.user, isMod, nsfw: data.nsfw })) {
-      return socket.emit('error-msg', 'You can\'t change the NSFW mark on this message');
-    }
-    try {
-      db.prepare('UPDATE messages SET title = ?, tags = ? WHERE id = ?').run(title || null, tags.length ? JSON.stringify(tags) : null, msg.id);
-      if (closed !== null) db.prepare('UPDATE messages SET closed = ? WHERE id = ?').run(closed, msg.id);
-      if (nsfw !== null) db.prepare('UPDATE messages SET nsfw = ?, nsfw_by = ? WHERE id = ?').run(nsfw, nsfw ? socket.user.id : null, msg.id);
-      const row = db.prepare('SELECT closed, nsfw FROM messages WHERE id = ?').get(msg.id) || {};
-      const closedNow = closed !== null ? closed : (row.closed || 0);
-      const nsfwNow = nsfw !== null ? nsfw : (row.nsfw || 0);
-      io.to(`channel:${msg.code}`).emit('topic-updated', { channelCode: msg.code, messageId: msg.id, title: title || null, tags, closed: !!closedNow, nsfw: !!nsfwNow });
-      if (!mine) auditMessage('topic_edit', msg.id, msg.channel_id, { title: title || null, tags, closed: !!closedNow });
-    } catch (err) {
-      console.error('set-topic-meta error:', err);
-      socket.emit('error-msg', 'Failed to update the topic');
-    }
-  });
-
   // "You are muted for N more minutes", or null when the user has no active
   // mute. Sends, edits and reactions in the server's channels all go through
   // it; DMs are exempt (#5640).
@@ -2818,274 +2740,20 @@ module.exports = function register(socket, ctx) {
   });
 
   // ── Polls ───────────────────────────────────────────────
-  socket.on('create-poll', (data) => {
-    try {
-      if (!data || typeof data !== 'object') return;
-      const question = typeof data.question === 'string' ? sanitizeText(data.question.trim()) : '';
-      if (!question || question.length > 300) return;
-      const maxPollOpts = parseInt(db.prepare('SELECT value FROM server_settings WHERE key = ?').get('max_poll_options')?.value) || 10;
-      const options = Array.isArray(data.options) ? data.options : [];
-      if (options.length < 2 || options.length > maxPollOpts) return;
-      const cleanOptions = options.map(o => typeof o === 'string' ? sanitizeText(o.trim()) : '').filter(Boolean);
-      if (cleanOptions.length < 2 || cleanOptions.length > maxPollOpts) return;
-      if (cleanOptions.some(o => o.length > 100)) return;
-      const multiVote = !!data.multiVote;
-      const anonymous = !!data.anonymous;
-      // One optional picture per option, as an upload path on this server;
-      // anything else is dropped rather than rendered (#5648).
-      const rawImages = Array.isArray(data.images) ? data.images : [];
-      const images = options.map((_, i) => {
-        const u = typeof rawImages[i] === 'string' ? rawImages[i].trim() : '';
-        return UPLOAD_PATH_EXACT_RE.test(u) ? u : null;
-      }).filter((_, i) => options[i] && typeof options[i] === 'string' && options[i].trim());
-      const hasImages = images.some(Boolean);
-      // A picture poll can be laid out in columns (#5648).
-      const columns = hasImages ? Math.min(5, Math.max(0, parseInt(data.columns, 10) || 0)) : 0;
-
-      if (floodCheck('message')) {
-        return socket.emit('error-msg', 'Slow down, you\'re sending messages too fast');
-      }
-
-      const activeMute = db.prepare(
-        'SELECT id, expires_at FROM mutes WHERE user_id = ? AND expires_at > datetime(\'now\') ORDER BY expires_at DESC LIMIT 1'
-      ).get(socket.user.id);
-      if (activeMute) {
-        const remaining = Math.ceil((new Date(activeMute.expires_at + 'Z') - Date.now()) / 60000);
-        return socket.emit('error-msg', `You are in a timeout for ${remaining} more minute${remaining !== 1 ? 's' : ''}`);
-      }
-
-      const code = socket.currentChannel;
-      if (!code) return;
-      const channel = db.prepare('SELECT id, name, text_enabled, media_enabled, read_only, is_dm FROM channels WHERE code = ?').get(code);
-      if (!channel) return;
-      // A poll's question and answers are stored and sent as plain text, so
-      // a DM, which is encrypted end to end, cannot have one.
-      if (channel.is_dm) return socket.emit('error-msg', 'Polls are not available in direct messages');
-      if (channel.text_enabled === 0) return socket.emit('error-msg', 'Polls are not allowed when text is disabled');
-      if (hasImages && channel.media_enabled === 0 && !socket.user.isAdmin) return socket.emit('error-msg', 'Media uploads are disabled in this channel');
-      const member = hasChannelAccess(channel.id);
-      if (!member) return socket.emit('error-msg', 'Not a member of this channel');
-      if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
-        return socket.emit('error-msg', 'This channel is read-only');
-      }
-      if (refuseYoungAccount(channel.id)) return;
-      if (enforceAutomod([question, ...cleanOptions].join('\n'), { surface: 'message', channelId: channel.id })) return;
-      const pollSlow = slowModeRefusal(channel.id);
-      if (pollSlow) return socket.emit('error-msg', pollSlow);
-      for (let i = 0; i < cleanOptions.length; i++) cleanOptions[i] = pingSafe(cleanOptions[i], socket.user.id, channel.id);
-
-      const safeQuestion = pingSafe(question, socket.user.id, channel.id);
-
-      const pollData = JSON.stringify({ question: safeQuestion, options: cleanOptions, multiVote, anonymous, ...(hasImages && { images }), ...(columns > 1 && { columns }) });
-      const content = `📊 Poll: ${safeQuestion}`;
-      const result = db.prepare(
-        'INSERT INTO messages (channel_id, user_id, content, poll_data) VALUES (?, ?, ?, ?)'
-      ).run(channel.id, socket.user.id, content, pollData);
-
-      const message = {
-        id: result.lastInsertRowid,
-        content,
-        created_at: new Date().toISOString(),
-        username: socket.user.displayName,
-        user_id: socket.user.id,
-        bot: socket.user.botAccount || undefined,
-        avatar: socket.user.avatar || null,
-        avatar_shape: socket.user.avatar_shape || 'circle',
-        border: socket.user.border || null,
-        borderTransform: socket.user.borderTransform || null,
-        animateProfile: socket.user.animate_profile || 'trigger',
-        reply_to: null,
-        replyContext: null,
-        reactions: [],
-        edited_at: null,
-        thread: null,
-        poll: { question: safeQuestion, options: cleanOptions, multiVote, anonymous, ...(hasImages && { images }), ...(columns > 1 && { columns }), votes: {}, totalVotes: 0 }
-      };
-      cleanOptions.forEach((_, i) => { message.poll.votes[i] = []; });
-
-      io.to(`channel:${code}`).emit('new-message', { channelCode: code, message });
-      sendPushNotifications(channel.id, code, channel.name, socket.user.id, socket.user.displayName, content);
-      fireWebhookCallbacks(channel.id, code, message);
-
-      try {
-        db.prepare(`
-          INSERT INTO read_positions (user_id, channel_id, last_read_message_id)
-          VALUES (?, ?, ?)
-          ON CONFLICT(user_id, channel_id) DO UPDATE SET last_read_message_id = MAX(last_read_message_id, excluded.last_read_message_id)
-        `).run(socket.user.id, channel.id, result.lastInsertRowid);
-      } catch (e) { /* only the sender's own unread marker; it catches up on their next read */ }
-    } catch (err) {
-      console.error('create-poll error:', err.message);
-      socket.emit('error-msg', 'Failed to create poll');
-    }
-  });
-
-  socket.on('vote-poll', (data) => {
-    try {
-      if (!data || typeof data !== 'object') return;
-      if (!isInt(data.messageId)) return;
-      const optionIndex = typeof data.optionIndex === 'number' ? data.optionIndex : -1;
-      if (optionIndex < 0 || optionIndex > 9 || !Number.isInteger(optionIndex)) return;
-
-      const code = socket.currentChannel;
-      if (!code) return;
-      const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
-      if (!channel || !hasChannelAccess(channel.id)) return;
-
-      const msg = db.prepare('SELECT id, poll_data FROM messages WHERE id = ? AND channel_id = ?').get(data.messageId, channel.id);
-      if (!msg || !msg.poll_data) return;
-
-      let poll;
-      try { poll = JSON.parse(msg.poll_data); } catch (e) { return; }
-      if (optionIndex >= poll.options.length) return;
-
-      if (!poll.multiVote) {
-        db.prepare('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ?').run(data.messageId, socket.user.id);
-      }
-
-      db.prepare(
-        'INSERT OR IGNORE INTO poll_votes (message_id, user_id, option_index) VALUES (?, ?, ?)'
-      ).run(data.messageId, socket.user.id, optionIndex);
-
-      const votes = db.prepare(`
-        SELECT pv.option_index, pv.user_id, COALESCE(u.display_name, u.username) as username
-        FROM poll_votes pv JOIN users u ON pv.user_id = u.id
-        WHERE pv.message_id = ? ORDER BY pv.id
-      `).all(data.messageId);
-
-      emitPollUpdate(code, data.messageId, poll, votes);
-    } catch (err) {
-      console.error('vote-poll error:', err.message);
-    }
-  });
-
-  socket.on('unvote-poll', (data) => {
-    try {
-      if (!data || typeof data !== 'object') return;
-      if (!isInt(data.messageId)) return;
-      const optionIndex = typeof data.optionIndex === 'number' ? data.optionIndex : -1;
-      if (optionIndex < 0 || optionIndex > 9 || !Number.isInteger(optionIndex)) return;
-
-      const code = socket.currentChannel;
-      if (!code) return;
-      const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
-      if (!channel || !hasChannelAccess(channel.id)) return;
-      const msg = db.prepare('SELECT id, poll_data FROM messages WHERE id = ? AND channel_id = ?').get(data.messageId, channel.id);
-      if (!msg || !msg.poll_data) return;
-
-      db.prepare('DELETE FROM poll_votes WHERE message_id = ? AND user_id = ? AND option_index = ?')
-        .run(data.messageId, socket.user.id, optionIndex);
-
-      let poll;
-      try { poll = JSON.parse(msg.poll_data); } catch (e) { return; }
-
-      const votes = db.prepare(`
-        SELECT pv.option_index, pv.user_id, COALESCE(u.display_name, u.username) as username
-        FROM poll_votes pv JOIN users u ON pv.user_id = u.id
-        WHERE pv.message_id = ? ORDER BY pv.id
-      `).all(data.messageId);
-
-      emitPollUpdate(code, data.messageId, poll, votes);
-    } catch (err) {
-      console.error('unvote-poll error:', err.message);
-    }
-  });
-
-  // ── Read positions ──────────────────────────────────────
-  socket.on('mark-read', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    if (!isInt(data.messageId) || data.messageId <= 0) return;
-
-    try {
-      const result = await readPositions.markRead(socket.user.id, code, data.messageId);
-      // Only a receipt that was actually stored (the account is a member)
-      // is worth telling the account's other devices about.
-      if (result?.changes) emitChannelRead(io, socket.user.id, [{ channelCode: code, messageId: data.messageId }]);
-    } catch (err) {
-      console.error('Mark read error:', err);
-    }
-  });
-
-  // Mark entire channel as read (context menu action)
-  socket.on('mark-read-channel', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    try {
-      // Mark up to the latest non-thread message. Thread replies have their
-      // own panel and don't participate in channel-level read positions.
-      const result = await readPositions.markChannelRead(socket.user.id, code);
-      if (result?.changes) {
-        const latest = await (db.async || db).prepare(`
-          SELECT MAX(m.id) AS "messageId"
-          FROM channels c JOIN messages m ON m.channel_id = c.id AND m.thread_id IS NULL
-          WHERE c.code = ?
-        `).get(code);
-        emitChannelRead(io, socket.user.id, [{ channelCode: code, messageId: latest?.messageId || null }]);
-      }
-    } catch (err) {
-      console.error('Mark read channel error:', err);
-    }
-  });
-
-  // Mark everything read (#5683): every channel and DM this account belongs
-  // to moves to its latest message, including ones the sidebar is not showing,
-  // which is where a badge nobody can reach to clear comes from.
-  socket.on('mark-all-read', async (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    try {
-      const channels = await readPositions.markAllRead(socket.user.id);
-      const driver = db.async || db;
-      const readChannels = await driver.prepare(`
-        SELECT c.code, ${latestTopSql('c.id')} AS "messageId"
-        FROM channels c
-        JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
-      `).all(socket.user.id);
-      emitChannelRead(io, socket.user.id, readChannels
-        .filter(channel => channel.messageId)
-        .map(channel => ({ channelCode: channel.code, messageId: channel.messageId })));
-      cb({ ok: true, channels });
-    } catch (err) {
-      console.error('Mark all read error:', err);
-      cb({ error: 'Could not mark everything read' });
-    }
-  });
-
-  // Mark every topic in a forum channel read for this account (#5641). Each
-  // topic's row moves to its latest reply, or 0 when it has none, so the dot
-  // comes back only for replies that land after this.
-  socket.on('mark-forum-read', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    try {
-      if (!await readPositions.markForumRead(socket.user.id, code, socket.user.isAdmin)) return;
-      for (const [, s] of io.sockets.sockets) {
-        if (s.user && s.user.id === socket.user.id) s.emit('forum-read', { channelCode: code });
-      }
-    } catch (err) {
-      console.error('Mark forum read error:', err);
-    }
-  });
-
-  // A reply that lands while you have the thread open on screen has been
-  // seen: record it so a reload, or another device, does not flag it (#5641).
-  socket.on('mark-thread-read', async (data) => {
-    if (!data || typeof data !== 'object' || !isInt(data.parentId)) return;
-    try {
-      const parentRow = await readPositions.markThreadRead(socket.user.id, data.parentId, socket.user.isAdmin);
-      if (!parentRow) return;
-      for (const [, s] of io.sockets.sockets) {
-        if (s !== socket && s.user && s.user.id === socket.user.id) s.emit('thread-read', { channelCode: parentRow.channel_code, parentId: data.parentId });
-      }
-    } catch (err) {
-      console.error('Mark thread read error:', err);
-    }
-  });
+  // The checks the shared handlers make before posting, with this socket's
+  // flood and slow mode clocks. text() answers what to do about a refusal.
+  const shared = {
+    ...ctx,
+    postingChecks: () => ({
+      run: (work, failed) => deliverSteps(db, work, failed),
+      flood: () => (floodCheck('message') ? 'Slow down, you\'re sending messages too fast' : null),
+      youngAccount: (_tx, _permissions, channelId) => refuseYoungAccount(channelId),
+      text: (_tx, _permissions, text, opts) => (enforceAutomod(text, opts) ? () => { /* already told */ } : null),
+      slowMode: (_tx, _permissions, channel) => slowModeRefusal(channel.id),
+    }),
+  };
+  registerPolls(socket, shared);
+  registerForumTopics(socket, shared);
 
   // ═══════════════════════════════════════════════════════
   // THREADS

@@ -80,15 +80,12 @@ function mutedIn(db, userId, topicIds) {
     .all(userId, ...topicIds).map(r => r.topic_id));
 }
 
-function setMute(db, userId, topicId, muted) {
-  if (muted) db.prepare('INSERT OR IGNORE INTO forum_topic_mutes (user_id, topic_id) VALUES (?, ?)').run(userId, topicId);
-  else db.prepare('DELETE FROM forum_topic_mutes WHERE user_id = ? AND topic_id = ?').run(userId, topicId);
-}
-
-async function countAsync(db, userId, channelId) {
+// The count on either backend: the value itself on SQLite, a promise of it
+// on PostgreSQL.
+function countAsync(db, userId, channelId) {
   // SQLite retains its existing signature cache and synchronous reads.
   if (db.async.kind === 'sqlite') return countCached(db, userId, channelId);
-  const row = await db.async.prepare(`
+  return db.async.prepare(`
     SELECT COUNT(*) AS n FROM (
       SELECT 1 FROM messages m
       LEFT JOIN thread_reads tr ON tr.thread_id = m.id AND tr.user_id = ?
@@ -100,8 +97,7 @@ async function countAsync(db, userId, channelId) {
              END)
       LIMIT ${CAP}
     ) AS unread_topics
-  `).get(userId, channelId, userId, userId);
-  return row ? row.n : 0;
+  `).get(userId, channelId, userId, userId).then(row => (row ? row.n : 0));
 }
 
-module.exports = { ensureTable, count, countAsync, countCached, forget, mutedIn, setMute };
+module.exports = { ensureTable, count, countAsync, countCached, forget, mutedIn };

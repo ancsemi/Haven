@@ -1,22 +1,41 @@
 'use strict';
 
-// Forum votes, picture votes, topic mutes and the unread dot on PostgreSQL
-// (src/socketHandlers/postgresForum.js), against the real preview schema.
-// Needs HAVEN_TEST_POSTGRES_URL pointing at a disposable test database; the
-// test works in its own schema and drops it afterwards.
+// Forum votes, picture votes, topic mutes and the unread dot
+// (src/socketHandlers/forumVotes.js and forumUnread.js): one set of handlers,
+// so one set of checks, run on SQLite and on PostgreSQL. The PostgreSQL pass
+// needs HAVEN_TEST_POSTGRES_URL pointing at a disposable test database; it
+// works in its own schema and drops it afterwards.
+//
+//   node --test test/forumVoteHandlers.test.js
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
-test('PostgreSQL forum votes, picture votes and topic mutes follow the SQLite rules', {
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'haven-forum-votes-'));
+process.env.HAVEN_DATA_DIR = DATA;
+delete process.env.HAVEN_DATABASE_URL;
+
+test.after(() => fs.rmSync(DATA, { recursive: true, force: true }));
+
+const registerForumVotes = require('../src/socketHandlers/forumVotes');
+const registerForumUnread = require('../src/socketHandlers/forumUnread');
+
+test('forum votes, picture votes and topic mutes on SQLite', async t => {
+  const db = require('../src/database').initDatabase();
+  t.after(() => db.close());
+  await forumChecks(t, db, require('../src/socketHandlers/permissions')(db));
+});
+
+test('forum votes, picture votes and topic mutes on PostgreSQL', {
   skip: !process.env.HAVEN_TEST_POSTGRES_URL, timeout: 60000,
 }, async t => {
   const { Client } = require('../src/db/pgAddon').loadPg();
   const { PostgresDatabase } = require('../src/db/postgres');
   const { initializePostgres } = require('../src/db/postgres/schema');
-  const createPermissions = require('../src/socketHandlers/asyncPermissions');
-  const { createPostgresForum } = require('../src/socketHandlers/postgresForum');
 
   const admin = new Client({ connectionString: process.env.HAVEN_TEST_POSTGRES_URL });
   await admin.connect();
@@ -31,7 +50,10 @@ test('PostgreSQL forum votes, picture votes and topic mutes follow the SQLite ru
     await admin.end();
   });
   await initializePostgres(db);
+  await forumChecks(t, db, { voteChanges: new Map() });
+});
 
+async function forumChecks(t, db, extras) {
   // A stand-in for socket.io: rooms record what was broadcast, sockets what
   // they were sent directly.
   const broadcasts = [];
@@ -41,12 +63,15 @@ test('PostgreSQL forum votes, picture votes and topic mutes follow the SQLite ru
     to: room => ({ emit: (event, payload) => broadcasts.push({ room, event, payload }) }),
   };
   let listBroadcasts = 0;
-  const register = createPostgresForum({ io, db, permissions: createPermissions(db), broadcastChannelLists: () => { listBroadcasts++; } });
+  const ctx = { ...extras, io, db, broadcastChannelLists: () => { listBroadcasts++; } };
   function connect(user) {
     const handlers = new Map();
     const socket = { id: crypto.randomUUID(), user: { ...user }, sent: [], emit(event, payload) { this.sent.push({ event, payload }); } };
     sockets.set(socket.id, socket);
-    register(socket, (event, handler) => handlers.set(event, handler));
+    const on = (event, handler) => handlers.set(event, handler);
+    registerForumVotes(socket, ctx, on);
+    registerForumUnread(socket, ctx, on);
+    socket.handlers = handlers;
     socket.call = (event, data) => new Promise((resolve, reject) => {
       let replied = false;
       Promise.resolve(handlers.get(event)(data, result => { replied = true; resolve(result); }))
@@ -106,7 +131,7 @@ test('PostgreSQL forum votes, picture votes and topic mutes follow the SQLite ru
     assert.deepEqual(await aliceSocket.call('vote-topic', null), { error: 'Invalid request' });
     assert.deepEqual(await outsiderSocket.call('vote-topic', { messageId: topic.id, value: 1 }), { error: 'Not a member of this channel' });
 
-    await db.prepare("INSERT INTO mutes (user_id, muted_by, expires_at) VALUES (?, ?, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '10 minutes')").run(bob.id, owner.id);
+    await db.prepare("INSERT INTO mutes (user_id, muted_by, expires_at) VALUES (?, ?, ?)").run(bob.id, owner.id, new Date(Date.now() + 600000).toISOString().slice(0, 19).replace('T', ' '));
     assert.deepEqual(await bobSocket.call('vote-topic', { messageId: topic.id, value: 1 }), { error: 'You are in a timeout' });
     await db.prepare('DELETE FROM mutes WHERE user_id = ?').run(bob.id);
 
@@ -186,4 +211,39 @@ test('PostgreSQL forum votes, picture votes and topic mutes follow the SQLite ru
     assert.equal(outsiderSocket.sent.length + aliceTab.sent.length, heard);
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM forum_topic_mutes').get()).n, 0);
   });
-});
+
+  await t.test('votes cast together all count, and viewers see the totals only go up', async () => {
+    const topic = await post(forum.id, owner.id, 'busy topic');
+    const from = broadcasts.length;
+    await Promise.all([aliceSocket, bobSocket, ownerSocket].map(s => s.call('vote-topic', { messageId: topic.id, value: 1 })));
+    assert.deepEqual(broadcasts.slice(from).map(b => b.payload.likes), [1, 2, 3]);
+  });
+
+  await t.test('a vote that cannot be saved is reported and nobody hears of it', async () => {
+    const topic = await post(forum.id, owner.id, 'unlucky topic');
+    const from = broadcasts.length;
+    await db.exec('ALTER TABLE forum_votes RENAME TO forum_votes_away');
+    const silenced = t.mock.method(console, 'error', () => {});
+    try {
+      assert.deepEqual(await aliceSocket.call('vote-topic', { messageId: topic.id, value: 1 }), { error: 'Failed to save the vote' });
+    } finally {
+      silenced.mock.restore();
+      await db.exec('ALTER TABLE forum_votes_away RENAME TO forum_votes');
+    }
+    assert.equal(broadcasts.length, from);
+    assert.equal(await vote(topic.id, alice.id), undefined);
+    assert.equal((await aliceSocket.call('vote-topic', { messageId: topic.id, value: 1 })).likes, 1);
+  });
+
+  if (db.kind === 'sqlite') {
+    await t.test('SQLite answers inside the socket event, so no other handler runs in between', async () => {
+      const topic = await post(forum.id, owner.id, 'one turn');
+      let answer = null;
+      aliceSocket.handlers.get('vote-topic')({ messageId: topic.id, value: 1 }, result => { answer = result; });
+      assert.equal(answer?.likes, 1);
+      const heard = aliceTab.sent.length;
+      aliceSocket.handlers.get('set-topic-mute')({ topicId: topic.id, muted: true });
+      assert.deepEqual(aliceTab.sent.slice(heard).map(s => s.event), ['topic-muted', 'forum-unread']);
+    });
+  }
+}

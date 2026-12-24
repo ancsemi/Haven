@@ -12,7 +12,7 @@ const protectedMessages = require('../protectedMessages');
 const createPermissions = require('./asyncPermissions');
 const { editChannelCode, isString, sanitizeText, utcStamp } = require('./helpers');
 const { postingSettings, checkText } = require('./postgresPosting');
-const { pingSafe } = require('./postgresPolls');
+const { pingSafe } = require('./polls');
 
 const unavailable = 'This message feature is not available on this server yet';
 

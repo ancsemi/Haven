@@ -1,6 +1,7 @@
 'use strict';
 
-// Forum queries for the PostgreSQL preview (socketHandlers/postgresForum.js).
+// Forum queries: votes and topic mutes for both backends, the rest for the
+// PostgreSQL preview (socketHandlers/postgresForum.js).
 // Each helper is one statement and runs on either backend: on SQLite it
 // returns the result, on PostgreSQL a promise of it, as in messageReactions.js.
 
@@ -22,10 +23,6 @@ function saveVote(db, messageId, userId, value) {
 
 function clearVote(db, messageId, userId) {
   return db.prepare('DELETE FROM forum_votes WHERE message_id = ? AND user_id = ?').run(messageId, userId);
-}
-
-function setForumVotesMode(db, channelId, mode) {
-  return db.prepare('UPDATE channels SET forum_votes = ? WHERE id = ?').run(mode, channelId);
 }
 
 // A message with the forum settings its vote checks need.
@@ -196,7 +193,7 @@ function blogCommentCounts(db, ids) {
 }
 
 module.exports = {
-  voteTotals, saveVote, clearVote, setForumVotesMode,
+  voteTotals, saveVote, clearVote,
   voteTarget, messagePlace, isBlogPart, topicChannel, topicForMeta, setTopicMeta, muteTopic, unmuteTopic,
   blogPartIds, blogSettings, topicPage, pinnedTopics, topicVotes, mutedTopics, topicReads, blogCommentCounts,
 };

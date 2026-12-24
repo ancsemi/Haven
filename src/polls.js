@@ -1,8 +1,7 @@
 'use strict';
 
-// Polls as messages.js create-poll and its history show them, for the
-// PostgreSQL preview (socketHandlers/postgresPolls.js and get-messages in
-// postgresPreview.js). The SQLite handlers keep their own copies.
+// What a poll may be and how each reader sees it (socketHandlers/polls.js,
+// and message history in messages.js).
 
 const { sanitizeText } = require('./socketHandlers/helpers');
 
@@ -15,7 +14,7 @@ const UPLOAD_PATH_EXACT_RE = /^\/uploads\/((?!(?:bot-audio|deleted-attachments|s
 // server) and their columns are kept only when valid (#5648).
 function pollRequest(data, maxOptions) {
   if (!data || typeof data !== 'object') return null;
-  const question = typeof data.question === 'string' ? data.question.trim() : '';
+  const question = typeof data.question === 'string' ? sanitizeText(data.question.trim()) : '';
   if (!question || question.length > 300) return null;
   const options = Array.isArray(data.options) ? data.options : [];
   if (options.length < 2 || options.length > maxOptions) return null;
@@ -35,7 +34,7 @@ function pollRequest(data, maxOptions) {
   };
 }
 
-// A poll's votes as one person sees them, as messages.js pollVotesView().
+// A poll's votes as one person sees them.
 // In an anonymous poll everyone else's vote is a blank entry: the counts
 // stay right and your own vote still shows as yours, but no names or ids
 // leave the server.
