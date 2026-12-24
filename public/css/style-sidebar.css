@@ -318,7 +318,7 @@
    the mention rule is written with one class more so it still wins. */
 .channel-badge {
   background: var(--accent);
-  color: var(--accent-text);
+  color: var(--unread-badge-text, var(--accent-text));
   font-size: 0.625rem;
   font-weight: 700;
   min-width: 1.125rem;
