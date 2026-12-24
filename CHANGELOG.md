@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
 
 ### Changed
+- In Settings, clicking the open page's name in the sidebar folds its list of sections away, and clicking it again brings the list back. An arrow beside the name shows which way it is.
 - A forum topic that a moderator closed stays closed: its author can no longer reopen it. Authors still close and reopen their own topics as before.
 - Someone in a timeout cannot vote in polls until it ends, the same as posting and reacting.
 - A display name can no longer be the same as another member's login name, even when that member goes by a different display name.

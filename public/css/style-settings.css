@@ -1024,6 +1024,10 @@
 .sp-body .select-row > select { min-width: 0; max-width: 100%; }
 /* The open page's sections, listed under it in the settings nav. */
 .sp-sub { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 18px; border-left: 1px solid var(--border); }
+.sp-sub[hidden] { display: none; }
+.sp-cat[aria-expanded]::after { content: ''; flex: 0 0 auto; width: 6px; height: 6px; margin: 0 3px 0 auto; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(1px) rotate(-45deg); transition: transform .15s; }
+.sp-cat[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
+#settings-modal.sp-search .sp-cat::after { display: none; }
 .sp-sub-item { display: block; width: 100%; margin-left: -1px; padding: 5px 8px 5px 10px; border: 0; border-left: 2px solid transparent; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: none; color: var(--text-muted); font: inherit; font-size: 0.75rem; font-weight: 500; line-height: 1.25; text-align: left; cursor: pointer; transition: background .15s, color .15s; }
 .sp-sub-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
 .sp-sub-item.active { border-left-color: var(--accent); color: var(--text-primary); font-weight: 600; }

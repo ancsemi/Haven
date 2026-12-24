@@ -42,8 +42,8 @@ _setupSettingsPages() {
       item.dataset.sp = id;
       item.setAttribute('role', 'button');
       item.append(Object.assign(document.createElement('span'), { className: 'sp-icon', textContent: icon }), Object.assign(document.createElement('span'), { textContent: tr(key, label) }));
-      item.addEventListener('click', () => this._showSettingsPage(side, id));
-      item.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), this._showSettingsPage(side, id)));
+      item.addEventListener('click', () => this._spClickPage(side, id));
+      item.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), this._spClickPage(side, id)));
       list.append(item);
     });
     s.nav.prepend(list);
@@ -58,7 +58,12 @@ _setupSettingsPages() {
     const side = item.closest('.settings-nav-admin-group') ? 'admin' : 'user', page = sides[side].pages?.find(p => p[4].includes(item.dataset.target));
     page && page[0] !== this._spPage[side] && this._showSettingsPage(side, page[0], item.dataset.target);
   }, true);
-  ['input', 'keyup', 'search'].forEach(ev => modal.addEventListener(ev, (e) => e.target?.id === 'settings-search' && modal.classList.toggle('sp-search', !!e.target.value.trim())));
+  ['input', 'keyup', 'search'].forEach(ev => modal.addEventListener(ev, (e) => {
+    if (e.target?.id !== 'settings-search') return;
+    const was = modal.classList.contains('sp-search'), now = modal.classList.toggle('sp-search', !!e.target.value.trim());
+    // A page picked during the search could only list the sections that matched.
+    if (was && !now) setTimeout(() => Object.entries(sides).forEach(([side, s]) => { if (s.pages) { this._spBuildSub(side); this._spFollowScroll(side); } }), 0);
+  }));
   document.querySelectorAll('#settings-tab-bar .settings-tab').forEach(tab => tab.addEventListener('click', () => setTimeout(() => this._showSettingsPage(tab.dataset.tab === 'admin' ? 'admin' : 'user'), 0)));
   document.getElementById('open-settings-btn')?.addEventListener('click', () => setTimeout(() => { this._showSettingsPage('user'); this._showSettingsPage('admin'); }, 0));
   // The page's sections, listed under it in the nav. On a narrow screen the
@@ -97,7 +102,7 @@ _spBuildSub(side) {
     .filter(sec => getComputedStyle(sec).display !== 'none').map(sec => [sec, this._spSectionLabel(sec)]).filter(x => x[1])
     // In the order the page shows them, which is not always the order the page lists them in.
     .sort((a, b) => (a[0].compareDocumentPosition(b[0]) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-  if (items.length < 2) { s.sub.remove(); return; }
+  if (items.length < 2) { s.sub.remove(); this._spSyncSub(side); return; }
   s.sub.setAttribute('aria-label', page[3]);
   items.forEach(([sec, label]) => {
     const b = Object.assign(document.createElement('button'), { type: 'button', className: 'sp-sub-item', textContent: label });
@@ -112,7 +117,24 @@ _spBuildSub(side) {
     s.sub.append(b);
   });
   this._spPlaceSub(side);
+  this._spSyncSub(side);
   this._spMarkSub(side, items[0][0].id);
+},
+// The open page's name folds and unfolds its list; the page itself stays.
+// During a search the list is hidden anyway, so a click only picks the page.
+_spClickPage(side, id) {
+  const s = this._spSides[side], searching = document.getElementById('settings-modal').classList.contains('sp-search');
+  if (id !== this._spPage[side] || !s.sub?.isConnected || searching) return this._showSettingsPage(side, id);
+  s.subClosed = !s.subClosed;
+  this._spSyncSub(side);
+},
+_spSyncSub(side) {
+  const s = this._spSides[side], listed = !!s.sub?.isConnected;
+  if (listed) s.sub.hidden = !!s.subClosed;
+  s.list.querySelectorAll('.sp-cat').forEach(c => {
+    if (listed && c.classList.contains('active')) c.setAttribute('aria-expanded', String(!s.subClosed));
+    else c.removeAttribute('aria-expanded');
+  });
 },
 _spPlaceSub(side) {
   const s = this._spSides?.[side], active = s?.list?.querySelector('.sp-cat.active');
@@ -178,6 +200,8 @@ _showSettingsPage(side, id, skip) {
   const usable = s.pages.filter(p => p[4].some(sid => this._spAvailable(side, sid)));
   const page = usable.find(p => p[0] === (id || this._spPage[side])) || usable[0];
   if (!page) return;
+  // A page opens with its list showing.
+  if (page[0] !== this._spPage[side]) s.subClosed = false;
   this._spPage[side] = page[0];
   s.list.querySelectorAll('.sp-cat').forEach(c => { const on = c.dataset.sp === page[0]; c.classList.toggle('active', on); c.setAttribute('aria-current', on ? 'page' : 'false'); c.style.display = usable.some(p => p[0] === c.dataset.sp) ? '' : 'none'; on && s.list.scrollWidth > s.list.clientWidth && c.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
   s.body.querySelectorAll(s.sel).forEach(sec => sec.id !== 'admin-mod-panel' && sec.classList.toggle('sp-off', !page[4].includes(sec.id)));
