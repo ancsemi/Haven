@@ -45,12 +45,16 @@ async function creationTopicRefusal(tx, user, perms, channelId, topic) {
   return textRefusal(tx, topic, user, saved, { surface: 'channel', effectiveLevel });
 }
 
-function refuseYoungAccount(socket, saved, effectiveLevel) {
-  const { isAdmin, createdAt } = socket.user;
+// null, or how long this new account still waits before posting.
+function youngAccountWait({ isAdmin, createdAt }, saved, effectiveLevel) {
   const minutes = automod.newAccountWaitMinutes({ isAdmin, createdAt, effectiveLevel }, saved);
-  if (minutes <= 0) return false;
-  socket.emit('new-account-wait', { minutes, message: waitMessage(minutes) });
-  return true;
+  return minutes > 0 ? { minutes, message: waitMessage(minutes) } : null;
+}
+
+function refuseYoungAccount(socket, saved, effectiveLevel) {
+  const wait = youngAccountWait(socket.user, saved, effectiveLevel);
+  if (wait) socket.emit('new-account-wait', wait);
+  return !!wait;
 }
 
 function needsUnmigratedSend(data, content) {
@@ -315,7 +319,10 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     return {
       run: (work, failed) => withPostingTransaction(user, async tx => ({ effect: await runAsync(work(tx)), slowKey }))
         .then(({ effect }) => effect?.(), failed),
-      flood: () => refusalOf(() => checkFlood(user)),
+      // Only posting has a limit of its own here; anything else ('event')
+      // counts towards the limit on all of a member's requests.
+      flood: (bucket = 'message') => (bucket === 'message' ? refusalOf(() => checkFlood(user)) : null),
+      youngAccountWait: async (tx, perms, channelId) => youngAccountWait(user, await postingSettings(tx), await levelIn(perms, channelId)),
       youngAccount: async (tx, perms, channelId) => refuseYoungAccount(socket, await postingSettings(tx), await levelIn(perms, channelId)),
       async text(tx, perms, text, { surface, channelId }) {
         const refusal = await textRefusal(tx, text, user, await postingSettings(tx), { surface, effectiveLevel: await levelIn(perms, channelId) });

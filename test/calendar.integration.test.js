@@ -8,6 +8,7 @@
 //   node --test test/calendar.integration.test.js
 
 const assert = require('node:assert/strict');
+const { setTimeout: wait } = require('node:timers/promises');
 const { onBothServers, packet, emit } = require('./bothServers');
 
 const DAY = 86400000;
@@ -188,17 +189,38 @@ onBothServers('calendars', async (t, server) => {
   });
 
   await t.test('changes made at the same moment are announced in the order they were saved', async () => {
-    const heard = [];
-    const listen = data => heard.push(data.event.going);
-    N.on('calendar-changed', listen);
-    const all = [N, B, M];
-    for (const status of [null, 'going', null, 'going']) for (const client of all) client.emit('calendar-rsvp', { id: match.id, status });
-    for (const client of all) await drain(client);
+    const admin = await connect(boss.token);
+    const racer = await account('Racer');
+    await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(channel.id, racer.id);
+    const creator = await connect(racer.token);
+    const event = await make(creator, 'Race', at(12));
     await drain(N);
+    const heard = [];
+    const listen = data => heard.push(data.event.title);
+    N.on('calendar-changed', listen);
+    const rename = (client, title) => ask(client, 'calendar-update', { id: event.id, title });
+    const renames = async (between = async () => { /* no pause */ }) => {
+      const first = rename(admin, 'by the admin');
+      await between();
+      return Promise.all([first, rename(creator, 'by its creator')]);
+    };
+    if (kind === 'postgres') {
+      // The admin's change also goes on the audit log. Hold that up, so the
+      // creator's change is saved while the admin's is still to be announced.
+      let both;
+      await db.withTransaction(async tx => {
+        await tx.exec('LOCK TABLE audit_log IN EXCLUSIVE MODE');
+        both = renames(async () => { while ((await stored(event.id)).title === 'Race') await wait(20); });
+        await wait(500);
+      });
+      await both;
+    } else {
+      await renames();
+    }
+    await drain(N);
+    assert.deepEqual(heard, ['by the admin', 'by its creator']);
+    assert.equal((await stored(event.id)).title, 'by its creator');
     N.off('calendar-changed', listen);
-    assert.equal(heard.length, 12);
-    assert.equal(heard.at(-1), 3);
-    for (let i = 1; i < heard.length; i++) assert.ok(Math.abs(heard[i] - heard[i - 1]) <= 1, heard.join(' '));
   });
 
   await t.test('an event outlives the account that added it', async () => {
