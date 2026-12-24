@@ -1,8 +1,9 @@
 'use strict';
 
 // Profile badges (#5632): the admin's badge list, giving and taking back
-// hand-given badges. A member hiding one of their own is in profiles.js.
-// Data and counting live in src/badges.js; icon uploads in src/routes/badges.js.
+// hand-given badges, for both backends. A member hiding one of their own is in
+// profiles.js. Data and counting live in src/badges.js; icon uploads in
+// src/routes/badges.js.
 //
 // Rules, the same ones role assignment follows:
 //   - Definitions and hand-giving need the admin or Manage Badges.
@@ -15,249 +16,206 @@
 const path = require('path');
 const badges = require('../badges');
 const storage = require('../storage');
+const createPermissions = require('./asyncPermissions');
+const { deliverSteps, serializableSteps } = require('../db/transactionSteps');
 
-module.exports = function register(socket, ctx) {
-  const { db, userHasPermission, getUserEffectiveLevel, logAudit } = ctx;
-  const audit = typeof logAudit === 'function' ? logAudit : () => {};
-  const answer = (cb) => (typeof cb === 'function' ? cb : () => {});
+module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
+  const { db } = ctx;
+  const pg = db.kind === 'postgres';
 
-  const canManage = () => {
-    if (!socket.user || socket.user.isBot) return false;
+  // One event. work(tx, data, perms) runs for people who may manage badges and
+  // gives the answer: { error }, or { reply, audit, dropIcon }, where audit is
+  // recorded and an icon no badge uses any more removed once it is saved.
+  // prepare(data) runs before the transaction, for reading files.
+  function handle(event, failure, work, { prepare, serializable = false } = {}) {
+    on(event, (data, callback) => {
+      const cb = typeof callback === 'function' ? callback : () => {};
+      const failed = err => {
+        console.error(`[badges] ${event} failed:`, err.message);
+        cb({ error: failure });
+      };
+      const asManager = next => deliverSteps(db, function* (tx) {
+        const perms = pg ? createPermissions(tx) : ctx;
+        const allowed = socket.user && !socket.user.isBot &&
+          (socket.user.isAdmin || (yield perms.userHasPermission(socket.user.id, 'manage_badges')));
+        if (!allowed) return () => cb({ error: 'You do not have permission to manage badges' });
+        return yield* next(tx, perms);
+      }, failed, serializable ? serializableSteps : undefined);
+      function* finish(tx, perms, prepared) {
+        const { error, reply, audit, dropIcon } = yield* work(tx, data, perms, prepared);
+        if (error) return () => cb({ error });
+        const unused = dropIcon && badges.ICON_PATH_RE.test(dropIcon) && !(yield badges.iconInUse(tx, dropIcon));
+        return async () => {
+          // SQLite must not wait before the audit and the answer unless there
+          // is a file to remove.
+          if (unused) await removeIcon(dropIcon);
+          const audited = audit && ctx.logAudit?.({ actor: socket.user, ...audit });
+          if (pg) await audited;
+          cb(reply);
+        };
+      }
+      if (!prepare) return asManager(finish);
+      // Checked again afterwards, in the transaction that makes the change.
+      return asManager(function* () {
+        return () => prepare(data).then(prepared => asManager((tx, perms) => finish(tx, perms, prepared)), failed);
+      });
+    });
+  }
+
+  // The change is saved by now, so a file left behind is only logged.
+  async function removeIcon(icon) {
     try {
-      return !!(socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_badges'));
+      await storage.remove(`badges/${path.basename(icon)}`);
     } catch (err) {
-      console.warn('[badges] permission check failed:', err.message);
-      return false;
+      console.warn('[badges] could not remove an unused icon:', err.message);
     }
-  };
+  }
 
   // Ranked below the caller (the admin may act on anyone, themselves too).
-  const canActOn = (userId) => {
-    if (socket.user.isAdmin) return true;
-    if (userId === socket.user.id) return false;
-    try {
-      return getUserEffectiveLevel(userId) < getUserEffectiveLevel(socket.user.id);
-    } catch (err) {
-      console.warn('[badges] rank check failed:', err.message);
-      return false;
-    }
-  };
+  function* canActOn(perms, userId) {
+    const { user } = socket;
+    if (user.isAdmin) return true;
+    if (userId === user.id) return false;
+    return (yield perms.getUserEffectiveLevel(userId)) < (yield perms.getUserEffectiveLevel(user.id));
+  }
 
   // null when the caller may tie a badge to this role, else the reason.
-  const roleRefusal = (roleId) => {
+  function* roleRefusal(tx, perms, roleId) {
     if (socket.user.isAdmin || roleId == null) return null;
-    try {
-      const role = db.prepare('SELECT level FROM roles WHERE id = ?').get(roleId);
-      if (!role) return null;
-      return role.level < getUserEffectiveLevel(socket.user.id) ? null : 'You can only tie badges to roles below your own';
-    } catch (err) {
-      console.warn('[badges] role check failed:', err.message);
-      return 'Could not check that role';
-    }
-  };
+    const role = yield tx.prepare('SELECT level FROM roles WHERE id = ?').get(roleId);
+    if (!role || role.level < (yield perms.getUserEffectiveLevel(socket.user.id))) return null;
+    return 'You can only tie badges to roles below your own';
+  }
 
-  const nameOf = (userId) => {
-    const row = db.prepare('SELECT COALESCE(display_name, username) AS name FROM users WHERE id = ?').get(userId);
-    return row ? row.name : null;
-  };
+  function* nameOf(tx, userId) {
+    return (yield tx.prepare('SELECT COALESCE(display_name, username) AS name FROM users WHERE id = ?').get(userId))?.name;
+  }
 
-  // An uploaded icon no badge uses any more goes from storage.
-  const dropIconFile = async (icon) => {
-    if (!icon || !badges.ICON_PATH_RE.test(icon)) return;
-    if (db.prepare("SELECT 1 FROM badges WHERE icon_type = 'image' AND icon = ?").get(icon)) return;
-    await storage.remove(`badges/${path.basename(icon)}`);
-  };
+  // Uploaded pictures are told apart by their bytes, so the file is read
+  // before the transaction that needs its key.
+  async function readIcon(data) {
+    // Only SQLite has badges from before icon keys.
+    if (!pg) await badges.fillImageKeys(db, storage);
+    const icon = data?.icon;
+    return typeof icon === 'string' && badges.ICON_PATH_RE.test(icon) ? badges.imageIconKey(icon, storage) : null;
+  }
 
   // The icon key for a checked badge, or the reason it cannot be used: the
   // uploaded file is gone, or another badge already shows this icon.
-  const keyFor = async (b, current = null) => {
+  function* keyFor(tx, b, uploadedKey, current = null) {
     const same = current && current.icon_type === b.icon_type && current.icon === b.icon && current.icon_key;
-    const key = same ? current.icon_key
-      : b.icon_type === 'image' ? await badges.imageIconKey(b.icon, storage) : badges.iconKey(b.icon_type, b.icon);
+    const key = same || (b.icon_type === 'image' ? uploadedKey : badges.iconKey(b.icon_type, b.icon));
     if (!key) return { error: 'That uploaded icon is missing, upload it again' };
-    await badges.fillImageKeys(db, storage);
-    const other = badges.iconTakenBy(db, key, current ? current.id : null);
-    if (other) return { error: `Another badge already uses this icon (${other.name})` };
-    return { key };
-  };
+    const other = yield badges.iconTakenBy(tx, key, current ? current.id : null);
+    return other ? { error: `Another badge already uses this icon (${other.name})` } : { key };
+  }
 
-  const fullList = () => ({
-    ok: true,
-    badges: badges.listBadges(db),
-    roles: db.prepare("SELECT id, name, level, color FROM roles WHERE scope = 'server' ORDER BY level DESC, name").all(),
-    builtinIcons: badges.BUILTIN_ICONS,
-    canEditAll: !!socket.user.isAdmin,
-    myLevel: socket.user.isAdmin ? 100 : getUserEffectiveLevel(socket.user.id),
+  function* fullList(tx, perms) {
+    return {
+      ok: true,
+      badges: yield* badges.listBadges(tx),
+      roles: yield tx.prepare("SELECT id, name, level, color FROM roles WHERE scope = 'server' ORDER BY level DESC, name").all(),
+      builtinIcons: badges.BUILTIN_ICONS,
+      canEditAll: !!socket.user.isAdmin,
+      myLevel: socket.user.isAdmin ? 100 : yield perms.getUserEffectiveLevel(socket.user.id),
+    };
+  }
+
+  handle('get-badges', 'Could not load badges', function* (tx, _data, perms) {
+    return { reply: yield* fullList(tx, perms) };
   });
 
-  socket.on('get-badges', (data, callback) => {
-    const cb = answer(callback);
-    if (!canManage()) return cb({ error: 'You do not have permission to manage badges' });
-    try {
-      cb(fullList());
-    } catch (err) {
-      console.error('[badges] list failed:', err.message);
-      cb({ error: 'Could not load badges' });
-    }
-  });
+  handle('create-badge', 'Could not create the badge', function* (tx, data, perms, uploadedKey) {
+    const { n, last } = yield tx.prepare('SELECT COUNT(*) AS n, MAX(position) AS last FROM badges').get();
+    if (n >= badges.MAX_BADGES) return { error: `A server can have up to ${badges.MAX_BADGES} badges` };
+    const { error, badge: b } = yield* badges.readBadgeInput(tx, data);
+    if (error) return { error };
+    const refusal = yield* roleRefusal(tx, perms, b.role_id);
+    if (refusal) return { error: refusal };
+    const icon = yield* keyFor(tx, b, uploadedKey);
+    if (icon.error) return icon;
+    const { id } = yield tx.prepare(`INSERT INTO badges (name, description, icon_type, icon, icon_key, kind, threshold, role_id, enabled, position, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+      .get(b.name, b.description, b.icon_type, b.icon, icon.key, b.kind, b.threshold, b.role_id, b.enabled, (last ?? -1) + 1, socket.user.id);
+    return {
+      reply: { ...(yield* fullList(tx, perms)), badgeId: id },
+      audit: { action: 'badge_create', target_type: 'badge', target_id: id, target_name: b.name,
+        details: { kind: b.kind, threshold: b.threshold, roleId: b.role_id, enabled: !!b.enabled } },
+    };
+  }, { prepare: readIcon, serializable: true });
 
-  socket.on('create-badge', async (data, callback) => {
-    const cb = answer(callback);
-    if (!canManage()) return cb({ error: 'You do not have permission to manage badges' });
-    try {
-      const count = db.prepare('SELECT COUNT(*) AS n FROM badges').get().n;
-      if (count >= badges.MAX_BADGES) return cb({ error: `A server can have up to ${badges.MAX_BADGES} badges` });
-      const read = badges.readBadgeInput(db, data);
-      if (read.error) return cb({ error: read.error });
-      const b = read.badge;
-      const refusal = roleRefusal(b.role_id);
-      if (refusal) return cb({ error: refusal });
-      const icon = await keyFor(b);
-      if (icon.error) return cb({ error: icon.error });
-      const position = (db.prepare('SELECT MAX(position) AS p FROM badges').get().p ?? -1) + 1;
-      const id = db.prepare(`INSERT INTO badges (name, description, icon_type, icon, icon_key, kind, threshold, role_id, enabled, position, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(b.name, b.description, b.icon_type, b.icon, icon.key, b.kind, b.threshold, b.role_id, b.enabled, position, socket.user.id).lastInsertRowid;
-      audit({ actor: socket.user, action: 'badge_create', target_type: 'badge', target_id: Number(id), target_name: b.name,
-        details: { kind: b.kind, threshold: b.threshold, roleId: b.role_id, enabled: !!b.enabled } });
-      cb({ ...fullList(), badgeId: Number(id) });
-    } catch (err) {
-      console.error('[badges] create failed:', err.message);
-      cb({ error: 'Could not create the badge' });
-    }
-  });
-
-  socket.on('update-badge', async (data, callback) => {
-    const cb = answer(callback);
-    if (!canManage()) return cb({ error: 'You do not have permission to manage badges' });
-    try {
-      const current = badges.getBadge(db, data && data.badgeId);
-      if (!current) return cb({ error: 'Badge not found' });
-      const read = badges.readBadgeInput(db, data, current);
-      if (read.error) return cb({ error: read.error });
-      const b = read.badge;
-      const refusal = roleRefusal(current.role_id) || roleRefusal(b.role_id);
-      if (refusal) return cb({ error: refusal });
-      const icon = await keyFor(b, current);
-      if (icon.error) return cb({ error: icon.error });
-      // Hand-given copies only make sense on a hand-given badge.
-      const dropHolders = current.kind === 'manual' && b.kind !== 'manual';
-      db.transaction(() => {
-        db.prepare(`UPDATE badges SET name = ?, description = ?, icon_type = ?, icon = ?, icon_key = ?, kind = ?, threshold = ?, role_id = ?, enabled = ?
-          WHERE id = ?`).run(b.name, b.description, b.icon_type, b.icon, icon.key, b.kind, b.threshold, b.role_id, b.enabled, current.id);
-        if (dropHolders) db.prepare('DELETE FROM user_badges WHERE badge_id = ?').run(current.id);
-      })();
-      if (current.icon !== b.icon) await dropIconFile(current.icon);
-      audit({ actor: socket.user, action: 'badge_update', target_type: 'badge', target_id: current.id, target_name: b.name,
+  handle('update-badge', 'Could not save the badge', function* (tx, data, perms, uploadedKey) {
+    const current = yield badges.getBadge(tx, data?.badgeId);
+    if (!current) return { error: 'Badge not found' };
+    const { error, badge: b } = yield* badges.readBadgeInput(tx, data, current);
+    if (error) return { error };
+    const refusal = (yield* roleRefusal(tx, perms, current.role_id)) || (yield* roleRefusal(tx, perms, b.role_id));
+    if (refusal) return { error: refusal };
+    const icon = yield* keyFor(tx, b, uploadedKey, current);
+    if (icon.error) return icon;
+    yield tx.prepare(`UPDATE badges SET name = ?, description = ?, icon_type = ?, icon = ?, icon_key = ?, kind = ?, threshold = ?, role_id = ?, enabled = ?
+      WHERE id = ?`).run(b.name, b.description, b.icon_type, b.icon, icon.key, b.kind, b.threshold, b.role_id, b.enabled, current.id);
+    // Hand-given copies only make sense on a hand-given badge.
+    const dropHolders = current.kind === 'manual' && b.kind !== 'manual';
+    if (dropHolders) yield tx.prepare('DELETE FROM user_badges WHERE badge_id = ?').run(current.id);
+    return {
+      reply: yield* fullList(tx, perms),
+      dropIcon: current.icon !== b.icon ? current.icon : null,
+      audit: { action: 'badge_update', target_type: 'badge', target_id: current.id, target_name: b.name,
         details: { kind: b.kind, threshold: b.threshold, roleId: b.role_id, enabled: !!b.enabled, renamedFrom: current.name !== b.name ? current.name : null,
-          descriptionChanged: current.description !== b.description, iconChanged: current.icon !== b.icon, holdersRemoved: !!dropHolders } });
-      cb(fullList());
-    } catch (err) {
-      console.error('[badges] update failed:', err.message);
-      cb({ error: 'Could not save the badge' });
-    }
-  });
+          descriptionChanged: current.description !== b.description, iconChanged: current.icon !== b.icon, holdersRemoved: dropHolders } },
+    };
+  }, { prepare: readIcon, serializable: true });
 
-  socket.on('delete-badge', async (data, callback) => {
-    const cb = answer(callback);
-    if (!canManage()) return cb({ error: 'You do not have permission to manage badges' });
-    try {
-      const current = badges.getBadge(db, data && data.badgeId);
-      if (!current) return cb({ error: 'Badge not found' });
-      const refusal = roleRefusal(current.role_id);
-      if (refusal) return cb({ error: refusal });
-      db.prepare('DELETE FROM badges WHERE id = ?').run(current.id);
-      await dropIconFile(current.icon);
-      audit({ actor: socket.user, action: 'badge_delete', target_type: 'badge', target_id: current.id, target_name: current.name,
-        details: { kind: current.kind } });
-      cb(fullList());
-    } catch (err) {
-      console.error('[badges] delete failed:', err.message);
-      cb({ error: 'Could not delete the badge' });
-    }
-  });
+  handle('delete-badge', 'Could not delete the badge', function* (tx, data, perms) {
+    const current = yield badges.getBadge(tx, data?.badgeId);
+    if (!current) return { error: 'Badge not found' };
+    const refusal = yield* roleRefusal(tx, perms, current.role_id);
+    if (refusal) return { error: refusal };
+    yield tx.prepare('DELETE FROM badges WHERE id = ?').run(current.id);
+    return {
+      reply: yield* fullList(tx, perms), dropIcon: current.icon,
+      audit: { action: 'badge_delete', target_type: 'badge', target_id: current.id, target_name: current.name, details: { kind: current.kind } },
+    };
+  }, { serializable: true });
 
   // Who holds a hand-given badge, and whether the caller may take it back.
-  socket.on('get-badge-holders', (data, callback) => {
-    const cb = answer(callback);
-    if (!canManage()) return cb({ error: 'You do not have permission to manage badges' });
-    try {
-      const badge = badges.getBadge(db, data && data.badgeId);
-      if (!badge || badge.kind !== 'manual') return cb({ error: 'Badge not found' });
-      const holders = db.prepare(`
-        SELECT ub.user_id, COALESCE(u.display_name, u.username) AS name, ub.granted_at,
-               COALESCE(g.display_name, g.username) AS granted_by
-        FROM user_badges ub JOIN users u ON u.id = ub.user_id LEFT JOIN users g ON g.id = ub.granted_by
-        WHERE ub.badge_id = ? ORDER BY ub.granted_at DESC LIMIT 500
-      `).all(badge.id).map(h => ({ userId: h.user_id, name: h.name, grantedBy: h.granted_by || null, grantedAt: h.granted_at, canRevoke: canActOn(h.user_id) }));
-      cb({ ok: true, holders });
-    } catch (err) {
-      console.error('[badges] holders failed:', err.message);
-      cb({ error: 'Could not load who has this badge' });
+  handle('get-badge-holders', 'Could not load who has this badge', function* (tx, data, perms) {
+    const badge = yield badges.getBadge(tx, data?.badgeId);
+    if (!badge || badge.kind !== 'manual') return { error: 'Badge not found' };
+    const holders = [];
+    for (const h of yield badges.badgeHolders(tx, badge.id)) {
+      holders.push({ userId: h.user_id, name: h.name, grantedBy: h.granted_by || null, grantedAt: h.granted_at, canRevoke: yield* canActOn(perms, h.user_id) });
     }
+    return { reply: { ok: true, holders } };
   });
 
   // The hand-given badges, ticked where this member has them.
-  socket.on('get-member-badges', (data, callback) => {
-    const cb = answer(callback);
-    if (!canManage()) return cb({ error: 'You do not have permission to manage badges' });
-    const userId = data && Number.isInteger(data.userId) ? data.userId : null;
-    if (!userId || !nameOf(userId)) return cb({ error: 'Member not found' });
-    if (!canActOn(userId)) return cb({ error: 'You can only give badges to people ranked below you' });
-    try {
-      const held = new Set(db.prepare('SELECT badge_id FROM user_badges WHERE user_id = ?').all(userId).map(r => r.badge_id));
-      const list = db.prepare("SELECT id, name, description, icon_type, icon, enabled FROM badges WHERE kind = 'manual' ORDER BY position, id").all()
-        .map(b => ({ id: b.id, name: b.name, description: b.description, iconType: b.icon_type, icon: b.icon, enabled: !!b.enabled, held: held.has(b.id) }));
-      cb({ ok: true, badges: list });
-    } catch (err) {
-      console.error('[badges] member badges failed:', err.message);
-      cb({ error: 'Could not load badges' });
-    }
+  handle('get-member-badges', 'Could not load badges', function* (tx, data, perms) {
+    const userId = Number.isInteger(data?.userId) ? data.userId : null;
+    if (!userId || !(yield* nameOf(tx, userId))) return { error: 'Member not found' };
+    if (!(yield* canActOn(perms, userId))) return { error: 'You can only give badges to people ranked below you' };
+    return { reply: { ok: true, badges: yield* badges.handGivenBadges(tx, userId) } };
   });
 
-  const handGiven = (data, cb) => {
-    if (!canManage()) { cb({ error: 'You do not have permission to manage badges' }); return null; }
-    const userId = data && Number.isInteger(data.userId) ? data.userId : null;
-    const badge = badges.getBadge(db, data && data.badgeId);
-    if (!userId || !badge || badge.kind !== 'manual') { cb({ error: 'Badge not found' }); return null; }
-    const name = nameOf(userId);
-    if (!name) { cb({ error: 'Member not found' }); return null; }
-    if (!canActOn(userId)) { cb({ error: 'You can only give or take back badges for people ranked below you' }); return null; }
-    return { userId, badge, name };
-  };
-
-  socket.on('grant-badge', (data, callback) => {
-    const cb = answer(callback);
-    const t = handGiven(data, cb);
-    if (!t) return;
-    try {
-      const added = db.prepare('INSERT OR IGNORE INTO user_badges (badge_id, user_id, granted_by) VALUES (?, ?, ?)')
-        .run(t.badge.id, t.userId, socket.user.id).changes;
-      if (added) {
-        audit({ actor: socket.user, action: 'badge_grant', target_type: 'user', target_id: t.userId, target_name: t.name,
-          details: { badgeId: t.badge.id, badgeName: t.badge.name } });
-      }
-      cb({ ok: true, held: true });
-    } catch (err) {
-      console.error('[badges] grant failed:', err.message);
-      cb({ error: 'Could not give the badge' });
-    }
+  // Giving a hand-given badge, or taking it back.
+  function hand(event, failure, { action, held, change }) {
+    handle(event, failure, function* (tx, data, perms) {
+      const userId = Number.isInteger(data?.userId) ? data.userId : null;
+      const badge = yield badges.getBadge(tx, data?.badgeId);
+      if (!userId || !badge || badge.kind !== 'manual') return { error: 'Badge not found' };
+      const name = yield* nameOf(tx, userId);
+      if (!name) return { error: 'Member not found' };
+      if (!(yield* canActOn(perms, userId))) return { error: 'You can only give or take back badges for people ranked below you' };
+      const { changes } = yield change(tx, badge.id, userId);
+      return {
+        reply: { ok: true, held },
+        audit: changes ? { action, target_type: 'user', target_id: userId, target_name: name, details: { badgeId: badge.id, badgeName: badge.name } } : null,
+      };
+    });
+  }
+  hand('grant-badge', 'Could not give the badge', {
+    action: 'badge_grant', held: true, change: (tx, badgeId, userId) => badges.giveBadge(tx, badgeId, userId, socket.user.id),
   });
-
-  socket.on('revoke-badge', (data, callback) => {
-    const cb = answer(callback);
-    const t = handGiven(data, cb);
-    if (!t) return;
-    try {
-      const removed = db.prepare('DELETE FROM user_badges WHERE badge_id = ? AND user_id = ?').run(t.badge.id, t.userId).changes;
-      if (removed) {
-        audit({ actor: socket.user, action: 'badge_revoke', target_type: 'user', target_id: t.userId, target_name: t.name,
-          details: { badgeId: t.badge.id, badgeName: t.badge.name } });
-      }
-      cb({ ok: true, held: false });
-    } catch (err) {
-      console.error('[badges] revoke failed:', err.message);
-      cb({ error: 'Could not take the badge back' });
-    }
-  });
+  hand('revoke-badge', 'Could not take the badge back', { action: 'badge_revoke', held: false, change: badges.takeBadge });
 };

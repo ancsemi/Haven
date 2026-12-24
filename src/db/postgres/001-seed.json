@@ -155,6 +155,29 @@
       "added_by": null
     }
   ],
+  "channel_types": [
+    {
+      "id": 1,
+      "name": "Voice only",
+      "icon": "🔊",
+      "functions": "{\"text\":0,\"media\":0,\"reactions\":1,\"read_only\":0,\"voice\":1,\"streams\":1,\"music\":1,\"soundboard\":1}",
+      "position": 0
+    },
+    {
+      "id": 2,
+      "name": "Text only",
+      "icon": "💬",
+      "functions": "{\"text\":1,\"media\":1,\"reactions\":1,\"read_only\":0,\"voice\":0,\"streams\":0,\"music\":0,\"soundboard\":0}",
+      "position": 1
+    },
+    {
+      "id": 3,
+      "name": "Announcements",
+      "icon": "📢",
+      "functions": "{\"text\":1,\"media\":1,\"reactions\":1,\"read_only\":1,\"voice\":0,\"streams\":0,\"music\":0,\"soundboard\":0}",
+      "position": 2
+    }
+  ],
   "badges": [
     {
       "id": 1,

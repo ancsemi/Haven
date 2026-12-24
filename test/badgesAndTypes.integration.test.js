@@ -88,9 +88,13 @@ onBothServers('badges', async (t, server) => {
     assert.match((await ask(boss, 'create-badge', badge('Shield', '\u{1F6E1}'))).error, taken);
     assert.match((await ask(boss, 'update-badge', { badgeId: guard.badgeId, iconType: 'builtin', icon: 'clock' })).error, taken);
     assert.equal((await ask(boss, 'update-badge', { badgeId: guard.badgeId, name: 'Guardian' })).ok, true);
-    const twins = await Promise.all([boss, keeper].map(client => ask(client, 'create-badge', badge('Twin', '🎲'))));
-    assert.equal(twins.filter(r => r.ok).length, 1, JSON.stringify(twins.map(r => r.error)));
-    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM badges WHERE icon_key = 'emoji:🎲'").get()).n, 1);
+    for (const icon of ['🎲', '🎯', '🎳', '🎻', '🎺', '🥁', '🎸', '🎹']) {
+      const twins = await Promise.all([boss, keeper].map(client => ask(client, 'create-badge', badge('Twin', icon))));
+      assert.equal(twins.filter(r => r.ok).length, 1, icon + JSON.stringify(twins.map(r => r.error)));
+      assert.match(twins.find(r => !r.ok).error, taken);
+    }
+    const keys = (await db.prepare('SELECT icon_key FROM badges').all()).map(row => row.icon_key);
+    assert.equal(new Set(keys).size, keys.length);
   });
 
   await t.test('role badges are tied, by staff, only to roles below their own', async () => {
@@ -242,9 +246,9 @@ onBothServers('channel types', async (t, server) => {
     assert.equal((await ask(mod, 'set-channel-type', { code: channel.code, typeId: null })).ok, true);
     assert.deepEqual([(await saved(channel.id)).type_id, await functionsOf(channel.id)], [null, before]);
     await ask(mod, 'set-channel-type', { code: channel.code, typeId: quiet.id });
-    const heard = packet(reader, 'channel-types');
+    const without = packet(reader, 'channel-types', d => !d.types.some(type => type.id === quiet.id));
     assert.deepEqual(await ask(manager, 'delete-channel-type', { id: quiet.id }), { ok: true });
-    assert.equal((await heard).types.some(type => type.id === quiet.id), false);
+    await without;
     assert.deepEqual([(await saved(channel.id)).type_id, await functionsOf(channel.id)], [null, before]);
     assert.deepEqual((await audits(mod, 'channel_type_%')).map(r => [r.action, r.actor_username, r.target_type, r.target_name, r.details]), [
       ['channel_type_create', 'Manager', 'channel_type', 'Quiet room', null], ['channel_type_set', 'Mod', 'channel', 'Typed', 'Quiet room'],

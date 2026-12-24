@@ -20,6 +20,8 @@ const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
 const { runAsync } = require('../db/transactionSteps');
 const { registerRoleViews } = require('./roleViews');
+const registerBadges = require('./badges');
+const registerChannelTypes = require('./channelTypes');
 const registerChannelSettings = require('./channelSettings');
 const registerChannelFunctions = require('./postgresChannelSettings');
 const registerAdminLists = require('./adminLists');
@@ -396,6 +398,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerPreferences(socket, { db }, on);
     registerEncryptionKeys(socket, { io, db }, on);
     registerRoleViews(socket, on, db, permissions);
+    registerBadges(socket, { db, logAudit }, on);
+    registerChannelTypes(socket, channelSettings, on);
     registerChannelSettings(socket, channelSettings, on);
     registerChannelFunctions(socket, channelSettings, on);
     registerAdminLists(socket, { db, linkPolicy }, on);
