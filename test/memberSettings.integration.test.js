@@ -49,7 +49,7 @@ onBothServers('pictures, card colors and name color', async (t, server) => {
       assert.equal((await shown).users.find(user => user.id === actor.id)[field], `/uploads/${field}-1.png`);
       await db.prepare(`UPDATE users SET ${field} = NULL WHERE id = ?`).run(actor.id);
       const gone = listed(other, actor.id, user => !user[field]);
-      own.emit(event, { url: null });
+      own.emit(event, { url: `/uploads/${field}-2.png` });
       await gone;
     }
   });
@@ -193,8 +193,11 @@ onBothServers('renaming another member', async (t, server) => {
     const list = listed(member, plain.id, user => user.username === 'Badword');
     boss.emit('rename-user-global', { targetId: plain.id, displayName: 'Badword' });
     await list;
+    // Someone in a channel the admin does not have open hears it too.
+    const { clients: [, neighbor] } = await channelWith([above, friend], 'Elsewhere', 'e0033005');
+    const elsewhere = listed(neighbor, above.id, user => user.username === 'Lower Now');
     boss.emit('rename-user-global', { targetId: above.id, displayName: 'Lower Now' });
-    await drain(boss);
+    await elsewhere;
     assert.equal((await saved(above.id)).display_name, 'Lower Now');
   });
 });
@@ -249,6 +252,20 @@ onBothServers('activity', async (t, server) => {
     await off;
     assert.equal(await activity(player), null);
     await emit(own, 'set-preference', 'preference-saved', { key: 'share_game_activity', value: 'true' });
+    assert.equal((await activity(player)).playing.name, 'Quest');
+
+    await emit(own, 'set-preference', 'preference-saved', { key: 'share_activity', value: 'false' });
+    assert.equal(await activity(player), null);
+    await emit(own, 'set-preference', 'preference-saved', { key: 'share_activity', value: 'true' });
+
+    // Going invisible hides what was already showing, also in a list that
+    // keeps offline members.
+    await saveSetting(db, 'member_visibility', 'all');
+    const hidden = listed(other, player.id, user => user.status === 'offline');
+    await emit(own, 'set-status', 'status-updated', { status: 'invisible', statusText: '' });
+    assert.equal((await hidden).users.find(user => user.id === player.id).activity ?? null, null);
+    assert.equal(await activity(player), null);
+    await emit(own, 'set-status', 'status-updated', { status: 'online', statusText: '' });
     assert.equal((await activity(player)).playing.name, 'Quest');
 
     for (const [socket, person] of [[silent, quiet], [unseen, ghost], [visitor, guest]]) {
