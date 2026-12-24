@@ -369,7 +369,7 @@ _createForumTopicEl(msg) {
   const thumb = this._forumThumbOf(msg);
   const count = msg.thread && msg.thread.count ? msg.thread.count : 0;
   const when = this._forumPrefs().sort === 'created' ? new Date(msg.created_at) : new Date(this._forumActivityOf(msg));
-  const canEdit = this.user && (msg.user_id === this.user.id || this.user.isAdmin || (this._hasPerm && this._hasPerm('delete_message')));
+  const canEdit = this._forumCanEditTopic(msg);
   // An NSFW topic blurs its picture and preview behind a label until clicked,
   // like a spoiler; the title stays readable (#5633).
   const cover = blurred ? ` data-nsfw-label="${this._escapeHtml(t('forum.nsfw_reveal'))}"` : '';
@@ -381,11 +381,11 @@ _createForumTopicEl(msg) {
       <div class="forum-topic-title">${unread ? `<span class="forum-unread-dot" title="${t('forum.unread')}"></span>` : ''}${msg.thread && msg.thread.muted ? `<span class="forum-topic-muted" title="${this._escapeHtml(t('forum.topic_muted_title'))}">🔕</span>` : ''}${this._escapeHtml(this._forumTitleOf(msg))}</div>
       <div class="forum-topic-snippet message-content">${this._escapeHtml(this._forumSnippetOf(msg))}</div>
       <div class="forum-topic-meta">
-        <span class="message-author forum-topic-author">${this._escapeHtml(msg.username || '')}</span>
+        <span class="message-author forum-topic-author">${this._escapeHtml(msg.username || '')}</span>${this._forumCohostsHtml(msg)}
         <span class="forum-topic-replies" data-thread-parent="${msg.id}">${this._forumBlogRepliesLabel?.(msg) || (count ? `💬 ${t('forum.replies', { count })}` : t('thread_runtime.reply_to_topic'))}</span>
         ${this._forumVotesHtml ? this._forumVotesHtml(msg) : ''}
         <span class="forum-topic-when" title="${this._fmtDateTime(when)}">${this._forumAgo(when)}</span>
-        ${canEdit ? `<span class="forum-topic-actions">${this._forumCloseButtonHtml(msg)}<button type="button" class="forum-topic-edit" title="${t('forum.edit_post')}">✎</button></span>` : ''}
+        ${canEdit || this._forumIsCohost(msg) ? `<span class="forum-topic-actions">${canEdit ? this._forumCloseButtonHtml(msg) : ''}<button type="button" class="forum-topic-edit" title="${t('forum.edit_post')}">✎</button></span>` : ''}
       </div>
     </div>`;
   this._forumBindVotes?.(el, msg);
@@ -449,7 +449,8 @@ _showForumTopicContextMenu(e, msg) {
   const item = (action, icon, label, cls = '') => `<button class="channel-ctx-item${cls}" data-action="${action}">${icon} <span>${label}</span></button>`;
   const items = [item('open', '🗂️', t('forum.open_topic'))];
   items.push(msg.thread && msg.thread.muted ? item('unmute-topic', '🔔', t('forum.unmute_topic')) : item('mute-topic', '🔕', t('forum.mute_topic')));
-  if (canEdit) items.push(item('edit', '✏️', t('forum.edit_post')));
+  if (canEdit || this._forumIsCohost(msg)) items.push(item('edit', '✏️', t('forum.edit_post')));
+  if (this._forumIsCohost(msg)) items.push(item('leave-cohost', '👋', t('forum.cohost_leave')));
   if (canPin) items.push(msg.pinned ? item('unpin', '📌', t('msg_toolbar.unpin')) : item('pin', '📌', t('msg_toolbar.pin')));
   if (canEdit) items.push(msg.closed ? item('reopen', '🔓', t('forum.reopen_topic')) : item('close', '🔒', t('forum.close_topic')));
   if (canEdit) items.push(msg.nsfw ? item('unnsfw', '🔞', t('forum.unmark_nsfw')) : item('nsfw', '🔞', t('forum.mark_nsfw_menu')));
@@ -483,6 +484,8 @@ _showForumTopicContextMenu(e, msg) {
       this.socket.emit('set-topic-mute', { topicId: msgId, muted: action === 'mute-topic' });
     } else if (action === 'edit') {
       this._forumEditTopicMeta(msgId);
+    } else if (action === 'leave-cohost') {
+      this._forumLeaveCohosts(msgId);
     } else if (action === 'pin') {
       if (await this._showConfirmModal(t('confirm.pin_message'), '')) this.socket.emit('pin-message', { messageId: msgId });
     } else if (action === 'unpin') {
@@ -584,12 +587,13 @@ _forumSyncSelectAll() {
 // The body of a topic changed, from the composer or the ordinary edit path:
 // rebuild its card so the title, snippet and thumbnail follow. Returns true
 // when the topic is on screen.
-_forumApplyContentEdit(messageId, content) {
+_forumApplyContentEdit(messageId, content, editedBy) {
   const topic = this._forumTopics && this._forumTopics.get(messageId);
   if (!topic) return false;
   topic.content = content;
   topic.edited_at = new Date().toISOString();
-  if (this._activeThreadParent === messageId) this._forumThreadRenderTopic?.();
+  topic.edited_by_name = editedBy || null;
+  if (this._activeThreadParent === messageId) { this._forumThreadRenderTopic?.(); this._forumApplyThreadChrome(messageId); }
   const el = document.querySelector(`#forum-topics [data-msg-id="${messageId}"]`);
   if (el) el.replaceWith(this._createForumTopicEl(topic));
   this._lazyMedia && this._lazyPump && this._lazyPump();
@@ -726,7 +730,10 @@ _openForumComposer(existing = null, draft = null) {
   const picked = new Set(existing && Array.isArray(existing.tags) ? existing.tags : ((draft && draft.tags) || []).filter(n => tags.some(tg => tg.name === n)));
   // The author can rewrite the body from here too; it goes through the
   // ordinary edit path, so it gets the same checks as any message (#5650).
-  const canEditBody = !!(existing && this.user && existing.user_id === this.user.id);
+  // So can the co-hosts the author picked (#6042).
+  const mine = !!(existing && this.user && existing.user_id === this.user.id);
+  const canEditBody = mine || !!(existing && this._forumIsCohost(existing));
+  const canClose = !!(existing && this._forumCanEditTopic(existing));
   const maxChars = parseInt(this.serverSettings?.max_message_chars) || 2000;
   // Pictures and files go into the body where the cursor is, each on a line
   // of its own, so a post can be text with pictures between it (#5689, #5690).
@@ -749,10 +756,11 @@ _openForumComposer(existing = null, draft = null) {
         <label class="forum-field"><span>${t('forum.title')}</span><input type="text" id="forum-post-title" maxlength="120" placeholder="${t('forum.title_placeholder')}" value="${this._escapeHtml((existing ? existing.title : draft && draft.title) || '')}"></label>
         ${bodyField}
         ${tags.length ? `<div class="forum-field"><span>${t('forum.tags')} <small>${t('forum.tags_hint')}</small></span><div class="forum-tag-picker">${tags.map(tg => `<button type="button" class="forum-tag-chip${picked.has(tg.name) ? ' active' : ''}" data-tag="${this._escapeHtml(tg.name)}">${tg.emoji ? this._escapeHtml(tg.emoji) + ' ' : ''}${this._escapeHtml(tg.name)}</button>`).join('')}</div></div>` : ''}
-        <label class="forum-field forum-field-closed forum-field-nsfw"><span><input type="checkbox" id="forum-post-nsfw"${(existing || draft) && (existing || draft).nsfw ? ' checked' : ''}> 🔞 ${t('forum.mark_nsfw')}</span></label>
-        ${existing ? `<div class="forum-field forum-state-field"><span>${t('forum.state')}</span><div class="forum-state-switch" role="radiogroup" aria-label="${this._escapeHtml(t('forum.state'))}"><label><input type="radio" name="forum-post-state" value="open"${existing.closed ? '' : ' checked'}><span>🔓 ${t('forum.state_open')}</span></label><label><input type="radio" name="forum-post-state" id="forum-post-closed" value="closed"${existing.closed ? ' checked' : ''}><span>🔒 ${t('forum.closed')}</span></label></div><small>${t('forum.state_hint')}</small></div>` : ''}
+        ${mine ? this._forumCohostFieldHtml() : ''}
+        ${existing && !canClose ? '' : `<label class="forum-field forum-field-closed forum-field-nsfw"><span><input type="checkbox" id="forum-post-nsfw"${(existing || draft) && (existing || draft).nsfw ? ' checked' : ''}> 🔞 ${t('forum.mark_nsfw')}</span></label>`}
+        ${canClose ? `<div class="forum-field forum-state-field"><span>${t('forum.state')}</span><div class="forum-state-switch" role="radiogroup" aria-label="${this._escapeHtml(t('forum.state'))}"><label><input type="radio" name="forum-post-state" value="open"${existing.closed ? '' : ' checked'}><span>🔓 ${t('forum.state_open')}</span></label><label><input type="radio" name="forum-post-state" id="forum-post-closed" value="closed"${existing.closed ? ' checked' : ''}><span>🔒 ${t('forum.closed')}</span></label></div><small>${t('forum.state_hint')}</small></div>` : ''}
       </div>
-      <div class="modal-footer">${canDelete ? `<button type="button" class="btn-sm btn-danger forum-post-delete" id="forum-post-delete">🗑️ ${t('forum.delete_topic')}</button>` : ''}<button type="button" class="btn-sm" id="forum-post-cancel">${t('modals.common.cancel')}</button><button type="button" class="btn-sm btn-accent" id="forum-post-go">${existing ? t('modals.common.save') : t('forum.post')}</button></div>
+      <div class="modal-actions modal-footer">${canDelete ? `<button type="button" class="btn-sm btn-danger forum-post-delete" id="forum-post-delete">🗑️ ${t('forum.delete_topic')}</button>` : ''}<button type="button" class="btn-sm" id="forum-post-cancel">${t('modals.common.cancel')}</button><button type="button" class="btn-sm btn-accent" id="forum-post-go">${existing ? t('modals.common.save') : t('forum.post')}</button></div>
     </div>`;
   document.body.appendChild(overlay);
   let titleEl;
@@ -767,6 +775,7 @@ _openForumComposer(existing = null, draft = null) {
     c.classList.toggle('active', picked.has(name));
     keep();
   }));
+  const saveCohosts = mine ? this._forumCohostField(overlay, existing) : null;
   const bodyInput = overlay.querySelector('#forum-post-body');
   if (bodyInput) {
     const fileInput = overlay.querySelector('#forum-post-file');
@@ -808,18 +817,21 @@ _openForumComposer(existing = null, draft = null) {
       const closedBox = overlay.querySelector('#forum-post-closed');
       const nsfwBox = overlay.querySelector('#forum-post-nsfw');
       this.socket.emit('set-topic-meta', { messageId: existing.id, title, tags: [...picked], closed: closedBox ? closedBox.checked : undefined, nsfw: nsfwBox ? nsfwBox.checked : undefined });
+      saveCohosts?.();
       const bodyEl = overlay.querySelector('#forum-post-body');
       if (bodyEl) {
         const body = bodyEl.value.trim();
         if (body && body !== String(existing.content || '').trim()) {
           this._lastEditDraft = { at: Date.now(), reopen: () => {
             if (code !== this.currentChannel || document.getElementById('forum-post-modal')) return null;
-            this._openForumComposer({ ...existing, title });
+            // From the text as it is now, in case a co-host changed it.
+            const latest = this._forumTopics?.get(existing.id) || existing;
+            this._openForumComposer({ ...latest, title });
             const box = document.getElementById('forum-post-body');
             if (box) box.value = body;
             return box;
           } };
-          this.socket.emit('edit-message', { messageId: existing.id, content: body, channelCode: code });
+          this.socket.emit('edit-message', { messageId: existing.id, content: body, channelCode: code, was: String(existing.content || '') });
         }
       }
       close();
@@ -1055,7 +1067,7 @@ _forumApplyThreadChrome(parentId) {
     <div class="thread-forum-text">
       <div class="thread-forum-title">${this._escapeHtml(this._forumTitleOf(topic))}</div>
       ${flags ? `<div class="forum-topic-tags thread-forum-tags">${flags}</div>` : ''}
-      <div class="thread-forum-meta">${this._escapeHtml(topic.username || '')} · <span title="${this._escapeHtml(this._fmtDateTime(when))}">${this._forumAgo(when)}</span>${this._forumVotesHtml ? this._forumVotesHtml(topic) : ''}</div>
+      <div class="thread-forum-meta">${this._escapeHtml(topic.username || '')}${this._forumCohostsHtml(topic)} · <span title="${this._escapeHtml(this._fmtDateTime(when))}">${this._forumAgo(when)}</span>${this._forumEditedHtml(topic)}${this._forumVotesHtml ? this._forumVotesHtml(topic) : ''}</div>
     </div>
     ${this._forumCanEditTopic(topic) ? this._forumCloseButtonHtml(topic) : ''}
     <button type="button" class="btn-sm thread-forum-layout" title="${this._escapeHtml(t(full ? 'thread_runtime.forum_side_title' : 'thread_runtime.forum_full_title'))}">${t(full ? 'thread_runtime.forum_side' : 'thread_runtime.forum_full')}</button>`;

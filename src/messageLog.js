@@ -148,8 +148,9 @@ function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
       return row ? { channel, row } : null;
     },
 
-    // After the edit went through. Only the author edits, so they are `by`.
-    edited(snapshot, after) {
+    // After the edit went through. The author edits their own message; a
+    // co-host of a forum topic is passed in as the editor.
+    edited(snapshot, after, editor = null) {
       if (!snapshot) return;
       const { channel, row } = snapshot;
       if (row.content === after) return;
@@ -160,7 +161,7 @@ function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
       const at = new Date().toISOString();
       const text = this.textAllowed();
       send('mod-message-edited', channel, () => ({
-        channel: channelOut(channel), by: author(row), at, textIncluded: text,
+        channel: channelOut(channel), by: editor || author(row), at, textIncluded: text,
         message: text ? { ...messageOut(row), before: row.content, after } : messageOut(row),
       }));
     },

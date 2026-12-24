@@ -7,6 +7,7 @@ export default {
 
 _listenFeatureEvents() {
   this._listenForumVotes?.();
+  this._listenForumCohosts?.();
   this._listenCalendar?.();
   this._listenForumBlog?.();
   // ── Read receipts across this account's devices ─────
@@ -489,7 +490,7 @@ _listenMessageChanges() {
       }
       // A forum card shows a title and a snippet rather than the message
       // body, so it is rebuilt from the new text instead of patched in place.
-      if (this._forumActive && this._forumApplyContentEdit?.(data.messageId, displayContent)) return;
+      if (this._forumActive && this._forumApplyContentEdit?.(data.messageId, displayContent, data.editedBy)) return;
       msgEls.forEach((msgEl) => {
         const contentEl = msgEl.querySelector('.message-content, .thread-msg-content');
         if (!contentEl) return;

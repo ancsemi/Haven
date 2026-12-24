@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.33.7934';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7927';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.34.7001';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.34.7002';
 import UIBindMethods   from './modules/app-ui.js?v=4.33.7933';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -28,7 +28,7 @@ import MobileMethods from './modules/app-mobile.js?v=4.29.50';
 import MediaMethods    from './modules/app-media.js?v=4.31.790';
 import ImageZoomMethods from './modules/app-image-zoom.js?v=4.25.20';
 import MediaGridMethods from './modules/app-media-grid.js?v=4.32.7003';
-import FeedAnchorMethods from './modules/app-feed-anchor.js?v=4.34.7001';
+import FeedAnchorMethods from './modules/app-feed-anchor.js?v=4.34.7002';
 import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
 import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
 import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
@@ -42,13 +42,13 @@ import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
 import ContextMethods  from './modules/app-context.js?v=4.32.7600';
-import ChannelMethods  from './modules/app-channels.js?v=4.34.7001';
+import ChannelMethods  from './modules/app-channels.js?v=4.34.7002';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
 import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
 import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
-import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.34.7001';
-import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.34.7001';
+import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.34.7002';
+import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.34.7002';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.33.7923';
@@ -86,9 +86,10 @@ import MessageLogMethods from './modules/app-message-logs.js?v=4.32.7601';
 import PlatformMethods from './modules/app-platform.js?v=4.32.7802';
 import SearchMethods   from './modules/app-search.js?v=4.32.7600';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
-import ForumMethods    from './modules/app-forum.js?v=4.33.7917';
+import ForumMethods    from './modules/app-forum.js?v=4.34.7002';
 import ForumBlogMethods from './modules/app-forum-blog.js?v=4.26.4';
 import ForumVoteMethods from './modules/app-forum-votes.js?v=4.24.3';
+import ForumCohostMethods from './modules/app-forum-cohosts.js?v=4.34.7002';
 import ForumPictureVoteMethods from './modules/app-forum-picture-votes.js?v=4.24.3';
 import CalendarMethods from './modules/app-calendar.js?v=4.31.7410';
 import RoleToolMethods from './modules/app-role-tools.js?v=4.29.102';
@@ -110,7 +111,7 @@ import BlockedNameMethods from './modules/app-blocked-names.js?v=4.29.15';
 import CallSettingsMethods from './modules/app-call-settings.js?v=4.29.77';
 import MasterVolumeMethods from './modules/app-master-volume.js?v=4.29.71';
 import ServerMuteMethods from './modules/app-server-mute.js?v=4.24.26';
-import DmReceiptMethods from './modules/app-dm-receipts.js?v=4.34.7001';
+import DmReceiptMethods from './modules/app-dm-receipts.js?v=4.34.7002';
 import ForumUnreadMethods from './modules/app-forum-unread.js?v=4.21.3';
 import ThreadUnreadMethods from './modules/app-thread-unread.js?v=4.31.2';
 import ThreadDockMethods from './modules/app-thread-dock.js?v=4.25.7';
@@ -710,6 +711,7 @@ Object.assign(HavenApp.prototype,
   FerryMethods,
   ForumMethods,
   ForumVoteMethods,
+  ForumCohostMethods,
   ForumBlogMethods,
   ForumPictureVoteMethods,
   CalendarMethods,

@@ -14,6 +14,7 @@ const { migrateImportedAuthors } = require('./importAuthors');
 const forumUnread = require('./forumUnread');
 const calendarEvents = require('./calendarEvents');
 const { migrateForumVotes } = require('./forumVotes');
+const { migrateTopicCohosts } = require('./topicCohosts');
 const { migrateForumBlog } = require('./forumBlog');
 const { migrateMessageNsfw } = require('./messageNsfw');
 const { convertPermissionThresholds } = require('./permissionThresholds');
@@ -1225,6 +1226,7 @@ function initDatabase() {
   addColumn('channels', 'is_group', "INTEGER DEFAULT 0");
   migrateSelfDms(db, addColumn);
   migrateForumVotes(db, addColumn);
+  migrateTopicCohosts(db, addColumn);
   migrateForumBlog(addColumn);
   migrateMessageNsfw(addColumn);
   db.exec(`

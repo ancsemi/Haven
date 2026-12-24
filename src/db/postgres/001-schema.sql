@@ -381,6 +381,13 @@ CREATE TABLE "forum_topic_mutes" (
   PRIMARY KEY ("user_id", "topic_id")
 );
 
+CREATE TABLE "topic_cohosts" (
+  "topic_id" BIGINT NOT NULL,
+  "user_id" BIGINT NOT NULL,
+  "credited" BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY ("topic_id", "user_id")
+);
+
 CREATE TABLE "forum_votes" (
   "message_id" BIGINT NOT NULL,
   "user_id" BIGINT NOT NULL,
@@ -536,6 +543,7 @@ CREATE TABLE "messages" (
   "persona_avatar" TEXT DEFAULT NULL,
   "blog_comment" BIGINT DEFAULT 0,
   "nsfw_by" BIGINT DEFAULT NULL,
+  "edited_by" BIGINT DEFAULT NULL,
   "imported_from" TEXT DEFAULT NULL,
   "webhook_avatar" TEXT DEFAULT NULL,
   "discord_message_id" TEXT DEFAULT NULL,
@@ -1027,6 +1035,10 @@ ALTER TABLE "forum_topic_mutes" ADD CONSTRAINT "forum_topic_mutes_fk_0" FOREIGN 
 
 ALTER TABLE "forum_topic_mutes" ADD CONSTRAINT "forum_topic_mutes_fk_1" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
+ALTER TABLE "topic_cohosts" ADD CONSTRAINT "topic_cohosts_fk_0" FOREIGN KEY ("topic_id") REFERENCES "messages" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
+
+ALTER TABLE "topic_cohosts" ADD CONSTRAINT "topic_cohosts_fk_1" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
+
 ALTER TABLE "forum_votes" ADD CONSTRAINT "forum_votes_fk_0" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
 
 ALTER TABLE "forum_votes" ADD CONSTRAINT "forum_votes_fk_1" FOREIGN KEY ("message_id") REFERENCES "messages" ("id") ON DELETE CASCADE ON UPDATE NO ACTION;
@@ -1226,6 +1238,7 @@ CREATE INDEX idx_ferry_links_discord ON ferry_links(discord_channel_id);
 CREATE INDEX idx_ferry_message_map_discord ON ferry_message_map (discord_message_id);
 
 CREATE INDEX idx_forum_votes_user ON forum_votes(user_id);
+CREATE INDEX idx_topic_cohosts_user ON topic_cohosts(user_id);
 
 CREATE INDEX idx_listening_tokens_token ON listening_tokens(token);
 CREATE INDEX idx_display_name_history_user ON display_name_history(user_id);

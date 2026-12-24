@@ -92,3 +92,8 @@ test('every Save, Confirm and Done button in a window sits in its pinned row', (
   assert.deepStrictEqual(problems, [], 'finishing buttons outside a pinned row');
 });
 
+// Built in script rather than in app.html, so checked by its markup there.
+test('the forum post window keeps Save in the pinned row', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'public/js/modules/app-forum.js'), 'utf8');
+  assert.match(js, /<\/div>\s*<div class="modal-actions modal-footer">[^\n]*forum-post-go/);
+});

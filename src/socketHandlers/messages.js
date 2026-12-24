@@ -6,6 +6,8 @@ const { pollVotesView } = require('../polls');
 const { deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
 const registerForumTopics = require('./forumTopics');
+const topicCohostEvents = require('./topicCohosts');
+const topicCohosts = require('../topicCohosts');
 const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
 const { getActiveTokenizer, minQueryChars, buildMatchQuery } = require('../searchIndex');
 const selfDestruct = require('../selfDestruct');
@@ -502,6 +504,9 @@ module.exports = function register(socket, ctx) {
     }
     // Likes and dislikes on forum topics, with this reader's own vote (#5742).
     const topicVotes = channel.is_forum ? votesFor(db, socket.user.id, msgIds) : null;
+    // The co-hosts this reader may see, and who edited last (#6042).
+    const topicHosts = channel.is_forum ? topicCohosts.cohostsFor(db, msgIds) : null;
+    const topicEditors = channel.is_forum ? topicCohosts.editorsFor(db, msgIds) : null;
     // Topics this reader muted: they never light up the forum in the sidebar.
     const mutedTopics = channel.is_forum ? forumUnread.mutedIn(db, socket.user.id, msgIds) : null;
     // Replies you have not seen in the chat threads you follow, for the
@@ -557,6 +562,9 @@ module.exports = function register(socket, ctx) {
         obj.thread = tinfo;
         obj.votes = topicVotes.get(m.id) || { likes: 0, dislikes: 0, mine: 0 };
         delete obj.score;
+        const hosts = topicCohosts.visibleTo(topicHosts.get(m.id), m.user_id, socket.user);
+        if (hosts.length) obj.cohosts = hosts;
+        if (topicEditors.has(m.id)) obj.edited_by_name = topicEditors.get(m.id);
       }
       if ('tags' in m) obj.tags = parseTags(m.tags);
       const atags = attachmentTagMap.get(m.id);
@@ -2204,6 +2212,7 @@ module.exports = function register(socket, ctx) {
   // "You are muted for N more minutes", or null when the user has no active
   // mute. Sends, edits and reactions in the server's channels all go through
   // it; DMs are exempt (#5640).
+  const messageText = (d, id) => d.prepare('SELECT content FROM messages WHERE id = ?').get(id)?.content;
   function activeMuteNotice(userId) {
     return muteNotice(getActiveMute(db, userId));
   }
@@ -2245,8 +2254,16 @@ module.exports = function register(socket, ctx) {
     const editSizeWhy = sizeRefusal(data.content, channel, { maxChars: _editMax, maxAttachments: maxAttachmentsSetting(), forumTopic: !!channel.is_forum && !msg.thread_id, bot: !!socket.user.botAccount });
     if (editSizeWhy) return socket.emit('error-msg', editSizeWhy);
 
-    if (msg.user_id !== socket.user.id) {
+    // A forum topic can also be edited by the co-hosts its author picked.
+    const forumTopic = !!channel.is_forum && !channel.is_dm && !kept && !msg.thread_id;
+    const cohost = forumTopic && msg.user_id !== socket.user.id && !!topicCohosts.isCohost(db, msg.id, socket.user.id);
+    if (msg.user_id !== socket.user.id && !cohost) {
       return socket.emit('error-msg', 'You can only edit your own messages');
+    }
+    // Two people can have the same post open. The app says which text its
+    // editor started from, so a save does not wipe out the other's unseen.
+    if (forumTopic && isString(data.was, 0, sizeCeiling(_editMax, true)) && (cohost || topicCohosts.cohostsFor(db, [msg.id]).size) && messageText(db, msg.id) !== data.was) {
+      return socket.emit('error-msg', 'Someone else changed this post while you were editing. Your version is back in the window, and saving again replaces theirs.');
     }
     // A protected message is kept as it was, as a record; editing it would
     // undo that as surely as deleting it.
@@ -2278,11 +2295,17 @@ module.exports = function register(socket, ctx) {
     const logged = messageLog?.captureEdit(channel.id, data.messageId);
     try {
       updateMessageContent(db, data.messageId, newContent);
+      if (forumTopic) topicCohosts.setEditor(db, msg.id, socket.user.id);
+      if (cohost) topicCohosts.creditCohost(db, msg.id, socket.user.id);
     } catch (err) {
       console.error('Edit message error:', err);
       return socket.emit('error-msg', 'Failed to edit message');
     }
-    messageLog?.edited(logged, newContent);
+    messageLog?.edited(logged, newContent, cohost ? { id: socket.user.id, username: socket.user.username, displayName: socket.user.displayName } : null);
+    if (cohost) {
+      logAudit?.({ actor: socket.user, action: 'topic_edit', target_type: 'message', target_id: msg.id,
+        target_name: messageAuthor(db, msg.user_id)?.name || null, details: { channel: messageChannel(db, code)?.name || null } });
+    }
 
     io.to(`channel:${code}`).emit('message-edited', {
       channelCode: code,
@@ -2291,8 +2314,10 @@ module.exports = function register(socket, ctx) {
       // In a DM the app takes a bot's embeds and components from the text.
       bot: socket.user.botAccount || undefined,
       content: newContent,
+      editedBy: cohost ? socket.user.displayName : undefined,
       editedAt: new Date().toISOString()
     });
+    if (cohost) topicCohostEvents.tellRoom(io, db, code, msg);
   });
 
   // ── Delete message ──────────────────────────────────────
@@ -2754,6 +2779,7 @@ module.exports = function register(socket, ctx) {
   };
   registerPolls(socket, shared);
   registerForumTopics(socket, shared);
+  topicCohostEvents.register(socket, ctx);
 
   // ═══════════════════════════════════════════════════════
   // THREADS

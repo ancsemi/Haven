@@ -19,3 +19,11 @@
 .forum-state-switch label span { display: block; padding: 0.35rem 0.9rem; font-size: 0.85rem; color: var(--text-secondary); }
 .forum-state-switch input:checked + span { background: var(--accent); color: var(--accent-text, #fff); font-weight: 600; }
 .forum-state-switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Co-hosted posts: the names on a card and in the open topic, and the picker
+   in the Edit post window. */
+.forum-cohosts { color: var(--text-secondary); font-size: 0.8em; }
+.forum-edited { font-style: italic; }
+.forum-cohost-chips, .forum-cohost-found { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.forum-cohost-chips[hidden], .forum-cohost-found:empty { display: none; }
+.forum-cohost-field small { color: var(--text-muted); font-size: 0.75rem; }

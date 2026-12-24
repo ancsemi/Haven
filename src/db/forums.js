@@ -73,7 +73,7 @@ function topicChannel(db, topicId) {
 // locked the channel and the membership, in that order.
 function topicForMeta(db, channelId, messageId) {
   const lock = db.kind === 'postgres' ? 'FOR NO KEY UPDATE OF m' : '';
-  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, m.is_archived, m.nsfw, m.nsfw_by, c.is_dm, c.forum_tags
+  return db.prepare(`SELECT m.id, m.user_id, m.thread_id, m.is_archived, m.nsfw, m.nsfw_by, m.closed, m.title, m.tags, c.is_dm, c.forum_tags
     FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ? AND m.channel_id = ? ${lock}`).get(messageId, channelId);
 }
 
