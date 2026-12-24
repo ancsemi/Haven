@@ -17,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Changed
 - A forum topic that a moderator closed stays closed: its author can no longer reopen it. Authors still close and reopen their own topics as before.
+- Someone in a timeout cannot vote in polls until it ends, the same as posting and reacting.
 - More of Haven is in Brazilian Portuguese: the emoji Favorites tab and the Create Channel options (thanks jepharaujo, #6025, #6026).
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 

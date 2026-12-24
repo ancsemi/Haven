@@ -116,6 +116,21 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
       assert.match(await refused(), /^You are in a timeout for \d+ more minutes$/);
       await db.prepare('DELETE FROM mutes WHERE user_id = ?').run(ruled.id);
     });
+    await st.test('nobody votes or takes a vote back during a timeout', async () => {
+      const { message: poll } = await emit(boss, 'create-poll', 'new-message', request);
+      const votes = async () => (await db.prepare('SELECT option_index FROM poll_votes WHERE message_id = ? AND user_id = ?').all(poll.id, slowed.id)).map(v => v.option_index);
+      const cast = () => { const seen = packet(boss, 'poll-updated', d => d.messageId === poll.id); slow.emit('vote-poll', { messageId: poll.id, optionIndex: 0 }); return seen; };
+      await cast();
+      await db.prepare('INSERT INTO mutes (user_id, muted_by, expires_at) VALUES (?, ?, ?)')
+        .run(slowed.id, admin.id, new Date(Date.now() + 600000).toISOString().slice(0, 19).replace('T', ' '));
+      for (const [event, optionIndex] of [['vote-poll', 1], ['unvote-poll', 0]]) {
+        assert.match(await emit(slow, event, 'error-msg', { messageId: poll.id, optionIndex }), /^You are in a timeout for \d+ more minutes$/);
+      }
+      assert.deepEqual(await votes(), [0], 'the vote cast before the timeout stands');
+      await db.prepare('DELETE FROM mutes WHERE user_id = ?').run(slowed.id);
+      await emit(slow, 'unvote-poll', 'poll-updated', { messageId: poll.id, optionIndex: 0 });
+      assert.deepEqual(await votes(), []);
+    });
     await rule('role gate', async () => {
       const role = await db.prepare("INSERT INTO roles (name, level) VALUES ('Poll gate', 5) RETURNING id").get();
       await set({ role_gate: JSON.stringify({ mode: 'any', roles: [role.id] }) });

@@ -137,9 +137,9 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
     });
   });
 
-  // In the channel the voter has open. Voting needs membership and the role
-  // gate but stays open during a timeout. Anything that is not a vote on a
-  // poll here is dropped silently.
+  // In the channel the voter has open. Voting needs membership, the role gate
+  // and no timeout, as reacting and forum votes do. Anything that is not a
+  // vote on a poll here is dropped silently.
   function vote(event, voting) {
     on(event, data => {
       if (!data || typeof data !== 'object' || !Number.isSafeInteger(data.messageId) || data.messageId <= 0) return;
@@ -157,6 +157,8 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
         const message = yield pollMessage(tx, channel.id, messageId);
         const poll = message?.poll_data ? parsePoll(message.poll_data) : null;
         if (!poll) return;
+        const mute = muteNotice(yield getActiveMute(tx, user.id));
+        if (mute) return refuse(mute);
         if (voting) {
           if (optionIndex >= poll.options.length) return;
           if (!poll.multiVote) yield removePollVotes(tx, messageId, user.id);
