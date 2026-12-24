@@ -6,8 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
-## [4.33.0] - Unreleased
-
+## [4.33.0] - 2026-12-23
 
 ### Added
 - Manage channels: one window for moving, tagging and ordering channels. Tick as many channels as you like (Shift+click ticks a range), then move them under another channel or to the top level, give them a tag or remove it, and move them up or down. Nothing changes for anyone until you press Save, and then it all saves at once. Open it from a channel's ⋯ menu or the 📋 button above the channel list; its Sorting button opens the sorting options.
@@ -36,6 +35,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - The channel ⋯ menu is shorter. Organize, Move to and Promote to Channel are replaced by Manage channels, and Channel Type, Channel Functions, Roles, Webhooks and Merge into are grouped under Channel settings.
 - Everything a bot sends in a DM or group chat is end to end encrypted, its embeds and components included, which now go inside the encrypted text instead of beside it, and its pictures, videos and files, which are refused at upload when they are not encrypted. Haven refuses anything else with an error telling the bot's author what to change. Clicks on a bot's buttons there, the forms it opens and the answers to them are encrypted between the person and the bot, and the app checks the embeds and forms with the same rules the server uses in a channel. Messages to a bot in a DM must be encrypted too, so a bot that has not published an encryption key cannot be messaged. A bot that sent plain DMs, or embeds beside its encrypted text, has to encrypt them now. See "Encryption for bots" in GUIDE.md.
 - Unread counts in the sidebar come in two colors. A channel with new messages shows its count in the accent color; a mention of you, a reply to you or a DM shows it in red with an @ in front, so a ping stands out from ordinary chatter instead of looking the same as it. A collapsed category, parent channel or tag row takes the color of whatever is folded into it, and reading the channel, or opening the @ list, puts the badge back to the plain unread color. Themes that give the unread badge a color of their own keep it; the mention color follows the theme's own red.
+- Updated two libraries Haven uses, axios and semver, to versions with their latest security fixes.
 
 ### Fixed
 - Haven reconnects by itself after you change your password, sign out other devices or turn on two-factor sign-in. The page used to stay disconnected until you switched away and back.
@@ -53,6 +53,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - A bot's dropdown no longer opens off the bottom of the screen. It opens upward when there is more room above it, is never taller than the space it has, and stays where it belongs while the page scrolls or the window changes size.
 - Two parts of the same bot message can no longer share a `custom_id`. It was checked among an embed's widgets and among the action rows, but not across the two, so a widget and a button could both answer to the same name and a click on one be read as the other.
 - A new account no longer arrives to a sidebar full of red badges. Everything posted before you joined counts as read, in channels and in forum topics alike, so only what happens after you arrive can mark a channel unread. The same goes for a guest, and for a channel you are given access to later: it brings no backlog with it.
+
+## [4.32.1] - 2026-12-22
+
+### Security
+- A round of security fixes across the server, from a full review of the code: game scores, message handling, moderation, roles, sign-in, bots and profiles all got stricter checks. Updating is recommended for everyone.
+- The Shippy Container leaderboard only takes scores from rounds the server can confirm. An admin can remove an entry with the ✕ next to it.
+- Bots made by members who are not the admin follow the same rules as the person who made them: auto-mod applies to what they post, and they can only ping @everyone, @here or a role if that person can.
 
 ## [4.32.0] - 2026-12-08
 
