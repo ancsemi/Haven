@@ -2,7 +2,7 @@
  * @name        Braid
  * @description Mint-on-slate with soft rounded corners and a calm, decluttered look. Pairs with the Braid Layout plugin.
  * @author      Amnibro
- * @version     1.0
+ * @version     1.1
  * @icon        🪢
  */
 
@@ -109,13 +109,14 @@ body { background: var(--bg-primary) !important; color: var(--text-primary) !imp
 .current-user { font-size: .8125rem; font-weight: 600; letter-spacing: -.01em; }
 .icon-btn { width: 2.125rem; height: 2.125rem; padding: 0; border-radius: .625rem; color: var(--text-muted); }
 .icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
-.section-label { font-size: .625rem; font-weight: 650; letter-spacing: .13em; margin: .875rem .625rem .5rem; color: var(--text-muted); }
-.channel-item { margin: 2px .625rem !important; padding: .625rem .75rem !important; border-radius: var(--radius-sm) !important; gap: .5rem; }
+.section-label .icon-btn { width: auto; height: auto; }
+.section-label { font-size: .625rem; font-weight: 650; letter-spacing: .13em; color: var(--text-muted); }
+.channel-item { border-radius: var(--radius-sm) !important; }
 .channel-item:hover { background: var(--bg-hover); }
 .channel-item.active { background: var(--bg-active); }
 .channel-item.active::before { display: none !important; }
 .channel-name { font-size: .875rem !important; font-weight: 550 !important; letter-spacing: -.015em !important; }
-.channel-voice-user { margin: 0 .5rem 0 1.75rem; padding: .25rem .5rem; border-radius: .5rem; }
+.channel-voice-user { border-radius: .5rem; }
 .input-row input { padding: .5rem .75rem; border-radius: .625rem; background: var(--bg-input); border: 1px solid var(--border); font-size: .8125rem; }
 .input-row input:focus { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
 .btn-sm { border-radius: .625rem; padding: .5rem .75rem; font-weight: 550; }
