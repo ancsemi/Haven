@@ -13,7 +13,7 @@
 // promise on PostgreSQL. The caller runs them in a transaction.
 
 const { BUILTIN_THEMES, isThemeFilename } = require('./themeMetadata');
-const { onEither } = require('./db/transactionSteps');
+const onEither = require('./db/onEither');
 const { savePreference, lockUserPreferences } = require('./db/userPreferences');
 
 const SETTING_KEY = 'member_defaults';

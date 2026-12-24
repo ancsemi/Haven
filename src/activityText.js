@@ -8,7 +8,7 @@
 // Answers true or false, or a promise of it on PostgreSQL.
 
 const automod = require('./automod');
-const { onEither } = require('./db/transactionSteps');
+const onEither = require('./db/onEither');
 
 const activityTextAllowed = onEither(function* (db, userId, texts) {
   try {

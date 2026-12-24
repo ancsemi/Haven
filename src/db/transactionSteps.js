@@ -23,12 +23,6 @@ async function runAsync(steps) {
   return step.value;
 }
 
-// A query helper written as steps, called the same way on both databases: it
-// answers directly on SQLite and with a promise on PostgreSQL.
-function onEither(work) {
-  return (db, ...args) => (db.kind === 'postgres' ? runAsync : runSync)(work(db, ...args));
-}
-
 function transactionSteps(db, work, { readOnly = false } = {}) {
   if (db.kind !== 'postgres') return db.transaction(() => runSync(work(db)))();
   return db.withTransaction(async tx => {
@@ -77,4 +71,4 @@ function inOrder(queue, key, change) {
   return current.finally(() => { if (queue.get(key) === current) queue.delete(key); });
 }
 
-module.exports = { runSync, runAsync, onEither, transactionSteps, serializableSteps, deliverSteps, inOrder };
+module.exports = { runSync, runAsync, transactionSteps, serializableSteps, deliverSteps, inOrder };

@@ -11,7 +11,7 @@
 
 // chosenRoleId, withNameColor and setChoice answer with a promise on PostgreSQL.
 
-const { onEither } = require('./db/transactionSteps');
+const onEither = require('./db/onEither');
 const { savePreference, deletePreference } = require('./db/userPreferences');
 
 const PREF = 'name_color_role';
