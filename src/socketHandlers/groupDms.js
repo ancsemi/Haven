@@ -32,6 +32,11 @@ function registerGroupDms(socket, on, ctx) {
   const actor = () => ({ id: socket.user.id, username: socket.user.displayName || socket.user.username });
   const emitNotice = notice => { if (notice) io.to('channel:' + notice.channelCode).emit('group-notice', notice); };
 
+  event('get-group-invites', function* (tx) {
+    const invites = yield* group.listInvites(tx, socket.user.id);
+    return reply('group-dm-invites', { invites });
+  }, { readOnly: true });
+
   function* postingWait(tx) {
     if (!pg) return sqliteWait.youngAccountWait(null);
     if (socket.user.isAdmin) return null;

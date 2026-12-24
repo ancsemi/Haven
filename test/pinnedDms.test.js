@@ -74,10 +74,9 @@ test(`keeps at most ${MAX_PINNED_DMS} pins`, () => {
 });
 
 test('set-preference accepts pinned_dms through the cleaner and it can be deleted', () => {
-  const src = read('src/socketHandlers/users.js');
-  assert.match(src, /'pinned_dms',\n\s*\];/);
-  assert.match(src, /stored = cleanPinnedDms\(db, socket\.user\.id, value\);\n\s*if \(!stored\) return;/);
-  assert.match(src, /const deletableKeys = \[[^\]]*'pinned_dms'\]/);
+  const { allowedKeys, deletableKeys } = require('../src/socketHandlers/preferences');
+  assert.ok(allowedKeys.includes('pinned_dms') && deletableKeys.includes('pinned_dms'));
+  assert.match(read('src/socketHandlers/preferences.js'), /stored = yield cleanPinnedDms\(tx, userId, value\);/);
 });
 
 test('the sidebar draws pinned DMs before the rest', () => {

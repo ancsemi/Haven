@@ -16,15 +16,67 @@
 // Staff see members as before: the admin, and anyone who can already list
 // every member (view_all_members) or moderate them (kick, ban).
 
+const { runSync } = require('./db/transactionSteps');
+
 // A yes is remembered per connection for this long. A no is asked again
 // every time, so someone who was just given a role sees the members on the
 // next update; the people held back are few, so that costs little.
 const ALLOWED_TTL_MS = 30 * 1000;
 const SETTING = 'member_list_needs_permission';
+const STAFF_PERMS = ['view_all_members', 'kick_user', 'ban_user'];
+
+/** May this person start a conversation with that one? Someone who holds
+ *  View Channel Members server-wide may, as before. Someone who does not
+ *  may only where they were given it: a channel both are in. Fails closed.
+ *  Steps for either backend (src/db/transactionSteps.js); `hiding` is the
+ *  switch when the caller already knows it. */
+function* seesMember(db, permissions, user, targetId, hiding = null) {
+  if (!user) return false;
+  if (user.id === targetId) return true;
+  try {
+    const on = hiding ?? ((yield db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING))?.value === 'true');
+    if (!on || user.isAdmin) return true;
+    for (const permission of ['view_channel_members', ...STAFF_PERMS]) {
+      if (yield permissions.userHasPermission(user.id, permission)) return true;
+    }
+    const shared = yield db.prepare(`
+      SELECT c.id, c.role_gate FROM channel_members mine
+      JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
+      JOIN channels c ON c.id = mine.channel_id
+      WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm = 0
+    `).all(user.id, targetId);
+    for (const ch of shared) {
+      if ((yield permissions.roleGateAllows(user.id, ch)) && (yield permissions.userHasPermission(user.id, 'view_channel_members', ch.id))) return true;
+    }
+  } catch (err) {
+    console.warn('[members] could not check whether a member is in view, refusing:', err.message);
+  }
+  return false;
+}
+
+/** May this person open that one's profile card? Whoever they may see, and
+ *  anyone they already meet: in a DM together, or through something that
+ *  person wrote in a channel this one can read. Fails closed. */
+function* opensProfile(db, permissions, user, targetId, hiding = null) {
+  if (yield* seesMember(db, permissions, user, targetId, hiding)) return true;
+  try {
+    const met = yield db.prepare(`
+      SELECT c.id, c.role_gate, c.is_dm FROM channel_members mine
+      JOIN channels c ON c.id = mine.channel_id
+      WHERE mine.user_id = ? AND (
+        EXISTS (SELECT 1 FROM messages m WHERE m.user_id = ? AND m.channel_id = c.id)
+        OR (c.is_dm = 1 AND EXISTS (SELECT 1 FROM channel_members theirs WHERE theirs.channel_id = c.id AND theirs.user_id = ?)))
+    `).all(user.id, targetId, targetId);
+    for (const ch of met) {
+      if (ch.is_dm || (yield permissions.roleGateAllows(user.id, ch))) return true;
+    }
+  } catch (err) {
+    console.warn('[members] could not check whether a profile may be opened, refusing:', err.message);
+  }
+  return false;
+}
 
 function createMemberView({ db, userHasPermission, roleGateAllows }) {
-  const STAFF_PERMS = ['view_all_members', 'kick_user', 'ban_user'];
-
   // Read once, then kept current by setHiding when the admin flips it.
   let hiding = null;
   function hidingOn() {
@@ -75,48 +127,12 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
     return entry;
   }
 
-  /** May this person start a conversation with that one? Someone who holds
-   *  View Channel Members server-wide may, as before. Someone who does not
-   *  may only where they were given it: a channel both are in. Fails closed. */
-  function canSeeMember(user, targetId) {
-    if (!user) return false;
-    if (user.id === targetId) return true;
-    if (!hidingOn()) return true;
-    try {
-      if (user.isAdmin || userHasPermission(user.id, 'view_channel_members') || isStaff(user)) return true;
-      const shared = db.prepare(`
-        SELECT c.id, c.role_gate FROM channel_members mine
-        JOIN channel_members theirs ON theirs.channel_id = mine.channel_id
-        JOIN channels c ON c.id = mine.channel_id
-        WHERE mine.user_id = ? AND theirs.user_id = ? AND c.is_dm = 0
-      `).all(user.id, targetId);
-      return shared.some(ch => roleGateAllows(user.id, ch) && userHasPermission(user.id, 'view_channel_members', ch.id));
-    } catch (err) {
-      console.warn('[members] could not check whether a member is in view, refusing:', err.message);
-      return false;
-    }
-  }
+  const permissions = { userHasPermission, roleGateAllows };
+  const canSeeMember = (user, targetId) => runSync(seesMember(db, permissions, user, targetId, hidingOn()));
 
-  /** May this person open that one's profile card? Whoever they may see, and
-   *  anyone they already meet: in a DM together, or through something that
-   *  person wrote in a channel this one can read. Fails closed. */
-  function canOpenProfile(user, targetId) {
-    if (canSeeMember(user, targetId)) return true;
-    try {
-      return db.prepare(`
-        SELECT c.id, c.role_gate, c.is_dm FROM channel_members mine
-        JOIN channels c ON c.id = mine.channel_id
-        WHERE mine.user_id = ? AND (
-          EXISTS (SELECT 1 FROM messages m WHERE m.user_id = ? AND m.channel_id = c.id)
-          OR (c.is_dm = 1 AND EXISTS (SELECT 1 FROM channel_members theirs WHERE theirs.channel_id = c.id AND theirs.user_id = ?)))
-      `).all(user.id, targetId, targetId).some(ch => ch.is_dm || roleGateAllows(user.id, ch));
-    } catch (err) {
-      console.warn('[members] could not check whether a profile may be opened, refusing:', err.message);
-      return false;
-    }
-  }
+  const canOpenProfile = (user, targetId) => runSync(opensProfile(db, permissions, user, targetId, hidingOn()));
 
   return { canViewChannelMembers, forSocket, canSeeMember, canOpenProfile, setHiding };
 }
 
-module.exports = { createMemberView, ALLOWED_TTL_MS, SETTING };
+module.exports = { createMemberView, opensProfile, ALLOWED_TTL_MS, SETTING };
