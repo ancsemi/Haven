@@ -217,16 +217,21 @@ async function fillImageKeys(db, storage) {
   }
 }
 
-/** The other badge already showing this icon, or null. */
+/** The other badge already showing this icon, if any. */
 function iconTakenBy(db, key, exceptId = null) {
-  return db.prepare('SELECT id, name FROM badges WHERE icon_key = ? AND id IS NOT ?').get(key, exceptId) || null;
+  return db.prepare('SELECT id, name FROM badges WHERE icon_key = ? AND id IS DISTINCT FROM ?').get(key, exceptId);
+}
+
+/** Whether a badge shows this uploaded picture. */
+function iconInUse(db, icon) {
+  return db.prepare("SELECT 1 FROM badges WHERE icon_type = 'image' AND icon = ?").get(icon);
 }
 
 /**
- * Check a create or update payload. With `current`, missing fields keep
+ * Check a create or update payload, as steps (db/transactionSteps.js). With `current`, missing fields keep
  * their stored value. Returns { error } or { badge } with every column.
  */
-function readBadgeInput(db, data, current = null) {
+function* readBadgeInput(db, data, current = null) {
   if (!data || typeof data !== 'object') return { error: 'Invalid request' };
   const pick = (key, fallback) => (data[key] !== undefined ? data[key] : fallback);
 
@@ -252,13 +257,17 @@ function readBadgeInput(db, data, current = null) {
     threshold = n;
   } else if (kind === 'role') {
     const raw = pick('roleId', current?.kind === 'role' ? current.role_id : undefined);
-    const role = Number.isInteger(raw) ? db.prepare("SELECT id FROM roles WHERE id = ? AND scope = 'server'").get(raw) : null;
+    const role = Number.isInteger(raw) ? yield db.prepare("SELECT id FROM roles WHERE id = ? AND scope = 'server'").get(raw) : null;
     if (!role) return { error: 'Pick a server role for this badge' };
     roleId = role.id;
   }
 
   const enabledRaw = pick('enabled', current ? !!current.enabled : true);
   if (typeof enabledRaw !== 'boolean') return { error: 'Invalid request' };
+  // Profiles leave these out on PostgreSQL (profileBadgeDefinitions).
+  if (enabledRaw && EARNED_KINDS.has(kind) && db.kind === 'postgres') {
+    return { error: 'Badges earned over time are not available on this server yet' };
+  }
 
   return { badge: { name, description, icon_type: iconType, icon, kind, threshold, role_id: roleId, enabled: enabledRaw ? 1 : 0 } };
 }
@@ -277,14 +286,40 @@ function setBadgeHidden(db, userId, badgeId, hidden) {
   return db.prepare(sql).run(userId, badgeId);
 }
 
-/** Every badge for the admin list, with how many hold a hand-given one. */
-function listBadges(db) {
-  return db.prepare(`
+/** Every badge for the admin list, with how many hold a hand-given one, as steps. */
+function* listBadges(db) {
+  const rows = yield db.prepare(`
     SELECT b.*, r.name AS role_name, r.color AS role_color,
            (SELECT COUNT(*) FROM user_badges ub WHERE ub.badge_id = b.id) AS holders
     FROM badges b LEFT JOIN roles r ON r.id = b.role_id
     ORDER BY b.position, b.id
-  `).all().map(publicDefinition);
+  `).all();
+  return rows.map(publicDefinition);
+}
+
+function badgeHolders(db, badgeId) {
+  return db.prepare(`
+    SELECT ub.user_id, COALESCE(u.display_name, u.username) AS name, ub.granted_at,
+           COALESCE(g.display_name, g.username) AS granted_by
+    FROM user_badges ub JOIN users u ON u.id = ub.user_id LEFT JOIN users g ON g.id = ub.granted_by
+    WHERE ub.badge_id = ? ORDER BY ub.granted_at DESC LIMIT 500
+  `).all(badgeId);
+}
+
+/** The hand-given badges, saying which this member holds, as steps. */
+function* handGivenBadges(db, userId) {
+  const held = new Set((yield db.prepare('SELECT badge_id FROM user_badges WHERE user_id = ?').all(userId)).map(r => r.badge_id));
+  const rows = yield db.prepare("SELECT id, name, description, icon_type, icon, enabled FROM badges WHERE kind = 'manual' ORDER BY position, id").all();
+  return rows.map(b => ({ id: b.id, name: b.name, description: b.description, iconType: b.icon_type, icon: b.icon, enabled: !!b.enabled, held: held.has(b.id) }));
+}
+
+function giveBadge(db, badgeId, userId, granterId) {
+  return db.prepare('INSERT INTO user_badges (badge_id, user_id, granted_by) VALUES (?, ?, ?) ON CONFLICT (badge_id, user_id) DO NOTHING')
+    .run(badgeId, userId, granterId);
+}
+
+function takeBadge(db, badgeId, userId) {
+  return db.prepare('DELETE FROM user_badges WHERE badge_id = ? AND user_id = ?').run(badgeId, userId);
 }
 
 function publicDefinition(b) {
@@ -389,6 +424,6 @@ function formatProfileBadges(defs, stats, [roles, givenRows, hiddenRows], self) 
 module.exports = {
   KINDS, EARNED_KINDS, BUILTIN_ICONS, MAX_BADGES, ICON_PATH_RE, DEFAULT_BADGES,
   migrateBadges, readBadgeInput, getBadge, listBadges, badgesForProfile, statsFor, earns, daysSince, cleanIcon,
-  setBadgeHidden,
+  setBadgeHidden, badgeHolders, handGivenBadges, giveBadge, takeBadge, iconInUse,
   iconKey, imageKey, imageIconKey, fillImageKeys, iconTakenBy,
 };

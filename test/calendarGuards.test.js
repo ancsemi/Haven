@@ -21,18 +21,19 @@ test('a calendar is refused as either side of a merge', () => {
 });
 
 test('adding an event checks the timeout and the new-account wait like a message', () => {
-  assert.match(src, /const mutedNotice = \(\) => muteNotice\(getActiveMute\(db, uid\(\)\)\);/);
+  assert.match(src, /return muteNotice\(yield getActiveMute\(tx, uid\(\)\)\);/);
   assert.match(src, /const \{ youngAccountWait \} = createPostingWait\(socket, ctx\);/);
-  assert.match(src, /socket\.user\.isAdmin \? null : mutedNotice\(\) \|\| youngAccountWait\(ch\.id\)\?\.message \|\| null/);
+  assert.match(src, /return \(yield\* mutedNotice\(tx\)\) \|\| \(yield checks\.youngAccountWait\(tx, perms, ch\.id\)\)\?\.message \|\| null;/);
   assert.doesNotMatch(src, /datetime\('now'\)/, 'no hand-written mute query');
 });
 
 test('every calendar change is rate limited', () => {
+  assert.match(src, /if \(flood && checks\.flood\(flood\)\) return cb\(\{ error: 'Slow down a moment' \}\);/);
   // Adding and editing count as posting; answers and deletes get the wider
   // limit every other quick action has.
   for (const [event, bucket] of [['calendar-create', 'message'], ['calendar-update', 'message'], ['calendar-delete', 'event'], ['calendar-rsvp', 'event']]) {
-    const at = src.indexOf(`socket.on('${event}'`);
+    const at = src.indexOf(`answer('${event}'`);
     assert.ok(at > 0, event);
-    assert.ok(src.slice(at, at + 400).includes(`if (floodCheck('${bucket}')) return cb({ error: 'Slow down a moment' });`), event);
+    assert.ok(src.slice(at, src.indexOf('function*', at)).includes(`flood: '${bucket}'`), event);
   }
 });
