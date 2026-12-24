@@ -9,7 +9,12 @@
 // `v` only goes up when the admin asks to apply the defaults to everyone
 // again; each member keeps a record of the last version they received.
 
+// The functions that take a database answer directly on SQLite and with a
+// promise on PostgreSQL. The caller runs them in a transaction.
+
 const { BUILTIN_THEMES, isThemeFilename } = require('./themeMetadata');
+const { onEither } = require('./db/transactionSteps');
+const { savePreference, lockUserPreferences } = require('./db/userPreferences');
 
 const SETTING_KEY = 'member_defaults';
 // Per member, in user_preferences: {"v": <version received>, "a": {key: value}}
@@ -93,51 +98,58 @@ function templateValue(text) {
   return Object.keys(s).length ? JSON.stringify({ v: 0, s }) : '';
 }
 
-function readSnapshot(db) {
-  const row = db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING_KEY);
+const readSnapshot = onEither(function* (db) {
+  const row = yield db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING_KEY);
   return parseStored(row?.value);
-}
+});
 
-function writeSnapshot(db, snapshot) {
+// The same, held until the transaction ends, for a change based on it.
+const snapshotForUpdate = onEither(function* (db) {
+  const lock = db.kind === 'postgres' ? db.sql.lock('noKeyUpdate') : '';
+  const row = yield db.prepare('SELECT value FROM server_settings WHERE key = ?' + lock).get(SETTING_KEY);
+  return parseStored(row?.value);
+});
+
+const writeSnapshot = onEither(function* (db, snapshot) {
   const value = JSON.stringify({ v: cleanVersion(snapshot.v), s: cleanSettings(snapshot.s) });
-  db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run(SETTING_KEY, value);
+  yield db.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(SETTING_KEY, value);
   return value;
-}
+});
 
 // The admin's "use my current settings": keeps the version, so members who
 // already received an earlier set are left alone until the admin applies
 // to everyone.
-function saveDefaults(db, settings) {
-  const cur = readSnapshot(db);
+const saveDefaults = onEither(function* (db, settings) {
+  const cur = yield snapshotForUpdate(db);
   const s = cleanSettings(settings);
   if (!Object.keys(s).length) return null;
   return writeSnapshot(db, { v: cur.v || 1, s });
-}
+});
 
-function clearDefaults(db) {
-  const cur = readSnapshot(db);
+const clearDefaults = onEither(function* (db) {
+  const cur = yield snapshotForUpdate(db);
   return writeSnapshot(db, { v: cur.v, s: {} });
-}
+});
 
 // "Apply once to everyone now": a version above every record any member holds.
-function bumpDefaults(db, now = Date.now()) {
-  const cur = readSnapshot(db);
+const bumpDefaults = onEither(function* (db, now = Date.now()) {
+  const cur = yield snapshotForUpdate(db);
   if (!Object.keys(cur.s).length) return null;
   return writeSnapshot(db, { v: Math.max(now, cur.v + 1), s: cur.s });
-}
+});
 
 // The server's Default Theme and a shared theme are one choice (#5747).
 // When the admin changes the Default Theme, a shared theme follows it, and
 // "None" takes the theme out of the shared set. Returns the new stored
 // value, or null when nothing had to change.
-function followDefaultTheme(db, theme) {
-  const cur = readSnapshot(db);
+const followDefaultTheme = onEither(function* (db, theme) {
+  const cur = yield snapshotForUpdate(db);
   if (!('theme' in cur.s) || cur.s.theme === theme) return null;
   const s = { ...cur.s };
   if (SETTINGS.theme.check(theme)) s.theme = theme;
   else delete s.theme;
   return writeSnapshot(db, { v: cur.v, s });
-}
+});
 
 function parseRecord(text) {
   if (typeof text !== 'string' || !text) return null;
@@ -154,31 +166,29 @@ function parseRecord(text) {
 // A setting is written only when the member has never saved it, or when it
 // still holds exactly what an earlier set of defaults put there. Returns the
 // settings written ({} when there was nothing to do).
-function applyAccountDefaults(db, userId) {
-  const snap = readSnapshot(db);
-  const prefs = new Map(db.prepare('SELECT key, value FROM user_preferences WHERE user_id = ?').all(userId).map((r) => [r.key, r.value]));
+const applyAccountDefaults = onEither(function* (db, userId) {
+  const snap = yield readSnapshot(db);
+  if (db.kind === 'postgres') yield lockUserPreferences(db, userId);
+  const prefs = new Map((yield db.prepare('SELECT key, value FROM user_preferences WHERE user_id = ?').all(userId)).map((r) => [r.key, r.value]));
   const rec = parseRecord(prefs.get(RECORD_PREF));
   if (!Object.keys(snap.s).length || (rec && rec.v >= snap.v)) return {};
 
   const applied = {};
   const keep = {};
-  const write = db.prepare('INSERT OR REPLACE INTO user_preferences (user_id, key, value) VALUES (?, ?, ?)');
-  db.transaction(() => {
-    for (const key of ACCOUNT_KEYS) {
-      const mine = prefs.get(key);
-      const fromDefaults = rec && rec.a[key] !== undefined && rec.a[key] === mine;
-      if (key in snap.s && (mine === undefined || fromDefaults)) {
-        write.run(userId, key, snap.s[key]);
-        applied[key] = snap.s[key];
-      } else if (fromDefaults) {
-        // Not part of this set, still untouched: remember it for the next one.
-        keep[key] = mine;
-      }
+  for (const key of ACCOUNT_KEYS) {
+    const mine = prefs.get(key);
+    const fromDefaults = rec && rec.a[key] !== undefined && rec.a[key] === mine;
+    if (key in snap.s && (mine === undefined || fromDefaults)) {
+      yield savePreference(db, userId, key, snap.s[key]);
+      applied[key] = snap.s[key];
+    } else if (fromDefaults) {
+      // Not part of this set, still untouched: remember it for the next one.
+      keep[key] = mine;
     }
-    write.run(userId, RECORD_PREF, JSON.stringify({ v: snap.v, a: { ...keep, ...applied } }));
-  })();
+  }
+  yield savePreference(db, userId, RECORD_PREF, JSON.stringify({ v: snap.v, a: { ...keep, ...applied } }));
   return applied;
-}
+});
 
 module.exports = {
   SETTING_KEY, RECORD_PREF, SETTINGS, ACCOUNT_KEYS,
