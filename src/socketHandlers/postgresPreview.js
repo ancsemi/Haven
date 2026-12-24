@@ -28,6 +28,11 @@ const registerAdminLists = require('./adminLists');
 const { topicList, forumTopics, decorateTopics } = require('./forumLists');
 const registerForumVotes = require('./forumVotes');
 const registerForumUnread = require('./forumUnread');
+const registerMessageSearch = require('./messageSearch');
+const registerChannelMedia = require('./channelMedia');
+const registerMessageNsfw = require('./messageNsfw');
+const registerDmReceipts = require('./dmReceipts');
+const registerScheduledMessages = require('./scheduledMessages');
 const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const registerReadMarkers = require('./readMarkers');
@@ -77,6 +82,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   let listBroadcastAgain = false;
   const groupState = { groupInviteLog: new Map() };
   const viewers = new Map();
+  const nsfwMarks = { io, db, logAudit, roomAudience, nsfwChanges: new Map() };
+  const scheduleSweep = registerScheduledMessages.startScheduleSweep({ io, db, roomAudience, postingChecks: posting.postingChecks });
   // Snapshot recipients while the room and its grants still exist. A stale
   // Socket.IO subscription alone does not grant access to forum or timer events.
   async function roomAudience(tx, room) {
@@ -146,6 +153,16 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   expiryTimer.unref();
 
   const floods = new Map();
+  // Ten searches in ten seconds, as on SQLite.
+  const searches = new Map();
+  function searchLimited(userId) {
+    const now = Date.now();
+    const times = (searches.get(userId) || []).filter(at => now - at < 10000);
+    const limited = times.length >= 10;
+    if (!limited) times.push(now);
+    searches.set(userId, times);
+    return limited;
+  }
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
@@ -408,6 +425,10 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
     registerForumVotes(socket, forumVotes, on);
+    registerMessageSearch(socket, { db, floodCheck: () => searchLimited(socket.user.id) }, on);
+    registerChannelMedia(socket, { db }, on);
+    registerMessageNsfw(socket, nsfwMarks, on);
+    registerScheduledMessages(socket, { io, db }, on);
     registerForumUnread(socket, { io, db }, on);
     registerForumTopics(socket, { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks }, on);
     registerTopicCohosts(socket, { io, db, roomAudience }, on);
@@ -415,6 +436,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerReadMarkers(socket, { io, db }, on);
     registerCalendar(socket, calendar, on);
     registerBootstrapReads(socket, on);
+    // After registerReadMarkers: a receipt tells what mark-read has saved.
+    registerDmReceipts(socket, { io, db }, on);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.
     for (const event of ['visibility-change','get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
@@ -447,6 +470,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;
+      await scheduleSweep.stop();
       viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close();
     },
   };
