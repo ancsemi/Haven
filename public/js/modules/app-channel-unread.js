@@ -163,6 +163,8 @@ _saveDragDropOrder(el) {
       });
     localStorage.setItem(`haven_cat_order_${parentCode}`, JSON.stringify(newOrder));
     localStorage.setItem(`haven_cat_sort_${parentCode}`, 'manual');
+    // Only the heading moved in the page; draw its channels under it again.
+    this._renderChannels();
     return;
   }
 
