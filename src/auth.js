@@ -331,11 +331,10 @@ router.get('/registration-info', async (req, res) => {
     const turnstileSiteKey = (siteKeyRow && typeof siteKeyRow.value === 'string') ? siteKeyRow.value.trim() : '';
     const captchaEnabled = !!(capEnabledRow && capEnabledRow.value === 'true' && turnstileSiteKey);
     // The profile picture limit (1 to 10 MB, 2 by default), for the optional
-    // picture on the form. The Postgres preview cannot take uploads yet, so
-    // it offers no picture.
+    // picture on the form.
     const avatarRow = await db.prepare("SELECT value FROM server_settings WHERE key = 'max_avatar_mb'").get();
     const avatarMb = parseInt(avatarRow?.value, 10);
-    const maxAvatarMb = db.kind === 'postgres' ? null : (avatarMb >= 1 && avatarMb <= 10 ? avatarMb : 2);
+    const maxAvatarMb = avatarMb >= 1 && avatarMb <= 10 ? avatarMb : 2;
     res.json({ requiresToken, invitesBypassToken, captchaEnabled, turnstileSiteKey: captchaEnabled ? turnstileSiteKey : '', maxAvatarMb });
   } catch (err) {
     res.json({ requiresToken: false, captchaEnabled: false, turnstileSiteKey: '' });

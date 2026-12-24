@@ -177,136 +177,17 @@ const late = {
 };
 
 const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
-const UPLOAD_URL_PATH_RE = /\/uploads\/+([-A-Za-z0-9_.~%/\\]+)/gi;
 
 const storage = require('./src/storage');
 const { auditHttp } = require('./src/httpAudit');
 const { isSafeUploadRelPath } = storage;
+const uploadRecords = require('./src/uploadRecords');
+const { collectUploadRelPaths, relocateUnreferencedUploads } = uploadRecords;
 
-function collectUploadRelPaths(contents) {
-  const paths = new Set();
-  for (const content of contents) {
-    if (typeof content !== 'string' || !content) continue;
-    UPLOAD_URL_PATH_RE.lastIndex = 0;
-    let match;
-    while ((match = UPLOAD_URL_PATH_RE.exec(content)) !== null) {
-      let decoded;
-      try { decoded = decodeURIComponent(match[1]); } catch { continue; }
-      const parts = [];
-      let escapesRoot = false;
-      const segments = decoded.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/);
-      for (const segment of segments) {
-        if (!segment || segment === '.') continue;
-        if (segment === '..') {
-          if (parts.length === 0) { escapesRoot = true; break; }
-          parts.pop();
-        } else {
-          parts.push(segment);
-        }
-      }
-      if (escapesRoot) continue;
-      const relPath = parts.join('/');
-      if (/^(?:bot-audio|deleted-attachments|stickers)\//i.test(relPath)) continue;
-      if (isSafeUploadRelPath(relPath)) paths.add(relPath);
-    }
-  }
-  return paths;
-}
-
-// With ownerId, the files are that person's own (a picture they replaced or
-// removed), of any scope; without it, only channel uploads can be proven
-// orphaned.
-async function relocateUnreferencedUploads(db, relPaths, { ownerId = null } = {}) {
-  const isLive = db.prepare("SELECT 1 FROM media_objects WHERE rel_path = ? AND state = 'live'");
-  const candidates = new Set(Array.from(relPaths).filter(relPath => isLive.get(relPath)));
-  if (candidates.size === 0) return;
-
-  // Whose file it is comes first: it is one lookup per file, and most
-  // pictures fail it (someone else's upload, an old file with no owner on
-  // record). Only what is left is looked for in every message.
-  const findOwnership = db.prepare(
-    'SELECT user_id, scope, created_at FROM upload_ownership WHERE rel_path = ?'
-  );
-  const latestDmMessage = db.prepare(`
-    SELECT MAX(COALESCE(m.edited_at, m.created_at)) AS referenced_at
-    FROM messages m
-    JOIN channels c ON c.id = m.channel_id
-    WHERE c.is_dm = 1 AND m.user_id = ?
-  `);
-  const findProtectedFilenameReference = db.prepare(`
-    SELECT 1
-    WHERE EXISTS(SELECT 1 FROM custom_sounds WHERE filename = ?)
-       OR EXISTS(SELECT 1 FROM custom_emojis WHERE filename = ?)
-       OR EXISTS(SELECT 1 FROM stickers WHERE filename = ?)
-  `);
-  for (const relPath of candidates) {
-    const ownership = findOwnership.get(relPath);
-    // Legacy/unattributed files and private/profile uploads cannot be proven
-    // orphaned, so leave them in place. A channel upload is also retained if
-    // its owner later sent an encrypted DM that could contain a reference.
-    const keep = !ownership
-      || (ownerId !== null ? ownership.user_id !== ownerId : ownership.scope !== 'channel')
-      || (() => { const dm = latestDmMessage.get(ownership.user_id)?.referenced_at; return !!dm && dm >= ownership.created_at; })()
-      || !!findProtectedFilenameReference.get(relPath, relPath, relPath);
-    if (keep) candidates.delete(relPath);
-  }
-  if (candidates.size === 0) return;
-
-  const survivingMessages = db.prepare(`
-    SELECT content, persona_avatar, webhook_avatar
-    FROM messages
-    WHERE content LIKE '%/uploads/%'
-       OR persona_avatar IS NOT NULL
-       OR webhook_avatar IS NOT NULL
-  `).iterate();
-  for (const message of survivingMessages) {
-    for (const relPath of collectUploadRelPaths([
-      message.content,
-      message.persona_avatar,
-      message.webhook_avatar
-    ])) {
-      candidates.delete(relPath);
-    }
-    if (candidates.size === 0) return;
-  }
-
-  const protectedUrlReferences = db.prepare(`
-    SELECT avatar AS reference FROM users WHERE avatar LIKE '%/uploads/%'
-    UNION ALL SELECT border FROM users WHERE border LIKE '%/uploads/%'
-    UNION ALL SELECT banner FROM users WHERE banner LIKE '%/uploads/%'
-    UNION ALL SELECT avatar FROM user_personas WHERE avatar LIKE '%/uploads/%'
-    UNION ALL SELECT avatar_url FROM webhooks WHERE avatar_url LIKE '%/uploads/%'
-    UNION ALL SELECT icon FROM roles WHERE icon LIKE '%/uploads/%'
-    UNION ALL SELECT value FROM server_settings WHERE value LIKE '%/uploads/%'
-  `).iterate();
-  for (const row of protectedUrlReferences) {
-    for (const relPath of collectUploadRelPaths([row.reference])) candidates.delete(relPath);
-    if (candidates.size === 0) return;
-  }
-
-  for (const relPath of candidates) await storage.softDelete(relPath);
-}
-
-// ── Per-member upload accounting (#5521) ─────────────────
-// Admins could see the total size of uploads/ but never who filled it, so one
-// person quietly using the server as personal cloud storage was invisible
-// unless you went and read the directory yourself. DM attachments made that
-// worse: the file bytes are encrypted client-side and the message that links
-// them is E2E ciphertext, so nothing the server can read connects a private
-// upload to the person who made it. Recording the owner at the moment of
-// upload is the only place that link still exists.
-function recordUploadOwnership(userId, relPath, bytes, scope = 'channel') {
-  if (!Number.isInteger(userId) || !isSafeUploadRelPath(relPath)) return;
-  try {
-    const { getDb } = require('./src/database');
-    getDb().prepare(
-      'INSERT OR REPLACE INTO upload_ownership (rel_path, user_id, bytes, scope) VALUES (?, ?, ?, ?)'
-    ).run(relPath, userId, Number.isFinite(bytes) ? Math.max(0, Math.round(bytes)) : 0,
-          ['channel', 'dm', 'profile'].includes(scope) ? scope : 'channel');
-  } catch (err) {
-    // Accounting is a reporting nicety; never fail a working upload over it.
-    console.warn('[uploads] ownership record failed:', err.message);
-  }
+// Whose upload this is, for the admin's storage report. Resolves later on PostgreSQL.
+function recordUploadOwnership(userId, relPath, bytes, scope) {
+  const db = require('./src/database').getDb();
+  return uploadRecords.run(db, uploadRecords.recordOwner(db, userId, relPath, bytes, scope));
 }
 
 // The uploader's chosen scope only ever narrows what we already know from the
@@ -483,18 +364,14 @@ app.set('isIpBanned', isIpBanned);
 // JWT isAdmin may be stale if admin was demoted since token was issued.
 // Upload cap for one user: the server setting, or a higher one from a role
 // they hold (roles.max_upload_mb). Admins are checked against the setting.
+// These two resolve later on PostgreSQL, so the upload routes await them.
 function uploadCapMb(user) {
   const db = require('./src/database').getDb();
-  const base = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get()?.value, 10) || 25;
-  // The admin too: a server owner who lowers the setting for everyone and
-  // gives their own role a higher cap was held to the setting.
-  try {
-    const row = db.prepare(`
-      SELECT MAX(r.max_upload_mb) AS cap FROM roles r JOIN user_roles ur ON ur.role_id = r.id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL AND r.max_upload_mb IS NOT NULL
-    `).get(user.id);
-    return Math.max(base, parseInt(row?.cap, 10) || 0);
-  } catch { return base; }
+  return uploadRecords.run(db, uploadRecords.capMb(db, user.id));
+}
+function mayUpload(user) {
+  const db = require('./src/database').getDb();
+  return uploadRecords.run(db, uploadRecords.hasPermission(db, permissionsModule(), user.id, 'upload_files'));
 }
 
 function verifyAdminFromDb(user) {
@@ -510,7 +387,8 @@ function verifyAdminFromDb(user) {
 // and permissions set on one person), made once the database is open.
 let _permissions = null;
 function permissionsModule() {
-  if (!_permissions) _permissions = require('./src/socketHandlers/permissions')(require('./src/database').getDb());
+  const db = require('./src/database').getDb();
+  if (!_permissions) _permissions = require(db.kind === 'postgres' ? './src/socketHandlers/asyncPermissions' : './src/socketHandlers/permissions')(db);
   return _permissions;
 }
 
@@ -518,34 +396,11 @@ function permissionsModule() {
 // permission through the level thresholds or on their own (which the app shows
 // as granted) was refused here, uploads included, and someone denied one on
 // their own was still let through by a role.
+// Routes that have not been moved to PostgreSQL call it without waiting, so
+// there it denies.
 function userHasPermission(userId, permission) {
-  if (!userId) return false;
-  try {
-    const { getDb } = require('./src/database');
-    const db = getDb();
-    const isAdmin = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if (isAdmin && isAdmin.is_admin) return true;
-    // A server-wide setting on the person decides first, allow or deny. The
-    // table is created at startup; if this read fails, the outer catch denies
-    // rather than skipping a personal deny and letting a role allow it.
-    const own = db.prepare(`
-      SELECT allowed FROM user_role_perms
-      WHERE user_id = ? AND permission = ? AND channel_id IS NULL
-      ORDER BY allowed ASC LIMIT 1
-    `).get(userId, permission);
-    if (own) return own.allowed === 1;
-    if (permissionsModule().userHasPermission(userId, permission)) return true;
-    // These routes aren't tied to one channel, so a role held in any channel
-    // still counts, as it always has here.
-    const row = db.prepare(`
-      SELECT 1 FROM role_permissions rp
-      JOIN roles r ON rp.role_id = r.id
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND rp.permission = ? AND rp.allowed = 1
-      LIMIT 1
-    `).get(userId, permission);
-    return !!row;
-  } catch { return false; }
+  const db = require('./src/database').getDb();
+  return db?.kind === 'sqlite' && uploadRecords.run(db, uploadRecords.hasPermission(db, permissionsModule(), userId, permission));
 }
 
 // ── Referrer-Policy (admin-configurable) ─────────────────
@@ -810,18 +665,23 @@ const uploadStorage = privacyPass.diskStorage({
 // on disk, so anyone signed in could fill the disk with one request (the
 // avatar route needs no permission at all). Each route still checks its own,
 // often smaller, limit afterwards. Multer removes a file cut off this way.
-function uploadCapMbFor(req) {
+async function uploadCapMbFor(req) {
   const token = req.headers.authorization?.split(' ')[1];
-  const user = token ? verifyToken(token) : null;
-  const mb = user ? uploadCapMb(user) : 25;
+  const user = req.postgresUser || (token ? verifyToken(token) : null);
+  const mb = user ? await uploadCapMb(user) : 25;
   return Number.isFinite(mb) && mb > 0 ? mb : 25;
 }
 // A multer wrapper that cuts the upload off at the caller's cap and, when it
 // does, reports it the way the routes do ("File too large (max N MB)").
 function cappedUpload(options) {
   return {
-    single: (field) => (req, res, next) => {
-      const capMb = uploadCapMbFor(req);
+    single: (field) => async (req, res, next) => {
+      let capMb;
+      try { capMb = await uploadCapMbFor(req); } catch (err) {
+        console.error('[uploads] Could not read the upload limit:', err.message);
+        return next(Object.assign(new Error('Failed to check the upload limit'), { status: 500 }));
+      }
+      if (req.destroyed) return next(new Error('Upload cancelled'));
       // Text fields are held in memory, and busboy allows any number of them
       // by default; a handful of short ones is all any upload form sends.
       multer({ ...options, limits: { fileSize: capMb * 1024 * 1024 + 1, fields: 20, fieldSize: 16 * 1024 } }).single(field)(req, res, (err) => {
@@ -1102,7 +962,7 @@ app.get('/api/ice-servers', (req, res) => {
 // if it was their own upload and nothing else still shows it.
 const releaseOwnUploads = (urls, ownerId) => relocateUnreferencedUploads(
   require('./src/database').getDb(), collectUploadRelPaths(urls), { ownerId });
-require('./src/routes/profile')({ uploadDiskGuard, app, recordUploadOwnership, releaseOwnUploads, verifyAdminFromDb, userHasPermission, upload, uploadLimiter });
+require('./src/routes/profile')({ uploadDiskGuard, app, recordUploadOwnership, releaseOwnUploads, verifyAdminFromDb, userHasPermission, mayUpload, upload, uploadLimiter });
 
 // ── Serve pages ──────────────────────────────────────────
 
@@ -1351,8 +1211,8 @@ function uploadLimiter(req, res, next) {
   // or an example is a normal thing for them to do (#5698). The disk guard
   // and size caps still apply.
   const token = req.headers.authorization?.split(' ')[1];
-  const tokenUser = token ? verifyToken(token) : null;
-  if (tokenUser && verifyAdminFromDb(tokenUser)) return next();
+  const tokenUser = !req.postgresUser && token ? verifyToken(token) : null;
+  if (req.postgresUser?.isAdmin || (tokenUser && verifyAdminFromDb(tokenUser))) return next();
   const ip = req.ip || req.socket.remoteAddress;
   const now = Date.now();
   const windowMs = 60 * 1000; // 1 minute
@@ -1367,7 +1227,7 @@ function uploadLimiter(req, res, next) {
 setInterval(() => { const now = Date.now(); for (const [ip, t] of uploadLimitStore) { const f = t.filter(x => now - x < 60000); if (!f.length) uploadLimitStore.delete(ip); else uploadLimitStore.set(ip, f); } }, 5 * 60 * 1000);
 
 // ── Image and file uploads, and Flash ROMs: src/routes/uploads.js ──
-require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, userHasPermission, upload, fileUpload, uploadLimiter });
+require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, mayUpload, upload, fileUpload, uploadLimiter });
 
 // (duplicate avatar handler removed; handled above at /api/upload-avatar)
 
@@ -3092,8 +2952,17 @@ try {
   console.warn(`[security] Could not load the saved Referrer-Policy, using ${DEFAULT_REFERRER_POLICY}:`, err.message);
 }
 
+// How far a video's cleaning has got, for the uploader's progress bar.
+privacyPass.setProgressEmitter((req, percent) => {
+  const uploadId = String(req.headers['x-upload-id'] || '').slice(0, 64);
+  const user = uploadId && (req.postgresUser || verifyToken(req.headers.authorization?.split(' ')[1] || ''));
+  if (!user) return;
+  for (const [, s] of io.sockets.sockets) if (s.user?.id === user.id) s.emit('upload-processing', { uploadId, percent });
+});
+
 if (postgresPreview) {
   console.log('[db] PostgreSQL browser preview: signup, login, text chat, direct messages and status are enabled; unsupported actions and background integrations are disabled.');
+  privacyPass.startUploads();
   await _refreshIpBanCache();
   app.set('io', io);
   setFcmAdminEnabled(false);
@@ -3151,13 +3020,6 @@ try {
 initFcm(DATA_DIR);
 // Clean photos and videos uploaded before the privacy pass existed.
 privacyPass.start(db);
-// How far a video's cleaning has got, for the uploader's progress bar.
-privacyPass.setProgressEmitter((req, percent) => {
-  const uploadId = String(req.headers['x-upload-id'] || '').slice(0, 64);
-  const user = uploadId && verifyToken(req.headers.authorization?.split(' ')[1] || '');
-  if (!user) return;
-  for (const [, s] of io.sockets.sockets) if (s.user?.id === user.id) s.emit('upload-processing', { uploadId, percent });
-});
 app.set('io', io);   // expose to auth routes (session invalidation on password change)
 botAudioManager = new BotAudioManager(io, BOT_AUDIO_DIR);
 socketRuntime = setupSocketHandlers(io, db, {
