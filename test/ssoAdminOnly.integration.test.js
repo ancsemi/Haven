@@ -15,7 +15,7 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
 
-const PORT = 3499;
+const PORT = 3473;
 const h = createHarness(PORT, 'sso-admin-only');
 
 test.before(() => h.start());
