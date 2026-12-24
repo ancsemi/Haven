@@ -40,6 +40,8 @@ const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
 const registerChannelStructure = require('./channelStructure');
+const registerChannelMembership = require('./channelMembership');
+const { rotateLiveChannelState } = require('../channelRotation');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
@@ -135,6 +137,45 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     }
     io.in('channel:' + code).socketsLeave('channel:' + code);
   }
+
+  function cutOff(userId, codes) {
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.user?.id !== userId) continue;
+      for (const code of codes) socket.leave('channel:' + code);
+      if (codes.includes(socket.currentChannel)) socket.currentChannel = null;
+      if (codes.includes(viewers.get(socket.id))) viewers.delete(socket.id);
+    }
+  }
+
+  // The people entitled to the channel move to its new code and are told it.
+  // A subscription that outlived its access stays behind.
+  function moveRoom({ channelId, oldCode, newCode }, audience) {
+    const entitled = new Set(audience);
+    for (const id of [...(io.sockets.adapter.rooms.get('channel:' + oldCode) || [])]) {
+      if (!entitled.has(id)) io.sockets.sockets.get(id)?.leave('channel:' + oldCode);
+    }
+    // Voice and bots, the rest of the live state, are not on this server yet.
+    rotateLiveChannelState(io, { streamViewers: new Map(), pendingVoiceLeave: new Map(), pendingTempDelete: new Map() }, channelId, oldCode, newCode);
+    for (const [id, code] of viewers) if (code === oldCode) viewers.set(id, newCode);
+    broadcastChannelLists();
+  }
+
+  async function refreshLists(userId) {
+    for (const socket of [...io.sockets.sockets.values()].filter(s => s.user?.id === userId)) {
+      try {
+        const account = await currentAccount(socket);
+        if (account) await sendChannelList(socket, !!account.is_admin);
+      } catch (err) {
+        console.warn('[postgres-preview] channel list refresh failed:', err.code || err.message);
+      }
+    }
+  }
+
+  const channelMembership = {
+    io, db, generateChannelCode, roomAudience, moveRoom, refreshLists, liveAccess: { cutOff },
+    emitOnlineUsers: code => presence.emitMembers(code)
+      .catch(err => console.warn('[postgres-preview] member list refresh failed:', err.code || err.message)),
+  };
 
   let activeSweep;
   const expiryTimer = setInterval(() => {
@@ -405,6 +446,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       io, db, broadcastChannelLists, generateChannelCode, roomAudience, forgetRoom,
       creationTopicRefusal: posting.creationTopicRefusal,
     }, on);
+    registerChannelMembership(socket, channelMembership, on);
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
     registerForumVotes(socket, forumVotes, on);

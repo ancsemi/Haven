@@ -31,25 +31,31 @@ function transactionSteps(db, work, { readOnly = false } = {}) {
   });
 }
 
-// PostgreSQL may retry a write when a competing transaction changes the rows
-// or range that authorized it. Deliver socket effects only after this resolves.
-async function serializableSteps(db, work) {
+// PostgreSQL may end a transaction that deadlocked, or that read what another
+// one changed. Run it again; deliver socket effects only after this resolves.
+async function retrying(run) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await transactionSteps(db, function* (tx) {
-        yield tx.exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
-        return yield* work(tx);
-      });
+      return await run();
     } catch (err) {
       if (attempt >= 3 || (err.code !== '40001' && err.code !== '40P01')) throw err;
     }
   }
 }
 
+// For work that locks the rows its checks depend on.
+const retryingSteps = (db, work) => retrying(() => transactionSteps(db, work));
+
+// For work that depends on rows or ranges it does not lock.
+const serializableSteps = (db, work) => retrying(() => transactionSteps(db, function* (tx) {
+  yield tx.exec('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+  return yield* work(tx);
+}));
+
 // Run the steps, then the effect they return: in the same turn on SQLite,
 // once the transaction has committed on PostgreSQL. failed() gets an error
 // from the steps only, never one from delivering a change already saved.
-// PostgreSQL can run them as serializableSteps instead.
+// PostgreSQL can run them as retryingSteps or serializableSteps instead.
 function deliverSteps(db, work, failed, steps = transactionSteps) {
   if (db.kind === 'postgres') return steps(db, work).then(effect => effect?.(), failed);
   let effect;
@@ -71,4 +77,4 @@ function inOrder(queue, key, change) {
   return current.finally(() => { if (queue.get(key) === current) queue.delete(key); });
 }
 
-module.exports = { runSync, runAsync, transactionSteps, serializableSteps, deliverSteps, inOrder };
+module.exports = { runSync, runAsync, transactionSteps, retryingSteps, serializableSteps, deliverSteps, inOrder };

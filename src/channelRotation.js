@@ -1,46 +1,61 @@
 'use strict';
 
 const { deleteChannelRows } = require('./db/channelDeletion');
-const { transactionSteps } = require('./db/transactionSteps');
+const { runSync, transactionSteps } = require('./db/transactionSteps');
 const { protectedCount, keepChannel } = require('./protectedMessages');
 
-function persistChannelCodeRotation(db, channelId, oldCode, newCode) {
+// Saving a new code and picking one are steps (db/transactionSteps.js), so
+// PostgreSQL can do both inside the change that asks for them.
+function* codeRotationSteps(db, channelId, oldCode, newCode) {
   if (oldCode === newCode) throw new Error('New channel code must differ from the current code');
-  const rotate = db.transaction(() => {
-    const result = db.prepare(`
-      UPDATE channels
-      SET code = ?, code_rotation_counter = 0, code_last_rotated = CURRENT_TIMESTAMP
-      WHERE id = ? AND code = ?
-    `).run(newCode, channelId, oldCode);
-    if (result.changes !== 1) throw new Error('Channel code changed before rotation completed');
-    db.prepare('UPDATE channels SET afk_sub_code = ? WHERE afk_sub_code = ?').run(newCode, oldCode);
-    db.prepare(`
-      UPDATE user_channel_prefs
-      SET channel_code = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE channel_code = ?
-    `).run(newCode, oldCode);
-    return db.prepare(`
-      UPDATE server_settings
-      SET value = ?
-      WHERE key = 'audit_events_channel' AND value = ?
-    `).run(newCode, oldCode).changes > 0;
-  });
-  return rotate();
+  const now = db.kind === 'postgres' ? db.sql.now() : 'CURRENT_TIMESTAMP';
+  const result = yield db.prepare(`
+    UPDATE channels
+    SET code = ?, code_rotation_counter = 0, code_last_rotated = ${now}
+    WHERE id = ? AND code = ?
+  `).run(newCode, channelId, oldCode);
+  if (result.changes !== 1) throw new Error('Channel code changed before rotation completed');
+  yield db.prepare('UPDATE channels SET afk_sub_code = ? WHERE afk_sub_code = ?').run(newCode, oldCode);
+  yield db.prepare(`
+    UPDATE user_channel_prefs
+    SET channel_code = ?, updated_at = ${now}
+    WHERE channel_code = ?
+  `).run(newCode, oldCode);
+  return (yield db.prepare(`
+    UPDATE server_settings
+    SET value = ?
+    WHERE key = 'audit_events_channel' AND value = ?
+  `).run(newCode, oldCode)).changes > 0;
 }
 
-function channelCodeTaken(db, code) {
-  if (db.prepare('SELECT 1 FROM channels WHERE code = ?').get(code)) return true;
-  const settings = db.prepare("SELECT value FROM server_settings WHERE key IN ('server_code', 'vanity_code')").all();
+function persistChannelCodeRotation(db, channelId, oldCode, newCode) {
+  return db.transaction(() => runSync(codeRotationSteps(db, channelId, oldCode, newCode)))();
+}
+
+function* channelCodeTaken(db, code) {
+  if (yield db.prepare('SELECT 1 FROM channels WHERE code = ?').get(code)) return true;
+  const settings = yield db.prepare("SELECT value FROM server_settings WHERE key IN ('server_code', 'vanity_code')").all();
   if (settings.some(row => row.value && row.value === code)) return true;
-  return !!db.prepare('SELECT 1 FROM invite_codes WHERE code = ?').get(code);
+  return !!(yield db.prepare('SELECT 1 FROM invite_codes WHERE code = ?').get(code));
 }
 
-function generateUniqueChannelCode(db, generateCode, oldCode, maxAttempts = 64) {
+function* uniqueCodeSteps(db, generateCode, oldCode, maxAttempts = 64) {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const candidate = generateCode();
-    if (/^[a-f0-9]{8}$/i.test(candidate) && candidate !== oldCode && !channelCodeTaken(db, candidate)) return candidate;
+    if (/^[a-f0-9]{8}$/i.test(candidate) && candidate !== oldCode && !(yield* channelCodeTaken(db, candidate))) return candidate;
   }
   throw new Error('Unable to generate a unique channel code');
+}
+
+function generateUniqueChannelCode(db, generateCode, oldCode, maxAttempts) {
+  return runSync(uniqueCodeSteps(db, generateCode, oldCode, maxAttempts));
+}
+
+// Gives the channel a new code. rotateLiveChannelState moves the people in it.
+function* rotateCode(db, channel, generateCode) {
+  const newCode = yield* uniqueCodeSteps(db, generateCode, channel.code);
+  yield* codeRotationSteps(db, channel.id, channel.code, newCode);
+  return { channelId: channel.id, oldCode: channel.code, newCode };
 }
 
 function schedulePendingVoiceLeave({
@@ -221,6 +236,7 @@ module.exports = {
   createTempChannelDeleteCallback,
   generateUniqueChannelCode,
   persistChannelCodeRotation,
+  rotateCode,
   rotateLiveChannelState,
   schedulePendingVoiceLeave
 };
