@@ -341,6 +341,20 @@ test('the Compact theme stays inside the Theme API v1 contract', () => {
   assert.ok(regions.size > 0);
 });
 
+test('bundled themes leave channel list spacing to Haven and the active layout', () => {
+  const listRow = /\.(?:channel-item|sub-channel-item|channel-name|section-label|category-label|channel-voice-users?)(?![\w-])[^\s>+~]*$/;
+  const spacing = /^(?:margin|padding|gap|row-gap|column-gap|height|min-height|max-height|line-height)(?:-|$)/;
+  for (const file of fs.readdirSync(path.join(ROOT, 'themes')).filter(name => name.endsWith('.theme.css'))) {
+    const theme = read(`themes/${file}`);
+    assert.doesNotMatch(theme, /--braid-chan-pad/, `${file} overrides the Braid Layout channel spacing`);
+    for (const rule of cssRules(theme)) {
+      const selectors = rule.selector.split(',').map(value => value.trim()).filter(value => listRow.test(value) && !value.includes('::'));
+      const changed = selectors.length ? declarationNames(rule.declarations).filter(name => spacing.test(name)) : [];
+      assert.deepEqual(changed, [], `${file} changes channel list spacing in ${selectors.join(', ')}`);
+    }
+  }
+});
+
 test('core semantic fills use their paired foreground tokens', () => {
   const tokenPairs = new Map([
     ['--accent', '--accent-text'],
