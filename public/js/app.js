@@ -4,10 +4,10 @@
 //           notifications, volume sliders, status bar
 // ═══════════════════════════════════════════════════════════
 
-import SocketMethods   from './modules/app-socket.js?v=4.32.7001';
+import SocketMethods   from './modules/app-socket.js?v=4.33.7950';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7923';
 import SocketEventMethods from './modules/app-socket-events.js?v=4.33.7916';
-import UIBindMethods   from './modules/app-ui.js?v=4.32.7';
+import UIBindMethods   from './modules/app-ui.js?v=4.33.7950';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
 import DraftMethods from './modules/app-drafts.js?v=4.29.94';
@@ -35,7 +35,7 @@ import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.29.71';
 import AppearanceMethods from './modules/app-appearance.js?v=4.33.7910';
 import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
-import SoundMethods from './modules/app-sounds.js?v=4.25.23';
+import SoundMethods from './modules/app-sounds.js?v=4.33.7950';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
@@ -56,7 +56,7 @@ import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';
 import MovePickerMethods from './modules/app-move-picker.js?v=4.33.7914';
 import WindowFillMethods from './modules/app-window-fill.js?v=4.33.7915';
 import UnthreadMethods from './modules/app-unthread.js?v=4.33.7914';
-import UserMethods     from './modules/app-users.js?v=4.33.7933';
+import UserMethods     from './modules/app-users.js?v=4.33.7950';
 import BirthdayMethods from './modules/app-birthdays.js?v=4.23.11';
 import VoiceMethods    from './modules/app-voice.js?v=4.29.83';
 import ThemePickerMethods from './modules/app-theme-picker.js?v=4.25.30';
@@ -76,7 +76,7 @@ import BrandingMethods from './modules/app-branding.js?v=4.33.7921';
 import MembersAdminMethods from './modules/app-members-admin.js?v=4.31.7401';
 import AutocompleteMethods from './modules/app-autocomplete.js?v=4.32.7704';
 import StatusMethods from './modules/app-status.js?v=4.29.2';
-import DiscordImportMethods from './modules/app-discord-import.js?v=4.33.7933';
+import DiscordImportMethods from './modules/app-discord-import.js?v=4.33.7950';
 import RoleMethods from './modules/app-roles.js?v=4.32.7702';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.32.7702';
 import ModerationMethods from './modules/app-moderation.js?v=4.32.7600';
