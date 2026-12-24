@@ -46,10 +46,12 @@ _scrollToMessage(el) {
     if (done) return;
     done = true;
     for (const ev of ['wheel', 'touchstart', 'keydown', 'mousedown']) sc.removeEventListener(ev, stop, true);
-    if (this._jumpSettle === stop) this._jumpSettle = null;
+    if (this._jumpSettle === stop) this._jumpSettle = this._jumpSettleId = null;
   };
   for (const ev of ['wheel', 'touchstart', 'keydown', 'mousedown']) sc.addEventListener(ev, stop, { capture: true, passive: true });
   this._jumpSettle = stop;
+  // Which message of the main feed it is, so a redraw meanwhile can go back.
+  this._jumpSettleId = sc.id === 'messages' ? Number(el.dataset.msgId) || null : null;
   const tick = (now) => {
     if (done) return;
     if (!el.isConnected || now > until) { stop(); return; }
