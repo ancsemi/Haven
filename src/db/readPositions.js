@@ -42,10 +42,12 @@ const JOIN_CHANNEL_BASELINE = `
   ORDER BY c.id
   ON CONFLICT (user_id, channel_id) DO NOTHING
 `;
-const JOIN_FORUM_BASELINE = `
+// SQLite is told to start from the forum channels (CROSS JOIN fixes the order):
+// left to itself it read the whole message table on every sign-up.
+const joinForumBaseline = (join) => `
   INSERT INTO thread_reads (user_id, thread_id, last_read_reply_id)
   SELECT ?, m.id, COALESCE((SELECT MAX(r.id) FROM messages r WHERE r.thread_id = m.id), 0)
-  FROM messages m JOIN channels c ON c.id = m.channel_id
+  FROM channels c ${join} messages m ON m.channel_id = c.id
   WHERE m.thread_id IS NULL AND c.is_forum != 0
   ORDER BY m.id
   ON CONFLICT (user_id, thread_id) DO NOTHING
@@ -55,7 +57,7 @@ const JOIN_FORUM_BASELINE = `
 // already has read positions (a bot, or a second call).
 function seedJoinBaseline(driver, userId) {
   const channels = () => driver.prepare(JOIN_CHANNEL_BASELINE).run(userId);
-  const forums = () => driver.prepare(JOIN_FORUM_BASELINE).run(userId);
+  const forums = () => driver.prepare(joinForumBaseline(driver.kind === 'postgres' ? 'JOIN' : 'CROSS JOIN')).run(userId);
   if (driver.kind === 'postgres') return channels().then(forums);
   channels();
   return forums();
