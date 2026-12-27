@@ -80,7 +80,7 @@ member.run(otherDm, users.moderator, '2026-01-02 10:00:00');
 member.run(general, users.moderator, '2026-01-02 10:00:00');
 db.prepare('INSERT INTO dm_group_invites (channel_id, user_id, invited_by) VALUES (?, ?, ?)').run(group, users.guest, users.alice);
 const line = db.prepare('INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, ?, ?)');
-for (const perm of ['see_channel', 'manage_channel_settings', 'kick_user']) line.run(privateRoom, users.alice, perm, 1);
+for (const perm of ['see_channel', 'manage_channel_settings', 'manage_access']) line.run(privateRoom, users.alice, perm, 1);
 line.run(privateRoom, users.alice, 'manage_sub_channels', 0);
 line.run(readOnly, users.alice, 'read_only_override', 1);
 // Whoever is not in an open channel yet stays out of it, and the rest follows.

@@ -800,9 +800,8 @@ _searchShowContextMenu(e, item) {
   const msgId = parseInt(item.dataset.msgId, 10);
   const code = item.dataset.channelCode;
   if (!msgId || !code) return;
-  const isOwn = String(item.dataset.userId) === String(this.user?.id);
   const canShareLink = !!this._canShareChannelLink?.(code);
-  const canDelete = isOwn || this._canDeleteOthers(code);
+  const canDelete = this._canDeleteMessage(item.dataset.userId, code);
 
   const items = [];
   if (canShareLink) items.push(`<button class="channel-ctx-item" data-action="copy-link">🔗 <span>${t('msg_toolbar.copy_link')}</span></button>`);

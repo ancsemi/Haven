@@ -90,8 +90,8 @@ test('an admin can kick a member who has gone offline', async () => {
   // The kick lands anyway.
   const errors = [];
   A.on('error-msg', (m) => errors.push(m));
-  const toast = next(A, 'toast', (d) => d && /Kicked bob/.test(d.message));
-  const notice = next(A, 'new-message', (d) => d && d.channelCode === code && d.message && /bob was kicked/.test(d.message.content));
+  const toast = next(A, 'toast', (d) => d && /Removed bob/.test(d.message));
+  const notice = next(A, 'new-message', (d) => d && d.channelCode === code && d.message && /bob was removed/.test(d.message.content));
   A.emit('kick-user', { userId: bobId });
   const t = await toast;
   assert.ok(t && t.type === 'success', 'the admin gets a success toast, not a red error');

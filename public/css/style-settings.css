@@ -978,6 +978,14 @@
 
 .btn-delete-user:hover { opacity: 0.85; }
 
+/* The reason is why someone is on the list, so it is never cut short. */
+.bans-list .ban-item { flex-wrap: wrap; }
+.bans-list .ban-info { flex: 1 1 14rem; }
+.bans-list .ban-reason { white-space: normal; overflow-wrap: anywhere; }
+.ban-free-name { display: flex; gap: 0.375rem; margin-bottom: 0.25rem; }
+.ban-free-name input { flex: 1; min-width: 0; }
+.ban-length-select, .ban-length-date { width: 100%; margin-top: 0.375rem; }
+
 /* What's new: the version in settings, with the parts that bring up the
    popup underlined, and the popup itself (app-whats-new.js). */
 .whats-new-version { font-family: var(--font-mono, monospace); font-size: 1.05rem; letter-spacing: 0.02em; margin: 0.2rem 0 0.5rem; }
@@ -1002,6 +1010,7 @@
 .sp-cat:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sp-icon { flex: 0 0 18px; text-align: center; font-size: 0.9375rem; }
 .sp-body .settings-section.sp-off, .sp-body .admin-settings.sp-off { display: none !important; }
+.admin-settings > .no-access { display: none !important; }
 .sp-body .settings-section, .sp-body #admin-mod-panel > .admin-settings[id] { margin-top: 0 !important; padding-top: 1.25rem !important; padding-bottom: 0.5rem !important; border-top: 0 !important; border-bottom: 0 !important; }
 .sp-body #admin-mod-panel > .admin-settings[id] > h5.settings-section-subtitle:first-child { font-size: 0.875rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; margin: 0 0 0.25rem; padding-bottom: 0.5rem; border-bottom: 2px solid var(--border); }
 .sp-body #admin-mod-panel h5.settings-section-subtitle:not(.admin-settings[id] > :first-child), .sp-body .settings-section .settings-section-title ~ .settings-section-title, .sp-body .settings-section * .settings-section-title, .sp-body h6 { margin: 0.75rem 0 0.25rem !important; padding: 0; border: 0; font-size: 0.6875rem !important; font-weight: 600 !important; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted) !important; }

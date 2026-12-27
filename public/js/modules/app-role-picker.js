@@ -67,7 +67,7 @@ async _openRolePicker(userId, name, anchor = null) {
   box.addEventListener('change', async (e) => {
     const tick = e.target.closest('input[type="checkbox"]');
     if (!tick) return;
-    const role = roles.find(r => r.id === Number(tick.value)), on = tick.checked;
+    const role = all.roles.find(r => r.id === Number(tick.value)), on = tick.checked;
     tick.disabled = true;
     const res = await this._roleAsk(on ? 'assign-role' : 'revoke-role', { userId, roleId: role.id, channelId: null });
     if (res.error) this._showToast(res.error, 'error');

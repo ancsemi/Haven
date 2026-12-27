@@ -9,7 +9,10 @@ const { parseBlockedNames, blockedWordIn, REFUSAL } = require('../../blockedName
 const { lockAccountNames } = require('../userProfiles');
 const { seedJoinBaseline } = require('../readPositions');
 const { startSteps } = require('../../channelMembership');
+const { tellRank } = require('../../roleOrder');
 const { runAsync } = require('../transactionSteps');
+const { blockedName } = require('../../bans');
+const { makerInvites, WAITING } = require('../../inviteCodes');
 
 const unavailable = { error: 'Registration could not be completed: invalid username', code: 'username_unavailable' };
 function refuse(status, body) { throw Object.assign(new Error(body.error), { status, body }); }
@@ -32,6 +35,7 @@ async function gates(db, input, verifiedSecret) {
       if (!invite) refuse(403, { error: 'Invalid invite link.' });
       if (!invite.enabled) refuse(403, { error: 'This invite link has been disabled.' });
       if (invite.is_expired) refuse(403, { error: 'This invite link has expired.' });
+      if (!await runAsync(makerInvites(db, invite.created_by))) refuse(403, { error: WAITING });
       if (invite.max_uses > 0 && invite.spent >= invite.max_uses) refuse(403, { error: 'This invite link has reached its use limit.' });
     } else {
       const expected = String(settings.registration_token || '').trim();
@@ -65,7 +69,7 @@ async function grantAdminRole(tx, userId) {
 async function provision(tx, userId, username) {
   // Nothing posted before they arrived is unread for them (src/auth.js).
   await seedJoinBaseline(tx, userId);
-  const roles = await tx.prepare("SELECT id FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();
+  const roles = await tx.prepare("SELECT id, level FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();
   for (const role of roles) {
     await tx.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, NULL) ON CONFLICT DO NOTHING').run(userId, role.id);
   }
@@ -87,7 +91,7 @@ async function provision(tx, userId, username) {
       events.push({ channelCode: ch.code, message: { ...message, user_id: userId, content: text, type: 'welcome', persona_avatar: picture, welcomeName: username } });
     }
   }
-  return events;
+  return { events, rank: Math.max(0, ...roles.map(r => r.level)) };
 }
 
 async function registerPostgres(req, res, options) {
@@ -123,7 +127,7 @@ async function registerPostgres(req, res, options) {
     const result = await db.withTransaction(async tx => {
       await lockAccountNames(tx);
       const current = await gates(tx, input, checked.secret);
-      if (await tx.prepare(`SELECT id FROM users WHERE ${tx.sql.caseInsensitiveEqual('username')}`).get(username)) refuse(400, unavailable);
+      if (await tx.prepare(`SELECT id FROM users WHERE ${tx.sql.caseInsensitiveEqual('username')}`).get(username) || await blockedName(tx, username)) refuse(400, unavailable);
       const anyAdmin = await tx.prepare('SELECT id FROM users WHERE is_admin = 1 LIMIT 1').get();
       if (anyAdmin && username.toLowerCase() === adminUsername) refuse(400, unavailable);
       const isAdmin = !anyAdmin && username.toLowerCase() === adminUsername ? 1 : 0;
@@ -134,11 +138,12 @@ async function registerPostgres(req, res, options) {
       const user = await tx.prepare('INSERT INTO users (username, password_hash, is_admin, avatar) VALUES (?, ?, ?, ?) RETURNING id').get(username, hash, isAdmin, avatar);
       if (isAdmin) await grantAdminRole(tx, user.id);
       if (current.invite) await tx.prepare('INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)').run(current.invite.id, user.id);
-      const events = await provision(tx, user.id, username);
+      const { events, rank } = await provision(tx, user.id, username);
       await tx.prepare('INSERT INTO eula_acceptances (user_id, version, ip_address, age_verified) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, version) DO NOTHING')
         .run(user.id, eulaVersion, req.ip || req.socket.remoteAddress || '', 1);
-      return { id: user.id, isAdmin, events };
+      return { id: user.id, isAdmin, events, rank };
     });
+    tellRank(req.app.get('io'), result.id, result.rank);
     for (const event of result.events) req.app.get('io')?.to('channel:' + event.channelCode).emit('welcome-message', event);
     const token = jwt.sign({ id: result.id, username, isAdmin: !!result.isAdmin, displayName: username, pwv: 1 }, secret, await signOptions());
     res.json({ token, user: { id: result.id, username, isAdmin: !!result.isAdmin, displayName: username } });

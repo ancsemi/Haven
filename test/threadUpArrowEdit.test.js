@@ -22,10 +22,10 @@ const row = (id, userId, editing = false) => ({
   scrollIntoView() { this.scrolled = true; },
 });
 
-function setup(rows) {
+function setup(rows, mayEdit = true) {
   global.document = { getElementById: (id) => (id === 'thread-messages' ? { querySelectorAll: () => rows } : null) };
   const edits = [];
-  const app = Object.assign(Object.create(null), T, { user: { id: 5 }, _startEditMessage: (el, id) => edits.push(id) });
+  const app = Object.assign(Object.create(null), T, { user: { id: 5 }, _canEditMessage: (own) => own && mayEdit, _startEditMessage: (el, id) => edits.push(id) });
   return { app, edits };
 }
 
@@ -53,4 +53,10 @@ test('the thread box wires Up, honouring the same setting as the channel', () =>
   const src = read('public/js/modules/app-pip-panels.js');
   assert.match(src, /e\.key === 'ArrowUp' && !threadInput\.value/);
   assert.match(src, /localStorage\.getItem\('haven_up_arrow_edit'\) !== 'false' && this\._editLastThreadMessage\(\)/);
+});
+
+test('without the permission to edit your messages it leaves the key alone too', () => {
+  const { app, edits } = setup([row(1, 5)], false);
+  assert.equal(app._editLastThreadMessage(), false);
+  assert.deepEqual(edits, []);
 });

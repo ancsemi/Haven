@@ -127,10 +127,10 @@ test('setup', async () => {
   await wait(600);
 });
 
-test('a member who is not the server admin cannot delete a group for everyone, the creator included', async () => {
+test('a member who is not the Owner cannot delete a group for everyone, the creator included', async () => {
   const code = await makeGroup('bob', ['admin', 'carol']);
   for (const n of ['carol', 'bob']) {
-    const refused = next(socks[n], 'error-msg', (m) => /server admin/.test(m));
+    const refused = next(socks[n], 'error-msg', (m) => /Only the Owner/.test(m));
     const gone = next(socks.admin, 'channel-deleted', (d) => d.code === code, 800);
     socks[n].emit('delete-group-dm-for-everyone', { code });
     assert.ok(await refused, `${n} is refused`);
@@ -198,7 +198,7 @@ test('an admin demoted since connecting is refused', async () => {
   // Hand the admin flag to nobody behind the open connection's back.
   const db = new Database(path.join(DATA, 'haven.db'));
   try { db.prepare('UPDATE users SET is_admin = 0 WHERE id = ?').run(users.admin.user.id); } finally { db.close(); }
-  const refused = next(socks.admin, 'error-msg', (m) => /server admin/.test(m));
+  const refused = next(socks.admin, 'error-msg', (m) => /Only the Owner/.test(m));
   socks.admin.emit('delete-dm', { code, confirmed: true });
   assert.ok(await refused, 'the stale admin flag is not enough');
   assert.ok(groupRows(code), 'the group is still there');

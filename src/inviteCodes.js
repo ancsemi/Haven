@@ -1,5 +1,8 @@
 'use strict';
 
+const access = require('./access');
+const viewAs = require('./viewAs');
+
 /**
  * One-time: a channel's code used to be a way in. Now it only names the
  * channel, and people come in by invite link. Every code that worked becomes
@@ -52,7 +55,28 @@ function channelIdsOf(stored, defaultChannels) {
   const defaults = ids(defaultChannels);
   return defaults && defaults.length ? new Set(defaults) : null;
 }
+// A link works as long as whoever made it may invite people. It waits while
+// they are banned or lack the permission, and works again after that. Links
+// without a maker (old channel codes) are the server's own.
+function* makerInvites(db, userId) {
+  if (!userId) return true;
+  if (yield db.prepare('SELECT 1 AS yes FROM active_bans WHERE user_id = ?').get(userId)) return false;
+  // Their own answer, also in a window that is viewing as a role.
+  const { userHasPermission } = access.rules(db);
+  for (const perm of ['invite_users', 'manage_server']) {
+    const steps = userHasPermission(userId, perm);
+    let step = viewAs.asThemselves(() => steps.next());
+    while (!step.done) {
+      const value = yield step.value;
+      step = viewAs.asThemselves(() => steps.next(value));
+    }
+    if (step.value) return true;
+  }
+  return false;
+}
+const WAITING = 'This invite link does not work right now. Ask for a new one.';
+
 const defaultChannels = (db) => db.prepare("SELECT value FROM server_settings WHERE key = 'default_join_channels'").get();
 const inviteChannelIds = (db, stored) => channelIdsOf(stored, defaultChannels(db)?.value);
 
-module.exports = { convertChannelCodes, inviteChannelIds, channelIdsOf, defaultChannels };
+module.exports = { convertChannelCodes, inviteChannelIds, channelIdsOf, defaultChannels, makerInvites, WAITING };

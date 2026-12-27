@@ -1202,7 +1202,7 @@ _createMessageEl(msg, prevMsg) {
   // a role (without making the user a moderator) actually shows the button.
   const canPin = this.user.isAdmin || this._hasPermHere('pin_message');
   const canArchive = this.user.isAdmin || this._hasPermHere('archive_messages');
-  const canDelete = msg.user_id === this.user.id || this._canDeleteOthers();
+  const own = msg.user_id === this.user.id;
   if (canPin) {
     toolbarActions.push({
       key: 'pin',
@@ -1219,15 +1219,14 @@ _createMessageEl(msg, prevMsg) {
         : `<button data-action="archive" title="${t('app.messages.protect_btn')}">${iArchive}</button>`
     });
   }
-  // NSFW mark (app-message-nsfw.js): your own message, or anyone's you could
-  // delete; in a DM only your own.
-  if (isDmContext ? msg.user_id === this.user.id : canDelete) {
+  // NSFW mark (app-message-nsfw.js).
+  if (this._canMarkMessage(own, viewCode)) {
     toolbarActions.push({ key: 'nsfw', html: this._messageNsfwToolbarHtml(!!msg.nsfw, iNsfw) });
   }
-  if (msg.user_id === this.user.id) {
+  if (this._canEditMessage(own, viewCode)) {
     toolbarActions.push({ key: 'edit', html: `<button data-action="edit" title="${t('msg_toolbar.edit')}">${iEdit}</button>` });
   }
-  if (canDelete) {
+  if (this._canDeleteMessage(msg.user_id, viewCode)) {
     toolbarActions.push({ key: 'delete', html: `<button data-action="delete" title="${t('msg_toolbar.delete')}">${iDelete}</button>` });
   }
 

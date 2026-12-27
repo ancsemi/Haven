@@ -16,9 +16,8 @@ function createModerationEvents(socket, ctx, on) {
         const permissions = pg ? createPermissions(tx) : ctx;
         let { isOwner, isAdmin } = socket.user;
         if (pg) {
-          const actor = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(socket.user.id);
-          if (!actor) return;
-          isOwner = !!actor.is_admin;
+          if (!(yield tx.prepare('SELECT id FROM users WHERE id = ?').get(socket.user.id))) return;
+          isOwner = yield permissions.isOwner(socket.user.id);
           isAdmin = yield permissions.isAdministrator(socket.user.id);
         }
         // A history response asks about overlapping grants for the view and

@@ -111,7 +111,7 @@ function _accountPwv(userId, db) {
     const conn = db || require('./database').getDb();
     const row = conn.prepare('SELECT password_version, bot_disabled FROM users WHERE id = ?').get(userId);
     if (!row || row.bot_disabled) return null;
-    if (conn.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(userId)) return null;
+    if (conn.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(userId)) return null;
     return Number(row.password_version) || 1;
   } catch (err) {
     if (Date.now() - _accountCheckWarnedAt > 60000) {
@@ -147,7 +147,7 @@ async function _accountPwvAsync(userId, db) {
     const conn = db || require('./database').getAsyncDb();
     const row = await conn.prepare('SELECT password_version, bot_disabled FROM users WHERE id = ?').get(userId);
     if (!row || row.bot_disabled) return null;
-    if (await conn.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(userId)) return null;
+    if (await conn.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(userId)) return null;
     return Number(row.password_version) || 1;
   } catch (err) {
     if (Date.now() - _accountCheckWarnedAt > 60000) {

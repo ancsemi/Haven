@@ -4,6 +4,8 @@
 // who could have given it (admins and Timeout Users), except whoever did and
 // the member, who gets their own notice.
 
+const viewAs = require('./viewAs');
+
 function* timeoutNotices(io, { userId, username, minutes, reason, by, auto }) {
   const payload = {
     userId, username, minutes,
@@ -29,7 +31,7 @@ function notifyStaffOfTimeout(io, userHasPermission, notice) {
   };
   let sent = 0;
   for (const [s, payload] of timeoutNotices(io, notice)) {
-    if (!mayHear(s.user)) continue;
+    if (!viewAs.through(s, () => mayHear(s.user))) continue;
     s.emit('member-timed-out', payload);
     sent++;
   }

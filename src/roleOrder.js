@@ -31,6 +31,14 @@ function placeRole(db, roleId, { below = null, under = Infinity } = {}) {
   setRoleOrder(db, ids);
 }
 
+// Someone's rank may have changed: whoever is online with one of their own
+// keeps a list of the people above it (peopleAbove in access.js).
+function tellRank(io, userId, rank) {
+  for (const [, s] of io?.sockets?.sockets || []) {
+    if (s.user?.effectiveLevel && s.user.id !== Number(userId)) s.emit('rank-changed', { userId: Number(userId), rank });
+  }
+}
+
 /**
  * One-time: levels become an order. Roles keep the order their levels gave
  * them, and of two on the same level the older one goes on top. What a level
@@ -113,4 +121,4 @@ function freeExceptionsFromRoles(db) {
   })();
 }
 
-module.exports = { OWNER_RANK, rankedIds, setRoleOrder, placeRole, convertRoleLevels, freeExceptionsFromRoles };
+module.exports = { OWNER_RANK, rankedIds, setRoleOrder, placeRole, tellRank, convertRoleLevels, freeExceptionsFromRoles };

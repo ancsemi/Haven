@@ -4,6 +4,7 @@ const { parseStatus, readStatus, updateStatus, dmChannelCodes } = require('./pro
 const { parseBorderTransform } = require('./helpers');
 const { parseRoleGate } = require('../roleGate');
 const { postingSettings, checkText } = require('./postgresPosting');
+const viewAs = require('../viewAs');
 
 async function channelMembers(db, channel, permissions) {
   const rows = await db.prepare(`
@@ -13,7 +14,7 @@ async function channelMembers(db, channel, permissions) {
            CASE WHEN u.birthday_hidden = 0 THEN substr(u.birthday, 6) END AS birthday
     FROM channel_members cm
     JOIN users u ON u.id = cm.user_id
-    WHERE cm.channel_id = ? AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)
+    WHERE cm.channel_id = ? AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)
     ORDER BY COALESCE(u.display_name, u.username)
   `).all(channel.id);
   if (!parseRoleGate(channel.role_gate)) return rows;
@@ -27,7 +28,8 @@ async function channelMembers(db, channel, permissions) {
 function createPostgresPresence(io, db, permissions) {
   const statusWrites = new Map();
 
-  async function emitMembers(code) {
+  const emitMembers = (code) => viewAs.asThemselves(() => sendMembers(code));
+  async function sendMembers(code) {
     const room = 'channel:' + code;
     if (!io.sockets.adapter.rooms.has(room)) return;
     const channel = await db.prepare('SELECT id, code, is_dm, role_gate FROM channels WHERE code = ?').get(code);

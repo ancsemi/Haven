@@ -18,7 +18,7 @@ function freshDb() {
     CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);
     CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER DEFAULT 1);
     CREATE TABLE user_role_perms (id INTEGER PRIMARY KEY, user_id INTEGER, role_id INTEGER, channel_id INTEGER, permission TEXT, allowed INTEGER);
-    CREATE TABLE bans (user_id INTEGER UNIQUE);
+    CREATE TABLE bans (user_id INTEGER UNIQUE); CREATE VIEW active_bans AS SELECT * FROM bans;
     CREATE TABLE channels (id INTEGER PRIMARY KEY, is_dm INTEGER DEFAULT 0, parent_channel_id INTEGER, access_synced INTEGER DEFAULT 0);
     CREATE TABLE channel_access (channel_id INTEGER, role_id INTEGER, user_id INTEGER, permission TEXT, allowed INTEGER);
     CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);

@@ -23,16 +23,16 @@ const { runSync, transactionSteps } = require('./db/transactionSteps');
 const CHANNEL_PERMS = [
   'see_channel', 'send_messages', 'post_in_threads', 'create_threads', 'manage_access',
   'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'create_channel', 'delete_channel',
-  'view_channel_members', 'kick_user', 'read_only_override',
-  'edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'use_ferry', 'skip_slow_mode', 'skip_link_filter',
+  'view_channel_members', 'read_only_override',
+  'view_history', 'edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'use_ferry', 'skip_slow_mode', 'skip_link_filter',
   'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages', 'manage_tags',
-  'use_voice', 'manage_music_queue',
+  'use_voice', 'manage_music_queue', 'remove_from_voice',
 ];
 
 // What someone gets in a channel they made, unless the admin picked a role
 // for that (channel_creator_role).
 const CREATOR_PERMS = [
-  'manage_access', 'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'kick_user',
+  'manage_access', 'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'remove_from_voice',
   'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'manage_music_queue', 'skip_slow_mode',
 ];
 

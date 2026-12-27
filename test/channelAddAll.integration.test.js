@@ -185,9 +185,7 @@ test('manage members: add and remove together, remove all, and who may remove wh
   for (const u of [admin, mod, senior, one, guest]) join.run(open, u.id);
   for (const u of [creator, one, senior]) join.run(priv, u.id);
   setPrivate(db, priv, true);
-  for (const perm of ['manage_access', 'kick_user']) {
-    db.prepare('INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, ?, 1)').run(priv, creator.id, perm);
-  }
+  db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'manage_access', 1)").run(priv, creator.id);
   // Someone left with no channel at all is put back in the public ones by
   // the channel list, so everyone here keeps a second channel.
   const spare = insert.run('spare', 'def00003', admin.id, 0).lastInsertRowid;
@@ -201,11 +199,12 @@ test('manage members: add and remove together, remove all, and who may remove wh
   const O = await h.connect(one.token);
 
   // The list says who each person may take out, and hides a hidden role.
-  // Managing the channel's settings adds people; taking them out needs Kick.
+  // Managing the channel's settings adds people; taking them out needs
+  // Manage Access.
   const adding = await h.ask(M, 'get-channel-add-members', { code: 'def00001' });
   assert.ok(adding.canAdd && !adding.users.some(u => u.removable), JSON.stringify(adding.error));
   assert.ok((await h.ask(M, 'update-channel-members', { code: 'def00001', remove: [one.id] })).error);
-  db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'kick_user', 1)").run(manager);
+  db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'manage_access', 1)").run(manager);
   const list = await h.ask(M, 'get-channel-add-members', { code: 'def00001' });
   const row = (id) => list.users.find(u => u.id === id);
   assert.ok(list.canAdd, JSON.stringify(list.error));
@@ -218,14 +217,10 @@ test('manage members: add and remove together, remove all, and who may remove wh
   assert.ok(!list.roles.some(r => r.name === 'MSecret') && !row(one.id).roles.includes(secret), 'a hidden role stays hidden');
   assert.ok((await h.ask(A, 'get-channel-add-members', { code: 'def00001' })).roles.some(r => r.name === 'MSecret'), 'the admin sees it');
 
-  // Someone who may only remove (Kick, no Invite) sees the people in the
-  // channel, not every account on the server.
-  give.run(senior.id, role('MKicker', 20, 'kick_user'));
+  // Taking people out of calls says nothing about who is in a channel.
+  give.run(senior.id, role('MVoice', 20, 'remove_from_voice'));
   const S = await h.connect(senior.token);
-  const kickList = await h.ask(S, 'get-channel-add-members', { code: 'def00001' });
-  assert.strictEqual(kickList.canAdd, false, JSON.stringify(kickList.error));
-  assert.deepStrictEqual(kickList.users.map(u => u.id).sort((a, b) => a - b), [admin.id, mod.id, senior.id, one.id].sort((a, b) => a - b));
-  assert.ok(!kickList.users.some(u => u.id === two.id || u.id === creator.id), 'nobody from outside the channel');
+  assert.ok((await h.ask(S, 'get-channel-add-members', { code: 'def00001' })).error);
 
   // Add one and remove one in a single save; the ones out of reach stay.
   const res = await h.ask(M, 'update-channel-members', { code: 'def00001', add: [two.id], remove: [one.id, senior.id, admin.id, mod.id, guest.id] });

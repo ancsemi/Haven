@@ -64,7 +64,7 @@ function* listInvites(tx, userId) {
 function eligibleUsers(tx, ids) {
   const lock = tx.sql.lock('share', 'u');
   return tx.prepare(`SELECT u.id, u.public_key, u.signing_key, u.is_guest, COALESCE(u.display_name, u.username) AS username
-    FROM users u LEFT JOIN bans b ON b.user_id = u.id WHERE u.id IN (${marks(ids)}) AND b.id IS NULL ORDER BY u.id${lock}`).all(...ids);
+    FROM users u LEFT JOIN active_bans b ON b.user_id = u.id WHERE u.id IN (${marks(ids)}) AND b.id IS NULL ORDER BY u.id${lock}`).all(...ids);
 }
 
 function nameOf(tx, id) {

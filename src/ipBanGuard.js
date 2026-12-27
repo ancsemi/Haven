@@ -12,7 +12,7 @@
 const { ipMatches } = require('./clientIp');
 
 // Who counts as staff when nobody's rank is there to compare with.
-const STAFF_PERMS = ['ban_user', 'mute_user', 'kick_user', 'delete_message', 'manage_server', 'skip_link_filter'];
+const STAFF_PERMS = ['ban_user', 'mute_user', 'manage_access', 'delete_message', 'manage_server', 'skip_link_filter'];
 const isStaff = (userHasPermission, userId) => STAFF_PERMS.some(p => userHasPermission(userId, p));
 
 function ipBanRefusal(db, entry, opts = {}) {

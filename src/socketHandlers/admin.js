@@ -15,7 +15,7 @@ const {
 const memberDefaults = require('../memberDefaults');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
 const { forgetLimit } = require('../idleSignout');
-const { closedChannel } = require('./channelAccess');
+const { closedChannel, memberRules } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
 const { inviteChannelIds } = require('../inviteCodes');
 const registerAdminLists = require('./adminLists');
@@ -1274,7 +1274,8 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
 
     const isAdmin = socket.user.isAdmin;
-    const canMod = isAdmin || userHasPermission(socket.user.id, 'kick_user') || userHasPermission(socket.user.id, 'ban_user');
+    const canBan = isAdmin || userHasPermission(socket.user.id, 'ban_user');
+    const canMod = canBan || userHasPermission(socket.user.id, 'manage_access');
     const canSeeAll = canMod || userHasPermission(socket.user.id, 'view_all_members');
 
     let channelOnly = null;
@@ -1308,7 +1309,7 @@ module.exports = function register(socket, ctx) {
           SELECT u.id, u.username, COALESCE(u.display_name, u.username) as displayName,
                  u.is_admin, u.created_at, u.avatar, u.avatar_shape, u.status, u.status_text
           FROM users u
-          LEFT JOIN bans b ON u.id = b.user_id
+          LEFT JOIN active_bans b ON u.id = b.user_id
           ORDER BY u.created_at DESC
         `).all();
       }
@@ -1329,7 +1330,7 @@ module.exports = function register(socket, ctx) {
         userRoles[r.user_id].push({ id: r.role_id, name: r.name, level: r.level, color: r.color, color2: r.color2, color_shimmer: r.color_shimmer });
       });
 
-      const bannedRows = db.prepare('SELECT user_id FROM bans').all();
+      const bannedRows = db.prepare('SELECT user_id FROM active_bans').all();
       const bannedIds = new Set(bannedRows.map(r => r.user_id));
 
       const channelCounts = {};
@@ -1347,7 +1348,7 @@ module.exports = function register(socket, ctx) {
 
       // Moderators see the channels they can see themselves, and no invite
       // codes: a code is enough to join, so listing every channel's code
-      // handed private channels to anyone with kick or ban permission.
+      // handed private channels to every moderator.
       const seenBy = new Set();
       if (canMod && !isAdmin) {
         for (const c of db.prepare('SELECT c.id, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.is_dm = 0').all(socket.user.id)) {
@@ -1359,7 +1360,7 @@ module.exports = function register(socket, ctx) {
       if (canMod) {
         allChannels = db.prepare('SELECT id, name, code, parent_channel_id FROM channels WHERE is_dm = 0 ORDER BY position, name').all()
           .filter(c => visible(c.id))
-          .map(c => ({ id: c.id, name: c.name, code: isAdmin ? c.code : undefined, parentId: c.parent_channel_id }));
+          .map(c => ({ id: c.id, name: c.name, code: isAdmin ? c.code : undefined, parentId: c.parent_channel_id, ...memberRules(ctx, socket.user, c) }));
       }
 
       const userChannelMap = {};
@@ -1375,12 +1376,12 @@ module.exports = function register(socket, ctx) {
         });
       }
 
-      // Upload storage per member (#5521). Moderator-only: it is a moderation
+      // Upload storage per member (#5521). For whoever can ban: it is a moderation
       // signal, not something every member needs to see about everyone else.
       // The DM figure is a size, never a hint at what was sent: DM attachments
       // are encrypted client-side and stay unreadable to the server.
       let usage = null;
-      if (canMod) {
+      if (canBan) {
         try { usage = getUploadUsage(); } catch (err) {
           console.warn('get-all-members: upload usage unavailable:', err.message);
         }
@@ -1432,8 +1433,8 @@ module.exports = function register(socket, ctx) {
         callerPerms: {
           isAdmin, canMod,
           canPromote: isAdmin || userHasPermission(socket.user.id, 'promote_user'),
-          canKick: isAdmin || userHasPermission(socket.user.id, 'kick_user'),
-          canBan: isAdmin || userHasPermission(socket.user.id, 'ban_user'),
+          canAdd: allChannels.some(c => c.canAdd), canRemove: allChannels.some(c => c.canRemove),
+          canBan,
           canInvite: isAdmin || userHasPermission(socket.user.id, 'invite_users') || userHasPermission(socket.user.id, 'manage_server'),
         }
       });
@@ -1557,13 +1558,12 @@ module.exports = function register(socket, ctx) {
   // without posting, joining voice, or changing status. That is the signature
   // of a client parked to log the server rather than a person: a real client
   // trips auto-away. Read-only and non-destructive; it's a light to look at,
-  // not an action. Gated to admins and moderators (kick/ban/audit), the same
-  // people who can already see the full member list.
+  // not an action. For whoever can ban, reads the audit log or sees every
+  // member anyway.
   function _canSeeOversight() {
     return socket.user.isAdmin ||
            userHasPermission(socket.user.id, 'view_audit_log') ||
            userHasPermission(socket.user.id, 'ban_user') ||
-           userHasPermission(socket.user.id, 'kick_user') ||
            userHasPermission(socket.user.id, 'view_all_members');
   }
 

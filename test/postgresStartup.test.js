@@ -42,7 +42,7 @@ test('PostgreSQL preview installs a real constrained schema and rolls transactio
   assert.equal(fs.existsSync(path.join(data, 'haven.db')), false);
   assert.deepEqual(await versions(), [{ version: 1 }]);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM channels').get()).n, 1);
-  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM roles').get()).n, 4);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM roles').get()).n, 3);
   const user = await db.prepare('INSERT INTO users (username, password_hash) VALUES (?, ?) RETURNING id, created_at').get('Alice', 'fixture');
   assert.equal(typeof user.id, 'number');
   assert.equal(typeof user.created_at, 'string');

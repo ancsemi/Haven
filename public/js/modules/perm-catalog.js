@@ -3,11 +3,11 @@
 // points for a new role. Names and explanations are in the locale files.
 // Mirrors VALID_ROLE_PERMS in socketHandlers/helpers.js.
 export const PERM_GROUPS = [
-  { key: 'server', perms: ['administrator', 'manage_server', 'manage_roles', 'promote_user', 'view_audit_log', 'manage_bots', 'use_ferry'] },
-  { key: 'people', perms: ['invite_users', 'kick_user', 'mute_user', 'ban_user', 'ban_ip', 'view_all_members', 'view_channel_members', 'manage_display_names', 'manage_badges'] },
+  { key: 'server', perms: ['administrator', 'manage_server', 'manage_roles', 'promote_user', 'view_as_role', 'view_audit_log', 'manage_bots', 'use_ferry'] },
+  { key: 'people', perms: ['invite_users', 'mute_user', 'ban_user', 'ban_ip', 'view_all_members', 'view_channel_members', 'manage_display_names', 'manage_badges'] },
   { key: 'channels', perms: ['manage_access', 'create_channel', 'create_temp_channel', 'view_all_channels', 'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'delete_channel', 'manage_webhooks', 'read_only_override'] },
   { key: 'text', perms: ['view_history', 'edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'skip_slow_mode', 'skip_link_filter', 'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages'] },
-  { key: 'voice', perms: ['use_voice', 'use_tts', 'manage_music_queue'] },
+  { key: 'voice', perms: ['use_voice', 'use_tts', 'manage_music_queue', 'remove_from_voice'] },
   { key: 'content', perms: ['manage_emojis', 'manage_stickers', 'manage_soundboard', 'manage_tags'] },
 ];
 
@@ -18,9 +18,9 @@ export const CHANNEL_ONLY = ['see_channel', 'send_messages', 'post_in_threads', 
 // src/accessLists.js.
 export const CHANNEL_GROUPS = [
   { key: 'channel_basic', perms: [...CHANNEL_ONLY] },
-  { key: 'text', perms: ['edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'use_ferry', 'skip_slow_mode', 'skip_link_filter', 'read_only_override'] },
-  { key: 'voice', perms: ['use_voice', 'manage_music_queue'] },
-  { key: 'channel_moderate', perms: ['delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages', 'manage_tags', 'kick_user', 'view_channel_members'] },
+  { key: 'text', perms: ['view_history', 'edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'use_ferry', 'skip_slow_mode', 'skip_link_filter', 'read_only_override'] },
+  { key: 'voice', perms: ['use_voice', 'manage_music_queue', 'remove_from_voice'] },
+  { key: 'channel_moderate', perms: ['delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages', 'manage_tags', 'view_channel_members'] },
   { key: 'channel_manage', perms: ['manage_access', 'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'create_channel', 'delete_channel'] },
 ];
 export const CHANNEL_PERMS = CHANNEL_GROUPS.flatMap(g => g.perms);
@@ -30,6 +30,7 @@ export const CHANNEL_PERMS = CHANNEL_GROUPS.flatMap(g => g.perms);
 const POSTING = ['send_messages', 'post_in_threads'];
 export const NEEDS = {
   create_threads: ['post_in_threads'],
+  edit_own_messages: POSTING,
   upload_files: POSTING,
   mention_everyone: POSTING,
   send_self_destruct: POSTING,
@@ -60,7 +61,7 @@ const MEMBER = ['edit_own_messages', 'delete_own_messages', 'send_self_destruct'
 export const ROLE_TEMPLATES = [
   { key: 'member', color: '#95a5a6', perms: MEMBER },
   { key: 'moderator', color: '#3498db',
-    perms: [...MEMBER, 'delete_message', 'delete_lower_messages', 'pin_message', 'archive_messages', 'kick_user', 'mute_user', 'ban_user',
+    perms: [...MEMBER, 'delete_message', 'delete_lower_messages', 'pin_message', 'archive_messages', 'remove_from_voice', 'mute_user', 'ban_user',
       'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'manage_channel_settings', 'manage_access', 'create_channel', 'create_temp_channel',
       'invite_users', 'mention_everyone', 'view_all_members', 'manage_music_queue', 'promote_user', 'read_only_override', 'view_audit_log'] },
   { key: 'helper', color: '#2ecc71',

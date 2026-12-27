@@ -28,9 +28,9 @@ const DEFAULT_AVATAR = '/icon-192.svg';
 // "message_delete" reads "Message deleted"; an action whose last word is no
 // verb here reads as its words, "User note".
 const PAST = {
-  add: 'added', approve: 'approved', assign: 'assigned', ban: 'banned', block: 'blocked', clear: 'cleared',
+  add: 'added', approve: 'approved', assign: 'assigned', ban: 'banned', block: 'blocked', change: 'changed', clear: 'cleared',
   create: 'created', delete: 'deleted', deny: 'denied', disable: 'disabled', dismiss: 'dismissed',
-  download: 'downloaded', edit: 'edited', enable: 'enabled', grant: 'granted', import: 'imported', kick: 'kicked',
+  download: 'downloaded', edit: 'edited', enable: 'enabled', end: 'ended', free: 'freed', grant: 'granted', import: 'imported',
   merge: 'merged', move: 'moved', mute: 'muted', pin: 'pinned', preserve: 'preserved', protect: 'protected',
   reconcile: 'reconciled', recover: 'recovered', regenerate: 'regenerated', register: 'registered',
   remove: 'removed', rename: 'renamed', restore: 'restored', revoke: 'revoked', run: 'run', scrub: 'scrubbed',
@@ -38,7 +38,10 @@ const PAST = {
   unpin: 'unpinned', unpreserve: 'unpreserved', unprotect: 'unprotected', update: 'updated', warn: 'warned',
   wipe: 'wiped',
 };
+// The two that keep the name of the permission they once went by.
+const TITLES = { user_kick: 'Removed from channel', voice_kick: 'Removed from voice' };
 function title(action) {
+  if (TITLES[action]) return TITLES[action];
   const words = String(action).split('_');
   const last = words[words.length - 1];
   if (PAST[last]) words[words.length - 1] = PAST[last];

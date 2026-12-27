@@ -84,7 +84,7 @@ test('private channels, channel settings, member lists and DM kicks follow the r
   const A = await connect(admin.token), M = await connect(mod.token), B = await connect(bob.token);
   await wait(300);
 
-  const made = await ack(A, 'create-role', { name: 'Warden', level: 60, permissions: ['kick_user', 'ban_user', 'manage_channel_settings'] });
+  const made = await ack(A, 'create-role', { name: 'Warden', level: 60, permissions: ['manage_access', 'ban_user', 'manage_channel_settings'] });
   assert.ok(made && !made.error, JSON.stringify(made));
   const warden = readDb("SELECT id FROM roles WHERE name = 'Warden'")[0].id;
   const given = await ack(A, 'assign-role', { userId: mod.user.id, roleId: warden });

@@ -10,7 +10,7 @@ const pick = (members, typed) => {
   global.document = { getElementById: (id) => id === 'mention-dropdown' ? dropdown : null, addEventListener() {} };
   global.t = (k) => k;
   try {
-    M._showMentionDropdown.call({ ...M, mentionQuery: typed.toLowerCase(), channelMembers: members, _nicknames: {}, user: {}, _mentionableRoles: [], _escapeHtml: (s) => String(s) });
+    M._showMentionDropdown.call({ ...M, mentionQuery: typed.toLowerCase(), channelMembers: members, _nicknames: {}, user: {}, _mentionableRoles: [], _hasPermHere: () => false, _escapeHtml: (s) => String(s) });
     return (dropdown.innerHTML.match(/mention-item active" data-username="([^"]*)"/) || [])[1];
   } finally { delete global.document; delete global.t; }
 };

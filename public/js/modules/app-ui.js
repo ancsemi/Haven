@@ -670,6 +670,7 @@ _uploadWithProgress(url, formData) {
     // Lets the server's "upload-processing" events find this bar.
     const uploadId = Math.random().toString(36).slice(2) + Date.now().toString(36);
     xhr.setRequestHeader('X-Upload-Id', uploadId);
+    this._viewAsHeader(xhr);
     if (!this._uploadProcessing) this._uploadProcessing = new Map();
 
     const settle = () => {
@@ -890,11 +891,8 @@ _handleFileUpload(input) {
 _uploadGeneralFile(file, targetCode, { prefix = '', ferryDiscordUserId = null } = {}) {
   const code = targetCode || this.currentChannel;
   if (!code) return this._showToast(t('media.select_channel_first'), 'error');
-  // Block media uploads if disabled in this channel
-  const _ugCh = this.channels.find(c => c.code === code);
-  if (_ugCh && _ugCh.media_enabled === 0) {
-    return this._showToast(t('media.uploads_disabled'), 'error');
-  }
+  const refusal = this._uploadRefusal(code);
+  if (refusal) return this._showToast(refusal, 'error');
   const maxMb = this._uploadCapMb();
   if (file.size > maxMb * 1024 * 1024) {
     this._showToast(t('media.file_too_large', { maxMb }), 'error');

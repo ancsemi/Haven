@@ -9,7 +9,7 @@ _updateComposerVisibility(channel) {
   // Show/hide message input; keep upload button visible for media-only channels
   const msgInputArea = document.getElementById('message-input-area');
   const _textOff = !!(channel && channel.text_enabled === 0);
-  const _mediaOff = !!(channel && channel.media_enabled === 0);
+  const _mediaOff = !!channel && !!this._uploadRefusal(channel.code);
   // Hide the composer unless this viewer may actually post here, which the
   // server decides per channel. (#5468)
   const _isReadOnly = !!channel && this._channelBlocksPosting(channel.code);
@@ -39,6 +39,8 @@ _updateComposerVisibility(channel) {
   // Upload button tied to media toggle
   const _uploadBtn = document.getElementById('upload-btn');
   if (_uploadBtn) _uploadBtn.style.display = _mediaOff ? 'none' : '';
+  const _voiceBtn = document.getElementById('voice-btn');
+  if (_voiceBtn) _voiceBtn.style.display = _mediaOff ? 'none' : '';
   this._applyReactionLock?.();
   // Dividers: first one only if both upload and text buttons visible, rest if text is on
   const _dividers = document.querySelectorAll('.input-actions-box .input-actions-divider');
@@ -96,10 +98,10 @@ async switchChannel(code) {
   if (_burnDiv) _burnDiv.style.display = isDm ? 'inline-block' : 'none';
   this._burnArmed = false;
   // Self-destructing messages are for channels; DMs have burn-after-read.
-  // Only for people whose role lets them send one (send_self_destruct).
+  // Only for people who may send one: it is also them deleting it.
   const _sdBtn = document.getElementById('self-destruct-btn');
   const _sdDiv = document.getElementById('self-destruct-divider');
-  const _sdHidden = isDm || !this._hasPermHere('send_self_destruct');
+  const _sdHidden = isDm || !this._hasPermHere('send_self_destruct') || !this._hasPermHere('delete_own_messages');
   if (_sdBtn) _sdBtn.style.display = _sdHidden ? 'none' : '';
   if (_sdDiv) _sdDiv.style.display = _sdHidden ? 'none' : '';
   this._setSelfDestructArmed(false);

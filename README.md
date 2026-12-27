@@ -120,7 +120,7 @@ is open, no code needed, just sign up. Volunteer-hosted, thanks MutantRabbit.
   all work as your login.
 - **Bots and webhooks** with a REST API. Send messages, play soundboard sounds,
   register slash commands, join voice, receive signed callbacks.
-- Roles with per-channel permissions. Kick, timed mute, ban, IP bans, slow mode,
+- Roles with per-channel permissions. Timed mutes and bans, IP bans, slow mode,
   automod link filtering, an audit log, and a moderation API.
 - Guest accounts, and invite links with use limits and expiry dates.
 - Push notifications, including UnifiedPush if you would rather leave Google out.

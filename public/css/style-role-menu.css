@@ -109,6 +109,21 @@ button.rm-pick-role { width: 100%; border: 0; background: transparent; color: va
 .cp-pick { padding-left: 10px; }
 #cp-main .rm-role-bar { justify-content: flex-start; }
 #cp-main .rm-perm.is-off .rm-perm-text { opacity: 0.75; }
+/* View server as role (app-view-as.js). The bar is always there while it
+   lasts, so windows, and the side panels on phones, start below it. */
+.view-as-bar { display: flex; align-items: center; gap: 10px; flex-shrink: 0; box-sizing: border-box; height: var(--view-as-bar); padding: var(--safe-top, env(safe-area-inset-top, 0px)) 8px 0 14px; border-bottom: 1px solid var(--accent); background: var(--bg-tertiary); color: var(--text-primary); font-size: 0.8rem; }
+.view-as-bar [hidden], .view-as-bar[hidden] { display: none; }
+.view-as-roles { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.view-as-hidden { flex-shrink: 0; color: var(--text-secondary); font-size: 0.75rem; }
+.view-as-bar button { flex-shrink: 0; padding: 3px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.view-as-bar button:hover { background: var(--bg-hover); color: var(--text-primary); }
+#view-as-stop { margin-left: auto; font-size: 0.95rem; }
+body.is-viewing-as { --view-as-bar: calc(2rem + var(--safe-top, env(safe-area-inset-top, 0px))); }
+body.is-viewing-as #app-body { --safe-top: 0px; }
+body.is-viewing-as .modal-overlay { top: var(--view-as-bar); }
+@media (max-width: 900px) { body.is-viewing-as .right-sidebar { top: var(--view-as-bar); } }
+@media (max-width: 768px) { body.is-viewing-as .sidebar { top: var(--view-as-bar); } }
+@media (max-width: 480px) { .view-as-hidden { display: none; } }
 @media (max-width: 700px) {
   .rm-body { flex-direction: column; }
   .rm-side { width: auto; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--border); }

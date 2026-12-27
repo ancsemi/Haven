@@ -10,6 +10,7 @@ const {
 } = require('../db/messageThreads');
 const { advanceThreadRead } = require('../db/readPositions');
 const threadNotify = require('../threadNotify');
+const { isHidden, BEFORE_THEM } = require('../messageHistory');
 const { takeSilent } = require('../silentMessages');
 const { sizeRefusal } = require('../messageLimits');
 const { toReplyContext, utcStamp } = require('./helpers');
@@ -67,8 +68,9 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       const channel = await messageChannel(tx, code);
       if (!channel) throw new Error('Channel not found');
       checkThreadChannel(channel);
-      await checkAccess(socket.user, channel, createPermissions(tx));
-      const rows = await channelThreads(tx, channel.id);
+      const permissions = createPermissions(tx);
+      await checkAccess(socket.user, channel, permissions);
+      const rows = await channelThreads(tx, channel.id, await permissions.historyStart(socket.user.id, channel.id));
       const unread = await threadNotify.newCounts(tx, socket.user.id, rows.map(row => ({ id: row.id, userId: row.user_id })), channel.id);
       return { channelCode: channel.code, threads: formatChannelThreads(rows, unread) };
     });
@@ -88,11 +90,14 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       const channel = await messageChannel(tx, null, { messageId: parentId });
       if (!channel) return;
       checkThreadChannel(channel);
-      await checkAccess(socket.user, channel, createPermissions(tx));
+      const permissions = createPermissions(tx);
+      await checkAccess(socket.user, channel, permissions);
       const parent = await threadParent(tx, parentId, { channelId: channel.id });
       if (!parent) return;
+      const start = await permissions.historyStart(socket.user.id, channel.id);
+      if (isHidden(start, parent.created_at)) throw new Error(BEFORE_THEM);
 
-      const messages = await threadMessages(tx, parentId, channel.id);
+      const messages = await threadMessages(tx, parentId, { channelId: channel.id, start });
       const replyIds = [...new Set(messages.map(message => message.reply_to).filter(Boolean))];
       const contexts = await threadReplyContexts(tx, replyIds, parentId, channel.id);
       const replies = new Map(contexts.map(row => [row.id, row]));
@@ -140,6 +145,8 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         // thread take the same parent lock before any of them can insert.
         const parent = await threadParent(tx, parentId, { channelId: channel.id, sending: true });
         if (!parent) return;
+        const start = await permissions.historyStart(user.id, channel.id);
+        if (isHidden(start, parent.created_at)) throw new Error(BEFORE_THEM);
         // A closed forum topic takes no more replies, except from moderators
         // (delete_message, the same people who may close it) and admins.
         if (channel.is_forum && parent.closed && !user.isAdmin &&
@@ -163,7 +170,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         const blog = await blogMode(tx, channel);
         let reply;
         if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0) {
-          if (data.replyTo !== parentId) reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id);
+          if (data.replyTo !== parentId) reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id, start);
           else if (blog.on) [reply] = await threadReplyContexts(tx, [parentId], parentId, channel.id);
         }
         const replyTo = reply?.id ?? null;

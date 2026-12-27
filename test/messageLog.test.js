@@ -26,7 +26,7 @@ function setup() {
       original_name TEXT, is_webhook INTEGER DEFAULT 0, webhook_username TEXT);
     CREATE TABLE media_objects (rel_path TEXT PRIMARY KEY, bytes INTEGER, content_type TEXT, state TEXT, deleted_at DATETIME);
     CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE bans (user_id INTEGER);
+    CREATE TABLE bans (user_id INTEGER); CREATE VIEW active_bans AS SELECT * FROM bans;
     CREATE TABLE roles (id INTEGER PRIMARY KEY, scope TEXT, level INTEGER DEFAULT 1);
     CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER);
     CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);

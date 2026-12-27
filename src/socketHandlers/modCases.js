@@ -5,7 +5,7 @@ const modCases = require('../modCases');
 const { isInt } = require('./helpers');
 const createModerationEvents = require('./moderationEvents');
 
-const MODERATE = ['kick_user', 'mute_user', 'ban_user'];
+const MODERATE = ['mute_user', 'ban_user'];
 
 module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const { event, audit, notify } = createModerationEvents(socket, ctx, on);
@@ -67,13 +67,14 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!self && !(yield* access.can(...MODERATE, 'view_audit_log'))) {
       return reply({ ok: false, error: "You don't have permission to see this" });
     }
+    const acts = !self && (yield* outranks(access, yield tx.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(userId)));
     return reply({
       ok: true,
       cases: yield modCases.list(tx, userId, { forSelf: self }),
       points: yield modCases.points(tx, userId),
       pointsDays: modCases.POINTS_DAYS,
-      canAdd: !self && (yield* access.can(...MODERATE)),
-      canRevoke: !self && (yield* access.can('ban_user')),
+      canAdd: acts && (yield* access.can(...MODERATE)),
+      canRevoke: acts && (yield* access.can('ban_user')),
     });
   }, { readOnly: true, onError: failure('Could not load the history') });
 

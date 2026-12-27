@@ -27,7 +27,7 @@ function* voteRefusal(tx, perms, user, row, value) {
   let allowed = false;
   try {
     // Only people who can see the forum may vote in it.
-    const banned = yield tx.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id);
+    const banned = yield tx.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id);
     allowed = !banned && !(yield perms.memberRefusal(user, row.channel_id));
   } catch (err) {
     console.warn('[forum-votes] access check failed, refusing the vote:', err.code || err.message);

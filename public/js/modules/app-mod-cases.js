@@ -4,7 +4,7 @@
 // time, and can look at their own record (without notes or names).
 // Server side: src/modCases.js, src/socketHandlers/modCases.js.
 
-const TYPE_ICON = { warn: '⚠️', note: '📝', kick: '👢', mute: '🔇', unmute: '🔊', ban: '⛔', unban: '✅' };
+const TYPE_ICON = { warn: '⚠️', note: '📝', kick: '🚪', mute: '🔇', unmute: '🔊', ban: '⛔', unban: '✅' };
 
 export default {
 
@@ -69,6 +69,14 @@ _nextModWarning() {
   });
 },
 
+// Whole days as days, for bans; the rest in minutes, as timeouts are set.
+_caseLength(minutes) {
+  if (!minutes) return '';
+  if (minutes % 1440) return t('mod_cases.minutes', { minutes });
+  const count = minutes / 1440;
+  return t(count === 1 ? 'bans.day_one' : 'bans.day_other', { count });
+},
+
 _openWarnDialog(userId, name) {
   const esc = (s) => this._escapeHtml(String(s ?? ''));
   const levels = [1, 2, 3, 5, 10];
@@ -103,7 +111,7 @@ _openModHistory(userId, name) {
   const esc = (s) => this._escapeHtml(String(s ?? ''));
   const self = userId === this.user?.id;
   const { overlay, close } = this._modOverlay(`
-    <h3 style="margin-top:0">📋 ${esc(self ? t('mod_cases.my_history') : t('mod_cases.add_mod_note_title', { name }))}</h3>
+    <h3 style="margin-top:0">📋 ${esc(self ? t('mod_cases.my_history') : t(this._outranks(userId) ? 'mod_cases.add_mod_note_title' : 'mod_cases.history_title', { name }))}</h3>
     <div class="mod-case-summary muted-text"></div>
     <div class="mod-case-list"><p class="muted-text">${esc(t('mod_cases.loading'))}</p></div>
     <div class="mod-case-note" hidden>
@@ -128,7 +136,7 @@ _openModHistory(userId, name) {
         const meta = [
           t(`mod_cases.type_${c.type}`),
           c.severity ? t('mod_cases.points_short', { points: c.severity }) : '',
-          c.durationMinutes ? t('mod_cases.minutes', { minutes: c.durationMinutes }) : '',
+          this._caseLength(c.durationMinutes),
           c.actor ? t('mod_cases.by', { name: c.actor }) : '',
           when,
         ].filter(Boolean).join(' · ');

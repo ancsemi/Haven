@@ -9,9 +9,10 @@
 //   removeChannelMember(ctx, channel, targetUserId, { quiet, reason, toast })
 //
 // quiet leaves the member list for the caller to redraw, once, after
-// removing several people. toast: false is for a kick, which has told them.
+// removing several people. toast: false is for a removal that has told them.
 
 const accessLists = require('./accessLists');
+const viewAs = require('./viewAs');
 
 function removeChannelMember(ctx, channel, targetUserId, { quiet = false, reason = 'You were removed from this channel', toast = true } = {}) {
   const { io, db, state, getEnrichedChannels, emitOnlineUsers } = ctx;
@@ -27,7 +28,9 @@ function removeChannelMember(ctx, channel, targetUserId, { quiet = false, reason
     if (ts.currentChannel === channel.code || subs.some(sub => sub.code === ts.currentChannel)) ts.currentChannel = null;
     ts.leave(`channel:${channel.code}`);
     subs.forEach(sub => ts.leave(`channel:${sub.code}`));
-    ts.emit('channels-list', getEnrichedChannels(targetUserId, ts.user.isAdmin, (room) => ts.join(room)));
+    const list = viewAs.through(ts, () => getEnrichedChannels(targetUserId, ts.user.isAdmin, (room) => ts.join(room)));
+    viewAs.leaveUnseen(ts, list);
+    ts.emit('channels-list', list);
     if (toast) ts.emit('toast', { message: `You were removed from #${channel.name}`, type: 'warning' });
   }
   const channelRoom = channelUsers.get(channel.code);

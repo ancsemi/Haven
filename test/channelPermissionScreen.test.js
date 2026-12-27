@@ -29,7 +29,7 @@ function server() {
   const db = new SqliteDatabase(':memory:');
   db.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, is_guest INTEGER DEFAULT 0);
-    CREATE TABLE bans (user_id INTEGER);
+    CREATE TABLE bans (user_id INTEGER); CREATE VIEW active_bans AS SELECT * FROM bans;
     CREATE TABLE channels (id INTEGER PRIMARY KEY, parent_channel_id INTEGER, is_dm INTEGER DEFAULT 0, access_synced INTEGER DEFAULT 0);
     CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);
     CREATE TABLE roles (id INTEGER PRIMARY KEY, level INTEGER, scope TEXT);

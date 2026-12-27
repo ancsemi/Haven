@@ -18,7 +18,7 @@ module.exports = function registerHighScoreRoutes({ app, verifyToken, verifyAdmi
   function player(req, res, next) {
     const user = signedIn(req);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id)) return res.status(403).json({ error: 'Not allowed' });
+    if (getDb().prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id)) return res.status(403).json({ error: 'Not allowed' });
     if (!isKnownGame(req.body?.game)) return res.status(400).json({ error: 'Invalid game id' });
     req.player = user;
     next();

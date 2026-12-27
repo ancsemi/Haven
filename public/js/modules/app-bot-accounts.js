@@ -88,7 +88,7 @@ _showBotAccount(botId) {
   if (!bot || !panel) return;
   const esc = (s) => this._escapeHtml(s || '');
   const shown = this._botTokenShown?.id === bot.id ? this._botTokenShown.token : null;
-  const canRoles = this.user?.isAdmin || this._hasPerm('promote_user');
+  const canRoles = this._hasPerm('promote_user') && this._outranks(bot.id);
   const creators = bot.creators.length
     ? bot.creators.map(c => `<div class="bot-account-row"><span>${esc(c.name)}</span>${bot.editCreators ? `<button class="btn-xs" data-remove-creator="${c.id}">${t('bot_accounts.remove')}</button>` : ''}</div>`).join('')
     : `<p class="muted-text">${t('bot_accounts.no_creators')}</p>`;

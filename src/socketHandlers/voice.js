@@ -436,7 +436,9 @@ module.exports = function register(socket, ctx) {
     if (typeof callback === 'function') callback({ ok: true });
   });
 
-  // ── Voice kick ──────────────────────────────────────────
+  // ── Remove from voice ───────────────────────────────────
+  // From the call or from outside it, for whoever can open its channel. Calls
+  // in DMs go by the rule for the DM itself (kick-user in moderation.js).
   socket.on('voice-kick', (data) => {
     if (!data || typeof data !== 'object') return;
     if (!isString(data.code, 8, 8)) return;
@@ -444,21 +446,21 @@ module.exports = function register(socket, ctx) {
     if (data.userId === socket.user.id) return;
 
     const voiceRoom = voiceUsers.get(data.code);
-    if (!voiceRoom || !voiceRoom.has(socket.user.id)) return;
+    const kickCh = db.prepare('SELECT id, is_dm, is_group FROM channels WHERE code = ?').get(data.code);
+    if (!voiceRoom || !kickCh || ctx.openRefusal(socket.user, kickCh.id)) return socket.emit('error-msg', 'User is not in voice');
 
     const target = voiceRoom.get(data.userId);
     if (!target) return socket.emit('error-msg', 'User is not in voice');
 
-    const kickCh = db.prepare('SELECT id FROM channels WHERE code = ?').get(data.code);
-    const channelId = kickCh ? kickCh.id : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'kick_user', channelId)) {
-      return socket.emit('error-msg', 'You don\'t have permission to kick users from voice');
+    const channelId = kickCh.id;
+    if (kickCh.is_dm ? !(socket.user.isAdmin && kickCh.is_group) : !userHasPermission(socket.user.id, 'remove_from_voice', channelId)) {
+      return socket.emit('error-msg', 'You don\'t have permission to remove people from voice');
     }
 
     const myLevel = getUserEffectiveLevel(socket.user.id, channelId);
     const targetLevel = getUserEffectiveLevel(data.userId, channelId);
     if (targetLevel >= myLevel) {
-      return socket.emit('error-msg', 'You can\'t kick a user with equal or higher rank');
+      return socket.emit('error-msg', 'You can\'t remove someone of equal or higher rank');
     }
 
     if (target.isBot) botAudioManager?.stopWebhook(-Number(data.userId));
@@ -504,7 +506,7 @@ module.exports = function register(socket, ctx) {
         target_type: 'user', target_id: data.userId, target_name: target.username,
         details: { channel: vch ? vch.name : null } });
     }
-    socket.emit('error-msg', `Kicked ${target.username} from voice`);
+    socket.emit('toast', { message: `Removed ${target.username} from voice`, type: 'success' });
   });
 
   // ── Screen sharing ──────────────────────────────────────

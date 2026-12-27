@@ -11,6 +11,7 @@ const { STAGING_DIR } = require('./paths');
 const { MEMBER_PERMS, EVERYONE_PERMS, getAdminRoleId } = require('./roleDefaults');
 const { rankedIds, setRoleOrder } = require('./roleOrder');
 const { everyonePerms, setEveryonePerms } = require('./everyone');
+const { renamed } = require('./kickConversion');
 const { CHANNEL_PERMS, EVERYONE, setLine, setReadOnly, setUpChannel, setPrivate, setRequiredRoles, openedByRoles } = require('./accessLists');
 const { keepOut, sync: syncMembers } = require('./channelMembership');
 const { runSync } = require('./db/transactionSteps');
@@ -66,7 +67,7 @@ const label = (v, max) => typeof v === 'string' && v.trim().length >= 1 && v.tri
 const jsonOf = (fn) => (v) => { try { const o = JSON.parse(v); return fn(o) ? JSON.stringify(o) : null; } catch { return null; } };
 // Handing over the server was a permission once. Older templates may name it.
 const LEFT_OUT = [...POWER_PERMS, 'transfer_admin'];
-const isKnownPerm = (p) => VALID_ROLE_PERMS.includes(p) || LEFT_OUT.includes(p);
+const isKnownPerm = (p) => VALID_ROLE_PERMS.includes(renamed(p)) || LEFT_OUT.includes(p);
 const adminOnlyKeys = (o) => Object.keys(o).filter((k) => LEFT_OUT.includes(k));
 // A threshold hands its permission to everyone at or above a level, so a
 // template never carries one for a permission only the admin may hand out.
@@ -349,7 +350,7 @@ function validateTemplate(input) {
   out.roles = c.list(input.roles, LIMITS.roles, 'roles').map((r, i) => {
     const at = `roles[${i}]`;
     if (!isObj(r)) return c.fail(at, 'expected an object');
-    const permsOf = (v, key) => [...new Set(c.list(v, 100, `${at}.${key}`).filter((p) => isKnownPerm(p) || c.fail(`${at}.${key}`, `unknown permission ${String(p).slice(0, 40)}`)))];
+    const permsOf = (v, key) => [...new Set(c.list(v, 100, `${at}.${key}`).filter((p) => isKnownPerm(p) || c.fail(`${at}.${key}`, `unknown permission ${String(p).slice(0, 40)}`)).map(renamed))];
     const allowed = permsOf(r.permissions, 'permissions');
     const adminOnly = allowed.filter((p) => LEFT_OUT.includes(p));
     if (adminOnly.length) warnings.push(`Left out ${adminOnly.join(', ')} from role ${String(r.name).slice(0, 30)}: a template cannot hand those out`);
@@ -486,8 +487,9 @@ function thresholdsToTicks(tpl) {
   try { thresholds = JSON.parse(tpl.server.settings.permission_thresholds || '{}') || {}; } catch { thresholds = {}; }
   // What a level used to give by itself (src/roleOrder.js).
   if (tpl.linkExemptLevel !== undefined) thresholds = { ...thresholds, skip_link_filter: tpl.linkExemptLevel, skip_slow_mode: 25 };
-  for (const [perm, min] of Object.entries(isObj(thresholds) ? thresholds : {})) {
+  for (const [named, min] of Object.entries(isObj(thresholds) ? thresholds : {})) {
     if (!Number.isInteger(min)) continue;
+    const perm = renamed(named);
     for (const role of tpl.roles) {
       if (role.scope !== 'server' || role.level <= 0 || role.level < min) continue;
       if (role.denied.includes(perm) || role.permissions.includes(perm)) continue;

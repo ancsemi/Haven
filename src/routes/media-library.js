@@ -186,7 +186,7 @@ module.exports = function registerMediaLibrary(deps) {
     try {
       const db = getDb();
       const allowed = req.postgresUser
-        ? user.isAdmin || await createPermissions(db).userHasPermission(user.id, 'manage_soundboard')
+        ? await createPermissions(db).userHasPermission(user.id, 'manage_soundboard')
         : verifyAdminFromDb(user) || userHasPermission(user.id, 'manage_soundboard');
       if (!allowed) return res.status(403).json({ error: 'Requires admin or Manage Soundboard permission' });
       const volume = Number(req.body && req.body.volume);

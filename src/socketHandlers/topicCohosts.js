@@ -23,7 +23,7 @@ function tellRoom(io, db, code, topic) {
 }
 
 function register(socket, ctx) {
-  const { io, db, userHasPermission, openRefusal, memberRefusal, isAdministrator, floodCheck } = ctx;
+  const { io, db, mayEditOwn, openRefusal, memberRefusal, isAdministrator, floodCheck } = ctx;
 
   // The topic, for someone who can see its forum; null for anyone else.
   function findTopic(data) {
@@ -44,7 +44,7 @@ function register(socket, ctx) {
     if (topic.user_id == null || topic.user_id !== socket.user.id) return cb({ error: 'Only the author can choose co-hosts' });
     const refusal = socket.user.isAdmin ? null : topicAuthorRefusal({
       mute: muteNotice(getActiveMute(db, socket.user.id)),
-      mayEdit: userHasPermission(socket.user.id, 'edit_own_messages', channel.id),
+      mayEdit: mayEditOwn(socket.user.id, channel.id),
       archived: topic.is_archived,
     });
     if (refusal) return cb({ error: refusal });
@@ -58,7 +58,7 @@ function register(socket, ctx) {
     for (const id of wanted) {
       if (now.has(id)) continue;
       const person = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
-      const banned = db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(id);
+      const banned = db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(id);
       if (!person || banned || memberRefusal({ id, isAdmin: isAdministrator(id) }, channel.id)) {
         return cb({ error: 'A co-host has to be a member of this channel' });
       }

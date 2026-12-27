@@ -5,6 +5,7 @@ const automod = require('../automod');
 const mediaGroup = require('../mediaGroup');
 const threadPosting = require('../threadPosting');
 const { looksEncrypted, isGroupEnvelope, sizeCeiling, sizeRefusal } = require('../messageLimits');
+const { since } = require('../messageHistory');
 const { takeSilent } = require('../silentMessages');
 const { parseSlash } = require('../slashParse');
 const { sanitizeText, stripRoleMentions, toReplyContext, utcStamp, NEW_DMS_PER_HOUR } = require('./helpers');
@@ -215,7 +216,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       const channel = await tx.prepare(`
         SELECT c.* FROM channels c
         JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
-        WHERE c.code = ? AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = cm.user_id)
+        WHERE c.code = ? AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = cm.user_id)
         FOR SHARE OF c, cm
       `).get(user.id, code);
       if (!channel) throw new Error('Not a member of this channel');
@@ -262,15 +263,17 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       }
       if (!content) return null;
 
-      // Reply data is scoped to the same channel and locked through the write.
+      // Reply data is scoped to the same channel, to what the sender may read,
+      // and locked through the write.
       // Ephemeral messages need their own workers before they can be quoted.
       let reply = null;
       if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0) {
+        const read = since(tx, await permissions.historyStart(user.id, channel.id));
         reply = await tx.prepare(`${REPLY_CONTEXT_SELECT}
           WHERE m.id = ? AND m.channel_id = ? AND m.thread_id IS NULL
-            AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
+            AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0${read.sql}
           FOR SHARE OF m
-        `).get(data.replyTo, channel.id);
+        `).get(data.replyTo, channel.id, ...read.params);
       }
       const slowKey = checkSlowMode(user, channel, skips);
       const row = await insertMessage(tx, {

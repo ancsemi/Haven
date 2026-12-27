@@ -14,8 +14,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Right-click a server icon in the server bar for Remove server. The red x in the corner of a server icon now appears only after the pointer has rested on the icon for half a second, so switching servers no longer removes one by accident.
 - Muting and unmuting your microphone can play a sound of your choice, at its own volume (Settings > Sounds: Mic Muted, Mic Unmuted, Mute Cue Vol). Two new built-in sounds, Beep and Click, are easier to hear over a game, and uploaded sounds work too. Nothing changes until you pick (thanks SerChiz).
 - Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
+- View server as role: use the server as if you had only the roles you pick, to find out what they can do, without changing your own. Start it from a role's right-click menu in the role menu or from Settings > Admin > People & roles. A bar at the top shows which roles you are viewing as until you click its X. It works for real, so a message you send there is sent, and it never lets you do more than you may yourself. It has its own permission, for roles below your own.
+- Bans can end by themselves: pick 1 day, 7 days, 30 days, a date, or no end. Afterwards the person is back with their roles and channels, and an IP ban made along with it ends too. The list of banned people shows when each ban ends and lets you change it. Auto-mod bans have no end until you set one.
+- A page for people who are banned. It shows the reason and when the ban ends, with a box to appeal and a button to delete their account, and works with single sign-on too. Someone banned while they are online goes straight there.
+- The guide has a Roles & Permissions section: how roles add up, what decides in a channel with an example of a Muted role, rank, and every permission in a list.
 
 ### Changed
+- Kick is gone, as it did three different things. Taking someone out of a channel is now Remove from channel and takes Manage Access. Taking someone out of a call is Remove from Voice, a new permission that can also be set per channel. When you update, everyone who had Kick gets Remove from Voice, but not Manage Access: give that to whoever should still remove people from channels. The built-in Mod role has both. Bots that kick through the API keep working as long as whoever made them has Manage Access.
+- When a banned account is deleted, its username stays blocked until the ban ends, so nobody gets around a ban by deleting their account. With no end date it stays blocked until someone lifts it, under View Bans.
+- Invite links are on hold while whoever made them is banned or may not invite people. They work again once that is over.
 - In Settings, clicking the open page's name in the sidebar folds its list of sections away, and clicking it again brings the list back. An arrow beside the name shows which way it is.
 - A forum topic that a moderator closed stays closed: its author can no longer reopen it. Authors still close and reopen their own topics as before.
 - Someone in a timeout cannot vote in polls until it ends, the same as posting and reacting.
@@ -24,6 +31,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- Taking Delete Own Messages away from a role, or from everyone, now works. It only counted when it was denied to one person.
+- Edit, Delete, uploads, voice messages, reactions and other message actions are offered only where you may use them. Some were always shown and then refused by the server.
+- View Message History now works, everywhere: without it, people only see what was posted since they got into the channel, in the feed, threads, forums, pins, search and media. It did nothing before. Everyone gets it on update, so nothing changes until you take it away, and it can be set per channel.
+- Mute, Ban, role changes and other actions on people are no longer offered on someone of equal or higher rank, where the server refused them. The same goes for deleting their messages with Delete Messages of People Below.
+- Where you can't send messages, you can't edit your old ones either. The same goes for replies in threads.
+- Upload Files can be allowed in a single channel. It only worked when it was allowed on the whole server. Stickers no longer count as uploads.
 - In Settings, a page picked during a search keeps its list of sections after the search is cleared.
 - The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
 - The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.

@@ -100,7 +100,7 @@ test('setup', async () => {
   admin = await register('admin'); mod = await register('mod'); bob = await register('bob'); carol = await register('carol');
   [A, M, B, C] = await Promise.all([admin, mod, bob, carol].map((u) => connect(u.token)));
   await wait(300);
-  const made = await ack(A, 'create-role', { name: 'Warden', level: 60, permissions: ['kick_user', 'ban_user', 'manage_roles', 'promote_user', 'ban_ip'] });
+  const made = await ack(A, 'create-role', { name: 'Warden', level: 60, permissions: ['manage_access', 'ban_user', 'manage_roles', 'promote_user', 'ban_ip'] });
   assert.ok(made && !made.error, JSON.stringify(made));
   await ack(A, 'create-role', { name: 'Fan', level: 5, permissions: [] });
   assert.ok((await ack(A, 'assign-role', { userId: mod.user.id, roleId: roleId('Warden') })).success);
@@ -157,7 +157,21 @@ test('a kick through the web takes what they were given there with it, from a ch
   db.close();
   const outside = await call('POST', '/api/moderation/kick', mod.token, { userId: bob.user.id, channelCode: ch.code });
   assert.equal(outside.status, 403, JSON.stringify(outside.body));
-  const done = await call('POST', '/api/moderation/kick', admin.token, { userId: bob.user.id, channelCode: ch.code });
+  // Once they are in it, for as long as they decide who is in there.
+  const here = new Database(path.join(DATA, 'haven.db'));
+  here.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, mod.user.id);
+  here.prepare('DELETE FROM channel_left WHERE channel_id = ? AND user_id = ?').run(ch.id, mod.user.id);
+  const may = here.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'manage_access', 0)").run(ch.id, mod.user.id).lastInsertRowid;
+  assert.equal((await call('POST', '/api/moderation/kick', mod.token, { userId: bob.user.id, channelCode: ch.code })).status, 403, 'without Manage Access there');
+  const token = 'c'.repeat(64);
+  here.prepare('INSERT INTO webhooks (channel_id, name, token, created_by, is_active, can_moderate) VALUES (?, ?, ?, ?, 1, 1)').run(ch.id, 'Doorman', token, mod.user.id);
+  const bot = () => call('POST', `/api/webhooks/${token}/moderation/kick`, null, { userId: bob.user.id, channelCode: ch.code });
+  assert.equal((await bot()).status, 403, 'a bot does no more than its maker');
+  here.prepare('DELETE FROM channel_access WHERE id = ?').run(may);
+  assert.equal((await bot()).status, 200);
+  here.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, bob.user.id);
+  here.close();
+  const done = await call('POST', '/api/moderation/kick', mod.token, { userId: bob.user.id, channelCode: ch.code });
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(one('SELECT COUNT(*) AS n FROM channel_access WHERE user_id = ? AND channel_id = ? AND allowed = 1', bob.user.id, ch.id).n, 0);
   assert.equal(one('SELECT COUNT(*) AS n FROM channel_members WHERE user_id = ? AND channel_id = ?', bob.user.id, ch.id).n, 0);

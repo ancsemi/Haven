@@ -14,7 +14,7 @@ const mediaProxy = require('../src/mediaProxy');
 test('a media token stops working once its account is banned, disabled or deleted', async t => {
   const db = new Database(':memory:');
   t.after(() => db.close());
-  db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, password_version INTEGER DEFAULT 1, bot_disabled INTEGER DEFAULT 0); CREATE TABLE bans (user_id INTEGER PRIMARY KEY);');
+  db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, password_version INTEGER DEFAULT 1, bot_disabled INTEGER DEFAULT 0); CREATE TABLE bans (user_id INTEGER PRIMARY KEY); CREATE VIEW active_bans AS SELECT * FROM bans;');
   db.prepare('INSERT INTO users (id) VALUES (3)').run();
   const asyncDb = { prepare: sql => ({
     async get(...params) {

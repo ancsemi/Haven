@@ -33,13 +33,13 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
         if (pg) {
           // Check the acting account in the same snapshot as its grants, the
           // source and destination parents, and any memberships we copy.
-          const row = yield tx.prepare(`SELECT is_admin, password_version, bot_disabled FROM users u
-            WHERE u.id = ? AND u.username = ? AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)`)
+          const row = yield tx.prepare(`SELECT password_version, bot_disabled FROM users u
+            WHERE u.id = ? AND u.username = ? AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)`)
             .get(actor.id, actor.username);
           if (!row || row.bot_disabled || (row.password_version || 1) !== actor.pwv) {
             return () => { socket.emit('session-invalidated'); socket.disconnect(true); };
           }
-          actor = { ...actor, isOwner: !!row.is_admin, isAdmin: yield perms.isAdministrator(actor.id) };
+          actor = { ...actor, isOwner: yield perms.isOwner(actor.id), isAdmin: yield perms.isAdministrator(actor.id) };
         }
         return yield* change(tx, actor, perms, data, reply);
       }

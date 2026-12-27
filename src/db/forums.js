@@ -4,6 +4,7 @@
 // PostgreSQL preview (socketHandlers/postgresForum.js).
 // Each helper is one statement and runs on either backend: on SQLite it
 // returns the result, on PostgreSQL a promise of it, as in messageReactions.js.
+const { since } = require('../messageHistory');
 
 const now = db => (db.kind === 'postgres' ? "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" : 'CURRENT_TIMESTAMP');
 
@@ -118,9 +119,10 @@ function tagFilter(db, tags, mode) {
 
 // The forum's topics this viewer may read, with the same history rules as
 // the preview's other channels: no self-destructing or burning messages,
-// and the membership check inside the query.
+// the membership check inside the query, and nothing from before their
+// history begins (viewer.start, src/messageHistory.js).
 function topicRows(db, channelId, viewer, list) {
-  const tag = tagFilter(db, list.tags, list.tagMode);
+  const tag = tagFilter(db, list.tags, list.tagMode), read = since(db, viewer.start);
   return {
     sql: `SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar,
         m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id,
@@ -134,8 +136,8 @@ function topicRows(db, channelId, viewer, list) {
       FROM messages m LEFT JOIN users u ON m.user_id = u.id
       WHERE m.channel_id = ? AND m.thread_id IS NULL
         AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
-        AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.user_id = ?))${tag.sql}`,
-    params: [channelId, viewer.all ? 1 : 0, viewer.userId, ...tag.params],
+        AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.user_id = ?))${tag.sql}${read.sql}`,
+    params: [channelId, viewer.all ? 1 : 0, viewer.userId, ...tag.params, ...read.params],
   };
 }
 

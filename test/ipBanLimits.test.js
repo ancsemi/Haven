@@ -125,7 +125,7 @@ test('IP bans stop short of locking out staff', async () => {
   // The moderator cannot lift the admin's ban; the admin can lift the moderator's.
   const refused = next(M, 'error-msg', () => true, 3000);
   M.emit('unban-ip', { ip: '192.0.2.0/24' });
-  assert.match(await refused, /placed by an admin/);
+  assert.match(await refused, /placed by the Owner/);
   assert.ok(ipBans().includes('192.0.2.0/24'));
   A.emit('unban-ip', { ip: '203.0.113.9' });
   await wait(300);

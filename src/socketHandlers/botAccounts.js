@@ -227,7 +227,7 @@ module.exports = function register(socket, ctx) {
       return done({ error: posted ? 'This bot has posted messages, so only the admin can delete it' : "You don't have permission to delete bots" });
     }
     try {
-      ctx.removeAccount({ id: a.bot.id, username: a.bot.username, display_name: a.bot.display_name }, posted, 'Bot deleted');
+      ctx.accountDeletion.deleteByStaff([a.bot], { by: socket.user, scrub: posted, reason: 'Bot deleted', notice: 'Your account has been deleted by an admin.' });
     } catch (err) {
       console.error('[bots] delete failed:', err.message);
       return done({ error: 'Could not delete the bot' });

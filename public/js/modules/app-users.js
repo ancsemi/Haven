@@ -199,10 +199,7 @@ _renderUserItem(u, scoreLookup) {
   // DM + gear. The gear opens the same unified menu as right-click (mod actions
   // sit behind a divider there); it stays visible so touch and keyboard users
   // still have a discoverable way in.
-  const canModThis = this._canModerate() && u.id !== this.user.id;
-  const canPromote = this._hasPerm('promote_user') && u.id !== this.user.id;
-  const canBanThis = this._hasPerm('ban_user') && u.id !== this.user.id;
-  const hasGear = canModThis || canPromote || canBanThis;
+  const hasGear = this._canActOn(u.id);
   const gearBtn = hasGear
     ? `<button class="user-action-btn user-gear-btn" data-uid="${u.id}" data-uname="${this._escapeHtml(u.username)}" title="${t('users.more_actions')}">⚙️</button>`
     : '';
@@ -883,10 +880,7 @@ _showProfilePopup(profile) {
 
   // Action buttons. Nickname lives in the unified menu; the gear opens that
   // menu for anyone with mod powers over this user.
-  const canMod = this._canModerate();
-  const canPromote = this._hasPerm('promote_user');
-  const canBan = this.user.isAdmin || this._hasPerm('ban_user');
-  const gearVisible = !isSelf && (canMod || canPromote || canBan || this._canManageBadges());
+  const gearVisible = this._canActOn(profile.id);
   const gearBtnHtml = gearVisible
     ? `<button class="profile-popup-action-btn profile-gear-btn" title="${this._escapeHtml(t('users.more_actions'))}">⚙️ ${t('users.more_actions')}</button>`
     : '';
@@ -1355,14 +1349,15 @@ _watchStream(userId) {
   this._showToast?.(t('voice.requesting_stream'), 'info');
 },
 
-_showVoiceUserMenu(anchorEl, userId, username) {
+// code is the call they are in, which need not be yours.
+_showVoiceUserMenu(anchorEl, userId, username, code = this.voice?.currentChannel) {
   this._closeVoiceUserMenu();
 
   const savedVol = this._getVoiceVolume(userId);
   const isMuted = savedVol === 0;
   const isDeafened = this.voice ? this.voice.isUserDeafened(userId) : false;
-  // Show voice kick for admins and mods with kick_user permission
-  const canKick = this._hasPermHere('kick_user', this.voice?.currentChannel);
+  const call = this.channels?.find(c => c.code === code);
+  const canRemove = !!call && this._outranks(userId) && (call.is_dm ? this._canRemoveFromChannel(call) : this._hasPermHere('remove_from_voice', code));
   // Check if user is streaming and has a hidden tile we can restore
   const streams = this._streamInfo || [];
   const isStreaming = streams.some(s => s.sharerId === userId)
@@ -1386,7 +1381,7 @@ _showVoiceUserMenu(anchorEl, userId, username) {
       ${canWatchStream ? `<button class="voice-user-menu-action" data-action="watch-stream">🖥 ${t('users.voice_menu.watch_stream')}</button>` : ''}
       <button class="voice-user-menu-action" data-action="mute-user">${isMuted ? `🔊 ${t('users.voice_menu.unmute')}` : `🔇 ${t('users.voice_menu.mute')}`}</button>
       <button class="voice-user-menu-action ${isDeafened ? 'active' : ''}" data-action="deafen-user">${isDeafened ? `🔊 ${t('users.voice_menu.undeafen')}` : `🔇 ${t('users.voice_menu.deafen')}`}</button>
-      ${canKick ? `<button class="voice-user-menu-action danger" data-action="voice-kick" title="${t('users.voice_menu.voice_kick_title')}">🚪 ${t('users.voice_menu.voice_kick')}</button>` : ''}
+      ${canRemove ? `<button class="voice-user-menu-action danger" data-action="voice-kick">🚪 ${t('users.voice_menu.remove')}</button>` : ''}
     </div>
     <div class="voice-user-menu-hint">
       <small>${t('users.voice_menu.mute_hint')}</small><br>
@@ -1448,11 +1443,9 @@ _showVoiceUserMenu(anchorEl, userId, username) {
           }
         }
       } else if (btn.dataset.action === 'voice-kick') {
-        // Voice Kick: remove this user from voice (server enforces level check)
-        if (this.voice && this.voice.inVoice) {
-          this.socket.emit('voice-kick', { code: this.voice.currentChannel, userId });
-          this._closeVoiceUserMenu();
-        }
+        // Remove from Voice; the server checks the permission and the rank
+        this.socket.emit('voice-kick', { code, userId });
+        this._closeVoiceUserMenu();
       }
     });
   });
@@ -1517,7 +1510,7 @@ _showNicknameDialog(userId, currentUsername, currentDisplayName) {
   const displayName = currentDisplayName || currentUsername;
   // Members with Manage Display Names can flip this modal into editing the
   // target's real (server-wide) display name instead of a private nickname.
-  const canManageNames = userId !== this.user?.id && this._hasPerm('manage_display_names');
+  const canManageNames = this._outranks(userId) && this._hasPerm('manage_display_names');
   const dialog = document.createElement('div');
   dialog.className = 'modal-overlay';
   dialog.style.display = 'flex';

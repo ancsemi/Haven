@@ -51,7 +51,7 @@ test('kicks, mutes and bans from the audit log land on the history; auto-mod is 
 
 test('a moderator warns with a reason; the member sees it without the notes or who acted', async () => {
   const db = freshDb();
-  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['kick_user'], levels: { 2: 25, 3: 0 } });
+  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['mute_user'], levels: { 2: 25, 3: 0 } });
   assert.equal((await mod.call('warn-user', { userId: 3, reason: '   ' })).ok, false);
   const warned = await mod.call('warn-user', { userId: 3, reason: 'Spam', severity: 4 });
   assert.equal(warned.ok, true);
@@ -68,7 +68,7 @@ test('a moderator warns with a reason; the member sees it without the notes or w
 
 test('warnings and notes go on the audit log with the id of their history record', async () => {
   const db = freshDb();
-  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['kick_user'], levels: { 2: 25, 3: 0 } });
+  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['mute_user'], levels: { 2: 25, 3: 0 } });
   const warned = await mod.call('warn-user', { userId: 3, reason: 'Spam', severity: 2 });
   const noted = await mod.call('add-mod-note', { userId: 3, text: 'keeps posting links' });
   assert.deepEqual(mod.audit.map(e => e.action), ['user_warn', 'user_note']);
@@ -89,7 +89,7 @@ test('a history record made from the audit log gives back its id', () => {
 
 test('nobody warns someone at or above their rank, an admin, or themselves; plain members cannot look', async () => {
   const db = freshDb();
-  const mod = fakeSocket({ id: 2, isAdmin: false }, db, { perms: ['kick_user'], levels: { 2: 25, 4: 25 } });
+  const mod = fakeSocket({ id: 2, isAdmin: false }, db, { perms: ['mute_user'], levels: { 2: 25, 4: 25 } });
   assert.equal((await mod.call('warn-user', { userId: 4, reason: 'x' })).ok, false);
   assert.equal((await mod.call('warn-user', { userId: 1, reason: 'x' })).ok, false);
   assert.equal((await mod.call('warn-user', { userId: 2, reason: 'x' })).ok, false);

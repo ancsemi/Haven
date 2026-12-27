@@ -9,6 +9,8 @@
 // never opened is unread unless it is your own with no replies yet, and an
 // opened one is unread when a reply landed after the last one you saw.
 
+const { since } = require('./messageHistory');
+
 const CAP = 100;
 
 function ensureTable(db) {
@@ -21,21 +23,25 @@ function ensureTable(db) {
   `);
 }
 
-function count(db, userId, channelId) {
+// start is where the reader's history begins (src/messageHistory.js), null for
+// no limit. The count itself on SQLite, a promise of it on PostgreSQL.
+function count(db, userId, channelId, start = null) {
+  const read = since(db, start);
   const row = db.prepare(`
     SELECT COUNT(*) AS n FROM (
       SELECT 1 FROM messages m
-      LEFT JOIN thread_reads tr ON tr.thread_id = m.id AND tr.user_id = @u
-      WHERE m.channel_id = @c AND m.thread_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM forum_topic_mutes f WHERE f.user_id = @u AND f.topic_id = m.id)
+      LEFT JOIN thread_reads tr ON tr.thread_id = m.id AND tr.user_id = ?
+      WHERE m.channel_id = ? AND m.thread_id IS NULL${read.sql}
+        AND NOT EXISTS (SELECT 1 FROM forum_topic_mutes f WHERE f.user_id = ? AND f.topic_id = m.id)
         AND (CASE WHEN tr.thread_id IS NULL
-               THEN (COALESCE(m.user_id, 0) != @u OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.id))
+               THEN (COALESCE(m.user_id, 0) != ? OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.id))
                ELSE COALESCE((SELECT MAX(r.id) FROM messages r WHERE r.thread_id = m.id), 0) > tr.last_read_reply_id
              END)
       LIMIT ${CAP}
-    )
-  `).get({ u: userId, c: channelId });
-  return row ? row.n : 0;
+    ) AS unread_topics
+  `).get(userId, channelId, ...read.params, userId, userId);
+  const n = (found) => (found ? found.n : 0);
+  return db.kind === 'postgres' ? row.then(n) : n(row);
 }
 
 // The count walks every topic in the forum, and it runs for every forum in
@@ -54,12 +60,12 @@ function signature(db, userId, channelId) {
   return `${msgs.m}:${msgs.n}:${reads.n}:${reads.s}:${mutes.n}:${mutes.s}:${mutes.q}`;
 }
 
-function countCached(db, userId, channelId) {
+function countCached(db, userId, channelId, start = null) {
   const key = `${userId}:${channelId}`;
-  const sig = signature(db, userId, channelId);
+  const sig = `${signature(db, userId, channelId)}:${start}`;
   const hit = cache.get(key);
   if (hit && hit.sig === sig) return hit.n;
-  const n = count(db, userId, channelId);
+  const n = count(db, userId, channelId, start);
   if (cache.size >= CACHE_MAX) cache.clear();
   cache.set(key, { sig, n });
   return n;
@@ -82,22 +88,9 @@ function mutedIn(db, userId, topicIds) {
 
 // The count on either backend: the value itself on SQLite, a promise of it
 // on PostgreSQL.
-function countAsync(db, userId, channelId) {
+function countAsync(db, userId, channelId, start = null) {
   // SQLite retains its existing signature cache and synchronous reads.
-  if (db.async.kind === 'sqlite') return countCached(db, userId, channelId);
-  return db.async.prepare(`
-    SELECT COUNT(*) AS n FROM (
-      SELECT 1 FROM messages m
-      LEFT JOIN thread_reads tr ON tr.thread_id = m.id AND tr.user_id = ?
-      WHERE m.channel_id = ? AND m.thread_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM forum_topic_mutes f WHERE f.user_id = ? AND f.topic_id = m.id)
-        AND (CASE WHEN tr.thread_id IS NULL
-               THEN (COALESCE(m.user_id, 0) != ? OR EXISTS (SELECT 1 FROM messages r WHERE r.thread_id = m.id))
-               ELSE COALESCE((SELECT MAX(r.id) FROM messages r WHERE r.thread_id = m.id), 0) > tr.last_read_reply_id
-             END)
-      LIMIT ${CAP}
-    ) AS unread_topics
-  `).get(userId, channelId, userId, userId).then(row => (row ? row.n : 0));
+  return db.async.kind === 'sqlite' ? countCached(db, userId, channelId, start) : count(db.async, userId, channelId, start);
 }
 
 module.exports = { ensureTable, count, countAsync, countCached, forget, mutedIn };

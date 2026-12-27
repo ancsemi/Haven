@@ -6,20 +6,22 @@
 // template imports.
 
 const { sync } = require('../channelMembership');
+const viewAs = require('../viewAs');
+const { recheck } = require('./viewAs');
 
 module.exports = function createRoleRefresh(ctx) {
   const {
-    io, db, state, isOwner, isAdministrator, getUserEffectiveLevel,
-    getUserPermissions, getUserGlobalPermissions, getUserRoles,
-    emitOnlineUsers, getEnrichedChannels, onRolesChanged, cutOff
+    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, onRolesChanged, cutOff
   } = ctx;
 
+  function sendChannelList(s) {
+    const list = viewAs.through(s, () => getEnrichedChannels(s.user.id, s.user.isAdmin, (room) => s.join(room)));
+    viewAs.leaveUnseen(s, list);
+    s.emit('channels-list', list);
+    return list;
+  }
   function pushChannelList(userId) {
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        s.emit('channels-list', getEnrichedChannels(userId, s.user.isAdmin, (room) => s.join(room)));
-      }
-    }
+    for (const [, s] of io.sockets.sockets) if (s.user && s.user.id === userId) sendChannelList(s);
   }
 
   // The live side of a change in who is in which channel, as given by
@@ -51,21 +53,21 @@ module.exports = function createRoleRefresh(ctx) {
   // role they already hold (update-role / reset-roles-to-default).
   function pushUserRoleState(userId) {
     onRolesChanged?.(userId);
-    const sockets = [...io.sockets.sockets.values()].filter(s => s.user && s.user.id === userId);
-    if (!sockets.length) return;
-    const now = {
-      roles: getUserRoles(userId),
-      effectiveLevel: getUserEffectiveLevel(userId),
-      isOwner: isOwner(userId),
-      isAdmin: isAdministrator(userId),
-    };
-    const permissions = getUserPermissions(userId), globalPermissions = getUserGlobalPermissions(userId);
-    for (const s of sockets) {
-      Object.assign(s.user, now);
-      // The admin-only live updates (secrets among them) follow the role.
-      if (now.isAdmin) s.join('admins'); else s.leave('admins');
-      s.emit('roles-updated', { ...now, permissions, globalPermissions });
-    }
+    for (const [, s] of io.sockets.sockets) if (s.user && s.user.id === userId) sendRoleState(s);
+  }
+
+  // What one connection is told about its person's roles, or about those it
+  // is viewing the server as.
+  function sendRoleState(s) {
+    const viewed = s.viewAs;
+    recheck(db, s);
+    const now = viewAs.through(s, () => roleState(s.user.id));
+    const { roles, effectiveLevel, isOwner, isAdmin } = now;
+    Object.assign(s.user, { roles, effectiveLevel, isOwner, isAdmin });
+    // The admin-only live updates (secrets among them) follow the role.
+    if (isAdmin) s.join('admins'); else s.leave('admins');
+    s.emit('roles-updated', now);
+    if (viewed && !s.viewAs) sendChannelList(s);
   }
 
   // The order changed, so everyone's rank may have.
@@ -87,6 +89,7 @@ module.exports = function createRoleRefresh(ctx) {
       const affected = db.prepare('SELECT DISTINCT user_id FROM user_roles WHERE role_id = ?').all(roleId);
       for (const row of affected) pushUserRoleState(row.user_id);
     }
+    for (const [, s] of io.sockets.sockets) if (s.viewAs?.some(id => roleIds.includes(id))) sendRoleState(s);
     syncEveryone();
   }
 
@@ -98,5 +101,5 @@ module.exports = function createRoleRefresh(ctx) {
     syncEveryone();
   }
 
-  return { pushChannelList, follow, syncChannels, syncEveryone, pushUserRoleState, refreshRoleHolders, refreshEveryone, refreshAllMembers };
+  return { sendChannelList, sendRoleState, pushChannelList, follow, syncChannels, syncEveryone, pushUserRoleState, refreshRoleHolders, refreshEveryone, refreshAllMembers };
 };

@@ -11,7 +11,14 @@ export default {
     if (!ch || ch.is_dm) return false;
     if (this.user?.isAdmin) return true;
     if (ch.is_private) return !!ch.canInvitePrivate;
-    return !!(ch.canManageAccess || ch.canManageSettings || this._hasGlobalPerm('manage_server') || this._hasPermHere('kick_user', ch.code));
+    return !!(ch.canManageAccess || ch.canManageSettings || this._hasGlobalPerm('manage_server'));
+  },
+
+  // Taking someone out (memberRules in src/socketHandlers/channelAccess.js).
+  // In a group chat that is for administrators.
+  _canRemoveFromChannel(ch) {
+    if (!ch || (ch.is_dm && !ch.is_group)) return false;
+    return !!(this.user?.isAdmin || ch.canManageAccess || (!ch.is_dm && !ch.is_private && this._hasGlobalPerm('manage_server')));
   },
 
   _openAddChannelMembers(code) {

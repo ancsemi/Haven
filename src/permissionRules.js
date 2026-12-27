@@ -15,6 +15,7 @@ const CHANNEL_ONLY = ['see_channel', 'send_messages', 'post_in_threads', 'create
 // seeing it.
 const NEEDS = {
   create_threads: ['post_in_threads'],
+  edit_own_messages: POSTING,
   upload_files: POSTING,
   mention_everyone: POSTING,
   send_self_destruct: POSTING,
@@ -28,4 +29,7 @@ const PART_OF = { delete_lower_messages: 'delete_message' };
 // What read-only closes.
 const READ_ONLY = ['send_messages', 'post_in_threads', 'create_threads'];
 
-module.exports = { CHANNEL_ONLY, NEEDS, PART_OF, READ_ONLY };
+// Acts on people or what they wrote, so only on those ranked below.
+const BY_RANK = ['manage_access', 'remove_from_voice', 'mute_user', 'ban_user', 'promote_user', 'manage_roles', 'manage_badges', 'manage_display_names', 'delete_lower_messages'];
+
+module.exports = { CHANNEL_ONLY, NEEDS, PART_OF, READ_ONLY, BY_RANK };

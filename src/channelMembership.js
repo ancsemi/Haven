@@ -64,7 +64,7 @@ function* readRules(db, userId = null) {
   return { sees, lists, seesAll: seesAllOf, personLine: (id, room) => lists.get(room.list_id)?.people.get(id) };
 }
 
-const PEOPLE = `SELECT u.id FROM users u WHERE COALESCE(u.is_guest, 0) = 0 AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)`;
+const PEOPLE = `SELECT u.id FROM users u WHERE COALESCE(u.is_guest, 0) = 0 AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)`;
 
 /**
  * Puts people into the channels they may see and takes them out of the others.

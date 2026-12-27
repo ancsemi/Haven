@@ -9,7 +9,7 @@
 // This is about permissions only. An administrator still has a rank, so what
 // acts on a person or a role compares that too (src/roleOrder.js).
 const ADMINISTRATOR = `(COALESCE(u.is_admin, 0) = 1 OR (COALESCE(u.is_bot, 0) = 0 AND COALESCE(u.is_guest, 0) = 0
-  AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id) AND COALESCE(
+  AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id) AND COALESCE(
   (SELECT MIN(o.allowed) FROM user_role_perms o WHERE o.user_id = u.id AND o.permission = 'administrator' AND o.channel_id IS NULL),
   (SELECT MAX(rp.allowed) FROM role_permissions rp JOIN user_roles ur ON ur.role_id = rp.role_id JOIN roles r ON r.id = rp.role_id
     WHERE ur.user_id = u.id AND ur.channel_id IS NULL AND r.scope = 'server' AND rp.permission = 'administrator'), 0) = 1))`;

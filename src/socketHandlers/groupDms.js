@@ -248,8 +248,8 @@ function registerGroupDms(socket, on, ctx) {
 
   function* deleteForEveryone(tx, ch, attachments) {
     const lock = pg ? ' FOR SHARE' : '';
-    const admin = socket.user.isAdmin && (yield tx.prepare('SELECT is_admin FROM users WHERE id = ?' + lock).get(socket.user.id));
-    if (!admin?.is_admin) return error('Only the server admin can delete a group for everyone');
+    const owner = socket.user.isOwner && (yield tx.prepare('SELECT is_admin FROM users WHERE id = ?' + lock).get(socket.user.id));
+    if (!owner?.is_admin) return error('Only the Owner can delete a group for everyone');
     const told = [...new Set([...(yield* group.memberIds(tx, ch.id)), ...(yield* group.pendingIds(tx, ch.id)), socket.user.id])];
     const deleted = yield* purgeDm(tx, ch.id, attachments, socket.user.id, [], true);
     if (!deleted) return error(CONVERSATION_REFUSAL);

@@ -3,7 +3,7 @@
 // whether it goes by the channel above it. Edits wait for Save, and the server
 // checks each by itself (socketHandlers/channelPermissions.js). Looks like the
 // role menu and shares its styles and pickers.
-import { CHANNEL_GROUPS, CHANNEL_ONLY, CHANNEL_PERMS, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8001';
+import { CHANNEL_GROUPS, CHANNEL_ONLY, CHANNEL_PERMS, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8006';
 
 const EVERYONE = 'everyone';
 const READ_ONLY = ['send_messages', 'post_in_threads', 'create_threads'];

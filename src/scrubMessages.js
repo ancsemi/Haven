@@ -1,7 +1,7 @@
 'use strict';
 
 // Removing everything one person wrote in the server's channels: the "Scrub
-// messages" of a kick or a ban, and the Scrub button on the banned list.
+// messages" of a removal or a ban, and the Scrub button on the banned list.
 //
 // It used to delete the rows and stop there. Nobody's screen was told, so the
 // spam stayed in front of everyone until they reloaded, which looked like the

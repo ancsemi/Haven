@@ -9,6 +9,7 @@ const messageQuotes = require('./messageQuotes');
 const botComponents = require('./botComponents');
 const botAccounts = require('./botAccounts');
 const modCases = require('./modCases');
+const bans = require('./bans');
 const messageLogStore = require('./messageLogStore');
 const { migrateImportedAuthors } = require('./importAuthors');
 const forumUnread = require('./forumUnread');
@@ -22,6 +23,7 @@ const { convertRoleLevels, freeExceptionsFromRoles } = require('./roleOrder');
 const { convertToEveryone } = require('./everyone');
 const { convertChannelCodes } = require('./inviteCodes');
 const { convertChannelAccess } = require('./accessConversion');
+const { convertKick } = require('./kickConversion');
 const { migrateBadges } = require('./badges');
 const { installGuard: installProtectedGuard } = require('./protectedMessages');
 
@@ -95,6 +97,7 @@ function initDatabase() {
       banned_by INTEGER NOT NULL REFERENCES users(id),
       reason TEXT DEFAULT '',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      ends_at DATETIME DEFAULT NULL,
       UNIQUE(user_id)
     );
 
@@ -128,7 +131,19 @@ function initDatabase() {
       ip          TEXT PRIMARY KEY,
       banned_by   INTEGER REFERENCES users(id),
       reason      TEXT DEFAULT '',
-      created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+      created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+      ends_at     DATETIME DEFAULT NULL,
+      user_id     INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    -- What stays of a ban when the account is deleted: a keyed hash of the
+    -- username, and of the single sign-on identity (src/bans.js).
+    CREATE TABLE IF NOT EXISTS banned_names (
+      name_hash     TEXT PRIMARY KEY,
+      identity_hash TEXT DEFAULT NULL,
+      banned_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      ends_at       DATETIME DEFAULT NULL,
+      created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
     -- Recent IPs observed per user. Populated by the socket auth middleware
@@ -296,6 +311,11 @@ function initDatabase() {
   `);
 
   // ── Safe schema migration for existing databases ──────
+  // Bans that end (src/bans.js). Older ones have no end.
+  addColumn('bans', 'ends_at', 'DATETIME DEFAULT NULL');
+  addColumn('ip_bans', 'ends_at', 'DATETIME DEFAULT NULL');
+  addColumn('ip_bans', 'user_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL');
+  bans.createViews(db);
   addColumn('messages', 'reply_to', "INTEGER REFERENCES messages(id) ON DELETE SET NULL");
 
   // ── Migration: must_change_password flag on users (#5300) ──
@@ -1772,6 +1792,13 @@ function initDatabase() {
   `);
   // A sub-channel that goes by its parent's list (src/accessLists.js).
   addColumn('channels', 'access_synced', 'INTEGER NOT NULL DEFAULT 0');
+  // ── Migration: Kick becomes Remove from Voice ──
+  try {
+    convertKick(db);
+  } catch (e) {
+    console.error('[perms] Turning Kick into Remove from Voice failed; nobody but administrators removes people from voice until it succeeds:', e.message);
+  }
+
   try {
     const converted = convertChannelAccess(db);
     if (converted && converted.channels) console.log(`[access] Private channels, required roles, read-only and channel roles are now one access list per channel (${converted.channels} channels not open to everyone)`);

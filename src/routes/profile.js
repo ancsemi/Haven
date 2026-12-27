@@ -92,7 +92,7 @@ module.exports = function registerProfile(deps) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
     const { getDb } = require('../database');
-    const ban = getDb().prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+    const ban = getDb().prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
     if (ban) return res.status(403).json({ error: 'Banned users cannot upload' });
 
     upload.single('avatar')(req, res, async (err) => {
@@ -187,7 +187,7 @@ module.exports = function registerProfile(deps) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
     const { getDb } = require('../database');
-    const ban = getDb().prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+    const ban = getDb().prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
     if (ban) return res.status(403).json({ error: 'Banned users cannot upload' });
 
     upload.single('banner')(req, res, async (err) => {
@@ -238,7 +238,7 @@ module.exports = function registerProfile(deps) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
     const { getDb } = require('../database');
-    const ban = getDb().prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+    const ban = getDb().prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
     if (ban) return res.status(403).json({ error: 'Banned users cannot upload' });
 
     // Enforce upload_files permission (admin always allowed)
@@ -347,8 +347,7 @@ module.exports = function registerProfile(deps) {
 
     // Admins or users with manage_webhooks permission can upload webhook avatars
     const { getDb } = require('../database');
-    const dbUser = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(user.id);
-    if (!dbUser || (!dbUser.is_admin && !userHasPermission(user.id, 'manage_webhooks'))) {
+    if (!userHasPermission(user.id, 'manage_webhooks')) {
       return res.status(403).json({ error: 'Insufficient permissions' });
     }
 
@@ -523,7 +522,7 @@ module.exports = function registerProfile(deps) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
     const { getDb } = require('../database');
-    const ban = getDb().prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+    const ban = getDb().prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
     if (ban) return res.status(403).json({ error: 'Banned users cannot upload' });
 
     upload.single('avatar')(req, res, async (err) => {

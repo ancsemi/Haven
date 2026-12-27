@@ -47,7 +47,7 @@ test('the three newest-first page reads in get-messages name the index', () => {
   assert.equal((handler.match(/FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u/g) || []).length, 3);
   // Catching up after a reconnect asks for the few messages past an id: the
   // id index is the right one there, so that read is left to the planner.
-  assert.match(handler, /FROM messages m LEFT JOIN users u ON m\.user_id = u\.id\s+WHERE m\.channel_id = \? AND m\.id > \? AND m\.thread_id IS NULL\s+ORDER BY m\.created_at ASC/);
+  assert.match(handler, /FROM messages m LEFT JOIN users u ON m\.user_id = u\.id\s+WHERE m\.channel_id = \? AND m\.id > \? AND m\.thread_id IS NULL\$\{read\.sql\}\s+ORDER BY m\.created_at ASC/);
 });
 
 test('pages come back in time order, newest first, whatever order the rows were stored in', () => {

@@ -87,7 +87,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
       const perms = permissionsFor(tx);
       const channel = yield messageChannel(tx, code);
       if (!channel) return;
-      if (!(yield* mayUse(perms, channel)) || (yield tx.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id))) {
+      if (!(yield* mayUse(perms, channel)) || (yield tx.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id))) {
         return refuse('Not a member of this channel');
       }
       // A timeout locks this account through its commit, so holding the lock
@@ -100,9 +100,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
       if (channel.is_dm) return refuse('Polls are not available in direct messages');
       if (channel.text_enabled === 0) return refuse('Polls are not allowed when text is disabled');
       if (request.images && channel.media_enabled === 0 && !user.isAdmin) return refuse('Media uploads are disabled in this channel');
-      // Uploading is server-wide, and a channel can take it away.
-      if (request.images && (yield perms.userHasPermission(user.id, 'upload_files')) &&
-          !(yield perms.userHasPermission(user.id, 'upload_files', channel.id))) {
+      if (request.images && !(yield perms.userHasPermission(user.id, 'upload_files', channel.id))) {
         return refuse('You can\'t post files in this channel');
       }
       if (!(yield perms.userHasPermission(user.id, 'send_messages', channel.id))) {

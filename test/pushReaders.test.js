@@ -15,7 +15,7 @@ function freshDb() {
   db.exec(`
     CREATE TABLE channels (id INTEGER PRIMARY KEY);
     CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);
-    CREATE TABLE bans (user_id INTEGER UNIQUE);
+    CREATE TABLE bans (user_id INTEGER UNIQUE); CREATE VIEW active_bans AS SELECT * FROM bans;
     INSERT INTO channels (id) VALUES (10);
     INSERT INTO channel_members (channel_id, user_id) VALUES (10, 1), (10, 2), (10, 4);
     INSERT INTO bans (user_id) VALUES (4);
@@ -31,7 +31,7 @@ test('a banned member is not pushed, everyone else in the channel is', () => {
 test('when the check cannot be made, nobody is pushed', () => {
   const db = freshDb();
   assert.equal(pushReaders(db, 999)(2), false, 'no such channel');
-  db.exec('DROP TABLE bans');
+  db.exec('DROP VIEW active_bans');
   assert.equal(pushReaders(db, 10)(2), false);
 });
 

@@ -14,16 +14,18 @@
 // as it did before.
 //
 // Staff see members as before: the admin, and anyone who can already list
-// every member (view_all_members) or moderate them (kick, ban).
+// every member (view_all_members), decide who is in the channels
+// (manage_access) or ban people.
 
 const { runSync } = require('./db/transactionSteps');
+const viewAs = require('./viewAs');
 
 // A yes is remembered per connection for this long. A no is asked again
 // every time, so someone who was just given a role sees the members on the
 // next update; the people held back are few, so that costs little.
 const ALLOWED_TTL_MS = 30 * 1000;
 const SETTING = 'member_list_needs_permission';
-const STAFF_PERMS = ['view_all_members', 'kick_user', 'ban_user'];
+const STAFF_PERMS = ['view_all_members', 'manage_access', 'ban_user'];
 
 /** May this person start a conversation with that one? Someone who holds
  *  View Channel Members server-wide may, as before. Someone who does not
@@ -114,7 +116,7 @@ function createMemberView({ db, userHasPermission }) {
     const seen = socket.memberView || (socket.memberView = new Map());
     const last = seen.get(code);
     if (last && last.allowed && now - last.at < ALLOWED_TTL_MS) { last.flipped = false; return last; }
-    const allowed = canViewChannelMembers(socket.user, channelId);
+    const allowed = viewAs.through(socket, () => canViewChannelMembers(socket.user, channelId));
     const entry = {
       allowed,
       at: now,

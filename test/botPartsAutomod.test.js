@@ -63,12 +63,12 @@ test('an older Admin role loses its admin-only permissions once, and only that r
   const db = freshDb();
   const insert = db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)');
   db.exec("INSERT INTO roles (id, name, level, scope) VALUES (7, 'Admin', 99, 'server'), (8, 'Co-owner', 90, 'server')");
-  for (const id of [7, 8]) for (const p of ['manage_server', 'manage_roles', 'kick_user']) insert.run(id, p);
+  for (const id of [7, 8]) for (const p of ['manage_server', 'manage_roles', 'mute_user']) insert.run(id, p);
   db.prepare("INSERT INTO server_settings (key, value) VALUES ('admin_role_id', '7')").run();
 
   trimAdminRolePerms(db);
-  assert.deepEqual(perms(db, 7), ['kick_user']);
-  assert.deepEqual(perms(db, 8).sort(), ['kick_user', 'manage_roles', 'manage_server'], 'a role the admin set up on purpose is left alone');
+  assert.deepEqual(perms(db, 7), ['mute_user']);
+  assert.deepEqual(perms(db, 8).sort(), ['manage_roles', 'manage_server', 'mute_user'], 'a role the admin set up on purpose is left alone');
 
   // The admin puts one back on purpose afterwards: it stays.
   insert.run(7, 'manage_server');

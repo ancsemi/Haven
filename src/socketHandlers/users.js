@@ -9,6 +9,7 @@ const { saveFcmToken } = require('../fcm');
 const { claimPushDevice } = require('../pushDevices');
 const { nameRefusal } = require('../blockedNames');
 const profile = require('../db/userProfiles');
+const viewAs = require('../viewAs');
 const { parseStatus, updateStatus } = require('./profileStatus');
 const registerProfiles = require('./profiles');
 const registerPreferences = require('./preferences');
@@ -17,7 +18,7 @@ const registerEncryptionKeys = require('./encryptionKeys');
 const PUSH_SCOPES = ['all', 'mentions'];
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel,
+  const { io, db, state, userHasPermission, getUserEffectiveLevel, isAdministrator,
           emitOnlineUsers, emitDmPresence, broadcastVoiceUsers, generateToken,
           touchVoiceActivity, enforceAutomod, DATA_DIR, logAudit } = ctx;
   const { channelUsers, voiceUsers } = state;
@@ -621,7 +622,8 @@ module.exports = function register(socket, ctx) {
     for (const [, s] of io.sockets.sockets) {
       if (s.user && s.user.id === targetId) {
         s.user.displayName = newName;
-        const newToken = generateToken({ id: s.user.id, username: s.user.username, isAdmin: s.user.isAdmin, displayName: newName });
+        const isAdmin = viewAs.asThemselves(() => isAdministrator(targetId));
+        const newToken = generateToken({ id: s.user.id, username: s.user.username, isAdmin, displayName: newName });
         s.emit('renamed', {
           token: newToken,
           user: { id: s.user.id, username: s.user.username, isAdmin: s.user.isAdmin, displayName: newName },

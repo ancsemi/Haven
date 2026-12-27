@@ -215,6 +215,8 @@ onBothServers('admin lists', async (t, server) => {
   await db.prepare('DELETE FROM automod_domains').run();
   // Everyone may invite on a new server.
   await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'invite_users'").run();
+  // A link without a list of its own opens these, when there are any.
+  await db.prepare("DELETE FROM server_settings WHERE key = 'default_join_channels'").run();
   const boss = await account('Chief', { isAdmin: true });
   const manager = await account('Manager'), inviter = await account('Inviter'), member = await account('Member');
   await grant(manager, ['manage_server', 'view_audit_log']);

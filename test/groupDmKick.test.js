@@ -119,7 +119,7 @@ test('a kick from a group DM removes the group for the kicked person and makes t
   const deleted = next(B, 'channel-deleted', (d) => d && d.code === code);
   const bobList = next(B, 'channels-list', (chs) => Array.isArray(chs) && !chs.some((c) => c.code === code));
   const told = next(C, 'group-dm-member-left', (d) => d && d.code === code);
-  const toast = next(A, 'toast', (d) => d && /Kicked bob/.test(d.message));
+  const toast = next(A, 'toast', (d) => d && /Removed bob/.test(d.message));
   A.emit('kick-user', { userId: bob.user.id });
 
   const k = await kicked;
@@ -158,7 +158,7 @@ test('a kick from a regular channel still works as before', async () => {
   await wait(300);
   try {
     const kicked = next(E, 'kicked', (d) => d && d.channelCode === ch.code);
-    const notice = next(A, 'new-message', (d) => d && d.channelCode === ch.code && /erin was kicked/.test(d.message.content));
+    const notice = next(A, 'new-message', (d) => d && d.channelCode === ch.code && /erin was removed/.test(d.message.content));
     A.emit('kick-user', { userId: erin.user.id });
     const k = await kicked;
     assert.ok(k, 'erin hears she was kicked');

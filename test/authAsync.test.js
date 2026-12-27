@@ -79,7 +79,7 @@ const SQL = {
   registrationSiteKey: "SELECT value FROM server_settings WHERE key = 'turnstile_site_key'",
   registrationAvatar: "SELECT value FROM server_settings WHERE key = 'max_avatar_mb'",
   login: 'SELECT * FROM users WHERE LOWER(username) = LOWER(?)',
-  ban: 'SELECT reason FROM bans WHERE user_id = ?',
+  ban: 'SELECT banned_by, reason, created_at, ends_at FROM active_bans WHERE user_id = ?',
   admin: 'SELECT id FROM users WHERE is_admin = 1 LIMIT 1',
   duration: "SELECT value FROM server_settings WHERE key = 'session_duration_days'",
   eula: 'INSERT INTO eula_acceptances (user_id, version, ip_address, age_verified) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, version) DO NOTHING',
@@ -155,7 +155,7 @@ for (const backend of ['sqlite', 'postgres']) {
     if (fixture) await driver.prepare('CREATE UNIQUE INDEX eula_user_version ON eula_acceptances (user_id, version)').run();
     db.async = driver;
     SQL.login = `SELECT * FROM users WHERE ${driver.sql.caseInsensitiveEqual('username')}`;
-    const versionSql = 'SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?';
+    const versionSql = 'SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?';
     const expectedQueries = Object.values(SQL).flatMap(sql =>
       [SQL.validate, SQL.password, SQL.totp, SQL.recovery, SQL.servers].includes(sql) ? [versionSql, sql] : [sql]);
     t.after(async () => { db.async = sqliteAsync; if (fixture) await fixture.close(); });
@@ -230,9 +230,13 @@ for (const backend of ['sqlite', 'postgres']) {
       assert.deepEqual(await login('missing'), { status: 401, body: { error: 'Invalid credentials' } });
       assert.deepEqual(await login('banned', 'wrong'), { status: 401, body: { error: 'Invalid credentials' } });
       assert.ok(!calls.includes(SQL.ban), 'ban reasons are not read before a correct password');
-      assert.deepEqual(await login('banned'), { status: 403, body: {
-        error: 'You have been banned from this server', banned: true, reason: 'Test ban', canAppeal: true,
-      } });
+      const refused = await login('banned');
+      const { ticket, ...about } = refused.body;
+      assert.equal(refused.status, 403);
+      assert.ok(ticket);
+      const sqlite = driver.kind !== 'postgres';
+      assert.deepEqual(about, { error: 'You have been banned from this server', banned: true, name: 'banned', reason: 'Test ban', endsAt: null,
+        canAppeal: sqlite, appealed: false, canDelete: sqlite, keptDays: 0, confirm: 'password', confirmed: false });
       const external = await login('sso');
       assert.equal(external.status, 401);
       assert.match(external.body.error, /signs in through SSO/);

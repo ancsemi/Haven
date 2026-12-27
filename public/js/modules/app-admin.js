@@ -770,7 +770,7 @@ _syncSettingsNav() {
     // Idle-online oversight (v3.46.0): moderators who can act on it see it too,
     // the same bar the server enforces. Keep this list in step with
     // _hasAnyAdminSettingsAccess in app.js, which gates the Admin tab switch.
-    'section-moderation':   ['view_audit_log', 'ban_user', 'kick_user', 'view_all_members'],
+    'section-moderation':   ['view_audit_log', 'ban_user', 'view_all_members'],
     'section-security':     [],
     // The server lets Manage Server holders change Auto-mod
     // (_canManageAutomod in socketHandlers/admin.js), so they see it too.
@@ -796,7 +796,7 @@ _syncSettingsNav() {
     'section-stickers':     ['manage_stickers'],
     'section-gifs':         ['manage_server'],
     'section-sounds-admin': ['manage_soundboard'],
-    'section-roles':        ['manage_roles'],
+    'section-roles':        { manage_roles: '*', view_as_role: ['roles-title', 'view-as-row'] },
     'section-badges':       ['manage_badges'],
     'section-audit-log':    ['view_audit_log'],
     'section-message-logs': ['view_audit_log'],
@@ -883,18 +883,16 @@ _syncSettingsNav() {
   // Sections using object-form access can restrict access to specific
   // direct-child subsections.
   Object.entries(settingsSectionsAccess).forEach(([sectionId, access]) => {
-    if (isAdmin || !access || Array.isArray(access)) return;
+    if (!access || typeof access === 'string' || Array.isArray(access)) return;
 
-    const section = document.getElementById(sectionId);
-    if (!section) return;
-
+    // What they may do can change while the app is open, so it goes both ways.
     const sectionAccess = getSectionAccess(sectionId);
-    if (sectionAccess === null || sectionAccess === '*') return;
-
-    section.querySelectorAll(':scope > *').forEach(subSection => {
-      subSection.style.display = sectionAccess.includes(subSection.id) ? '' : 'none';
+    document.getElementById(sectionId)?.querySelectorAll(':scope > *').forEach(subSection => {
+      subSection.classList.toggle('no-access', Array.isArray(sectionAccess) && !sectionAccess.includes(subSection.id));
     });
   });
+  const viewAsRow = document.getElementById('view-as-row');
+  if (viewAsRow) viewAsRow.hidden = !this._hasGlobalPerm('view_as_role');
 
   const adminTab = document.querySelector('.settings-tab-admin');
   if (adminTab) {

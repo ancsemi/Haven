@@ -221,7 +221,13 @@ test('the upgrade gives every channel its list, and nobody more or less than bef
   put(news, OWNER, ANN, BEN, CAT);
   for (const id of subs.slice(0, 2)) put(id, OWNER, ANN, BEN, CAT);
   put(subs[2], OWNER, BEN);
+  // Deleting your own messages and reading old ones used to need no
+  // permission, unless taken away.
+  const free = ['delete_own_messages', 'view_history'];
+  db.exec("DELETE FROM everyone_permissions; DELETE FROM role_permissions WHERE permission IN ('delete_own_messages', 'view_history')");
+  for (const perm of free) add('INSERT INTO user_role_perms (user_id, permission, allowed) VALUES (?, ?, 0)', CAT, perm);
   convertChannelAccess(db);
+  for (const perm of free) assert.deepEqual([ANN, BEN, CAT].map(id => may(id, perm, open)), [true, true, false]);
   assert.deepEqual([open, closed, news].map(c => members(c).filter(id => [ANN, BEN, CAT].includes(id))), [[ANN, BEN], [BEN], [ANN, BEN, CAT]]);
   assert.deepEqual([ANN, BEN].map(id => access.openRefusal({ id, isAdmin: false }, gated) === null), [true, false], 'a member without the role never got in');
   assert.deepEqual([open, closed].map(c => may(BEN, 'delete_message', c)), [true, false], 'a channel role stays in its channel');

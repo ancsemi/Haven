@@ -311,6 +311,7 @@ async _importUploadFile(file) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/import/discord/upload');
     xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
+    this._viewAsHeader(xhr);
 
     // Progress tracking
     xhr.upload.addEventListener('progress', (e) => {

@@ -52,7 +52,7 @@ module.exports = function register(socket, ctx) {
       // A guest only uses the channels the admin opened to guests.
       if (socket.user.isAdmin) {
         added += db.prepare(`INSERT OR IGNORE INTO channel_members (channel_id, user_id)
-          SELECT ?, id FROM users WHERE is_guest = 1 AND id NOT IN (SELECT user_id FROM bans)`).run(channel.id).changes;
+          SELECT ?, id FROM users WHERE is_guest = 1 AND id NOT IN (SELECT user_id FROM active_bans)`).run(channel.id).changes;
       }
     } catch (err) {
       console.error('[add-all-members] failed:', err.message);
@@ -96,7 +96,7 @@ module.exports = function register(socket, ctx) {
   function addMembers(channel, ids) {
     const addedIds = [];
     const lookup = db.prepare(`SELECT u.id, u.is_guest, (b.id IS NOT NULL) AS banned
-      FROM users u LEFT JOIN bans b ON b.user_id = u.id WHERE u.id = ?`);
+      FROM users u LEFT JOIN active_bans b ON b.user_id = u.id WHERE u.id = ?`);
     const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?');
     db.transaction(() => {
       for (const id of ids) {
@@ -143,7 +143,7 @@ module.exports = function register(socket, ctx) {
       const myLevel = getUserEffectiveLevel(socket.user.id);
       const users = db.prepare(`
         SELECT id, username, display_name, is_guest, is_admin FROM users
-        WHERE id NOT IN (SELECT user_id FROM bans) ORDER BY LOWER(COALESCE(display_name, username))
+        WHERE id NOT IN (SELECT user_id FROM active_bans) ORDER BY LOWER(COALESCE(display_name, username))
       `).all()
         // A guest only uses the channels the admin opened to guests.
         .filter(u => socket.user.isAdmin || !u.is_guest)

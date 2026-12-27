@@ -17,7 +17,7 @@ const EVERYONE_PERMS = [...MEMBER_PERMS, 'invite_users'];
 const MOD_PERMS = [
   ...MEMBER_PERMS,
   'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages',
-  'kick_user', 'mute_user', 'ban_user', 'ban_ip',
+  'remove_from_voice', 'mute_user', 'ban_user', 'ban_ip',
   'rename_channel', 'rename_sub_channel', 'set_channel_topic',
   'manage_sub_channels', 'manage_channel_settings', 'manage_access',
   'create_channel', 'create_temp_channel',

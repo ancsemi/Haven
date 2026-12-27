@@ -4,7 +4,7 @@
 // as steps (transactionSteps.js) and answers with rows ready to send.
 
 const { utcStamp } = require('../socketHandlers/helpers');
-const { channelIdsOf, defaultChannels } = require('../inviteCodes');
+const { channelIdsOf, defaultChannels, makerInvites } = require('../inviteCodes');
 
 // Every invite link, or only those `ownerId` made.
 function* inviteCodes(db, ownerId = null) {
@@ -15,10 +15,14 @@ function* inviteCodes(db, ownerId = null) {
     ORDER BY ic.created_at DESC, ic.id DESC
   `).all(...(ownerId === null ? [] : [ownerId]));
   const defaults = rows.length ? (yield defaultChannels(db))?.value : null;
+  const works = new Map();
+  for (const id of new Set(rows.map(row => row.created_by))) works.set(id, yield* makerInvites(db, id));
   for (const row of rows) {
     row.created_at = utcStamp(row.created_at);
     row.expires_at = utcStamp(row.expires_at);
     row.enabled = !!row.enabled;
+    // Waiting for its maker, who can't invite people right now.
+    row.waiting = !works.get(row.created_by);
     row.is_expired = !!row.is_expired;
     // null: no list of its own, it opens the default or every open channel.
     const ids = channelIdsOf(row.channels, defaults);

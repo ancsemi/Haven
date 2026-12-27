@@ -34,7 +34,7 @@ module.exports = function register(socket, ctx) {
 
   // What the settings show for a person apart from the lines.
   const PERSON = `SELECT u.id, u.username, COALESCE(u.display_name, u.username) AS displayName, u.avatar, u.is_guest AS isGuest FROM users u
-    WHERE u.id = ? AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)`;
+    WHERE u.id = ? AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)`;
   const personOf = (userId) => {
     const person = db.prepare(PERSON).get(userId);
     return person && { ...person, isGuest: !!person.isGuest, isAdministrator: isAdministrator(userId), canEdit: !personRefusal(userId) };

@@ -258,9 +258,9 @@ function registerRoleViews(socket, on, db, permissions) {
       if (db.kind === 'postgres') {
         return db.withTransaction(async tx => {
           await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-          const account = await tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(socket.user.id);
-          if (!account) return { error: 'User not found' };
-          return read(tx, createAsyncPermissions(tx), { id: socket.user.id, isOwner: !!account.is_admin, isAdmin: await createAsyncPermissions(tx).isAdministrator(socket.user.id) }, data);
+          const { id } = socket.user, permissions = createAsyncPermissions(tx);
+          if (!await tx.prepare('SELECT id FROM users WHERE id = ?').get(id)) return { error: 'User not found' };
+          return read(tx, permissions, { id, isOwner: await permissions.isOwner(id), isAdmin: await permissions.isAdministrator(id) }, data);
         }).then(reply, failed);
       }
       let result;
@@ -272,6 +272,9 @@ function registerRoleViews(socket, on, db, permissions) {
 
   const canManage = (p, user) => user.isAdmin || p.userHasPermission(user.id, 'manage_roles');
   view('get-roles', db => readRows(db, [() => rolesWithPermissions(db)], roles => ({ roles })), 'Failed to load roles');
+
+  // Your own, for when a channel gives you what your roles do not.
+  view('get-role-state', (db, p, user) => p.roleState(user.id), 'Failed to load your permissions');
 
   view('get-channel-member-roles', (db, p, user, data) => {
     if (!data || typeof data !== 'object') return;

@@ -11,7 +11,8 @@ const registerChannelStructure = require('./channelStructure');
 const registerChannelSettings = require('./channelSettings');
 const directMessages = require('../db/directMessages');
 const { roomForSettings, updateRoomSettings } = require('../db/channelSettings');
-const { inviteChannelIds } = require('../inviteCodes');
+const { inviteChannelIds, makerInvites, WAITING } = require('../inviteCodes');
+const { runSync } = require('../db/transactionSteps');
 
 module.exports = function register(socket, ctx) {
   const {
@@ -36,7 +37,7 @@ module.exports = function register(socket, ctx) {
 
   // Who may see a channel changed: the people it concerns get it or lose it,
   // live (roleRefresh.js).
-  const { follow, pushChannelList } = ctx.roleRefresh || createRoleRefresh(ctx);
+  const { follow, pushChannelList, sendChannelList } = ctx.roleRefresh || createRoleRefresh(ctx);
 
   // (#5467) Editing an existing channel's configuration (feature toggles,
   // slow mode, voice limits, notification type, AFK, self-destruct)
@@ -159,6 +160,7 @@ module.exports = function register(socket, ctx) {
     if (!invite) return socket.emit('error-msg', 'This invite link does not work. Ask for a new one.');
     if (!invite.enabled) return socket.emit('error-msg', 'This invite link has been disabled.');
     if (invite.is_expired) return socket.emit('error-msg', 'This invite link has expired.');
+    if (!runSync(makerInvites(db, invite.created_by))) return socket.emit('error-msg', WAITING);
     // Someone who already used it can open it again without a further use.
     const alreadyUsed = db.prepare(
       'SELECT 1 FROM invite_code_uses WHERE invite_code_id = ? AND user_id = ?'
@@ -185,9 +187,8 @@ module.exports = function register(socket, ctx) {
 
     // Every app this person has open gets the channels and their rooms, not
     // only this one (#5782).
-    const mine = [...io.sockets.sockets.values()].filter(s => s.connected && s.user && s.user.id === socket.user.id);
-    const list = getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => { for (const s of mine) s.join(room); });
-    for (const s of mine) s.emit('channels-list', list);
+    for (const s of io.sockets.sockets.values()) if (s !== socket && s.connected && s.user && s.user.id === socket.user.id) sendChannelList(s);
+    const list = sendChannelList(socket);
     const user = { id: socket.user.id, username: socket.user.displayName };
     for (const ch of joined) {
       io.to(`channel:${ch.code}`).emit('user-joined', { channelCode: ch.code, user });
@@ -443,7 +444,7 @@ module.exports = function register(socket, ctx) {
     if (!channel) return socket.emit('error-msg', 'Channel not found');
     const targetUser = db.prepare(`
       SELECT u.id, u.username, u.is_guest, (b.id IS NOT NULL) AS banned
-      FROM users u LEFT JOIN bans b ON b.user_id = u.id WHERE u.id = ?
+      FROM users u LEFT JOIN active_bans b ON b.user_id = u.id WHERE u.id = ?
     `).get(targetUserId);
     if (!targetUser || targetUser.banned) return socket.emit('error-msg', 'User not found');
     // A guest sees only the channels the admin opened to guests (join-channel

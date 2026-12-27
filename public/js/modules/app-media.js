@@ -753,7 +753,7 @@ _showImageContextMenu(e, src, opts = {}) {
   const tagMsgEl = tagTarget && tagTarget.el;
   const tagCh = this.channels?.find(c => c.code === this.currentChannel);
   const canEditTags = !!tagTarget && !!tagCh && !tagCh.is_dm &&
-    (String(tagTarget.userId) === String(this.user?.id) || !!this.user?.isAdmin || !!this._hasPerm?.('manage_tags'));
+    (String(tagTarget.userId) === String(this.user?.id) || this._hasPermHere('manage_tags'));
   menu.innerHTML = `
     ${opts.viewImage ? `<button data-action="view">🔍 ${t('media_runtime.image.view')}</button>` : ''}
     <button data-action="save">💾 ${t('media_runtime.image.save')}</button>

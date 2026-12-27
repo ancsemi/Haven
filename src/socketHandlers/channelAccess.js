@@ -46,8 +46,7 @@ function closedChannel(db, channelId) {
   }
 }
 
-// Who decides who is in a channel: whoever has Manage Access there. Kick
-// takes people out, and also lets them into one that is only for some. In an
+// Who decides who is in a channel: whoever has Manage Access there. In an
 // open channel whoever manages its settings or the server lets people in, and
 // the server's managers take them out. Not Invite Users: that is for links,
 // which people choose to open, and may be every member's. Taking someone out
@@ -57,10 +56,9 @@ function memberRules(ctx, user, channel) {
   if (ctx.openRefusal(user, channel.id)) return { canAdd: false, canRemove: false };
   const can = (perm) => !!ctx.userHasPermission(user.id, perm, channel.id);
   if (can('manage_access')) return { canAdd: true, canRemove: true };
-  const kick = can('kick_user');
-  if (closedChannel(ctx.db, channel.id)) return { canAdd: kick, canRemove: kick };
+  if (closedChannel(ctx.db, channel.id)) return { canAdd: false, canRemove: false };
   const server = can('manage_server');
-  return { canAdd: server || can('manage_channel_settings'), canRemove: server || kick };
+  return { canAdd: server || can('manage_channel_settings'), canRemove: server };
 }
 
 // The sub-channels that people who were just taken out of a channel are still

@@ -5,11 +5,12 @@ const OTPAuth = require('otpauth');
 const { isString, isInt, VALID_ROLE_PERMS, roleMenuContent } = require('./helpers');
 const { seedDefaultRoles, createAdminRole, grantAdminRole } = require('../roleDefaults');
 const { everyonePerms, setEveryonePerms } = require('../everyone');
-const { placeRole, rankedIds, setRoleOrder } = require('../roleOrder');
+const { placeRole, rankedIds, setRoleOrder, tellRank } = require('../roleOrder');
 const createRoleRefresh = require('./roleRefresh');
 const { registerRoleViews, rolesWithPermissions } = require('./roleViews');
 const { reachableChannel } = require('./channelAccess');
 const picks = require('../roleMenuPicks');
+const viewAs = require('../viewAs');
 const { isUsableEmoji } = require('../builtinEmojis');
 
 module.exports = function register(socket, ctx) {
@@ -35,6 +36,7 @@ module.exports = function register(socket, ctx) {
   // Same, plus a member-list refresh everywhere (role badges/ordering change).
   function refreshUserRoles(userId) {
     pushUserRoleState(userId);
+    tellRank(io, userId, viewAs.asThemselves(() => getUserEffectiveLevel(userId)));
     pushUploadCap(userId);
     syncChannels(userId);
     // Only the member lists this person appears in: rebuilding every channel's
@@ -47,9 +49,10 @@ module.exports = function register(socket, ctx) {
 
   // The client sizes its upload pre-checks from this; a role change can move it.
   function pushUploadCap(userId) {
-    const cap = ctx.getUserUploadMb(userId);
     for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) s.emit('server-setting-changed', { key: 'max_upload_mb_effective', value: String(cap) });
+      if (!s.user || s.user.id !== userId) continue;
+      const cap = viewAs.through(s, () => ctx.getUserUploadMb(userId));
+      s.emit('server-setting-changed', { key: 'max_upload_mb_effective', value: String(cap) });
     }
   }
 
@@ -1231,7 +1234,7 @@ module.exports = function register(socket, ctx) {
       // someone banned could not sign in to run the server.
       if (targetUser.is_bot) return cb({ error: 'A bot cannot be the Owner' });
       if (targetUser.is_guest) return cb({ error: 'A guest cannot be the Owner' });
-      if (db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(userId)) return cb({ error: 'That person is banned' });
+      if (db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(userId)) return cb({ error: 'That person is banned' });
       if (targetUser.is_admin) return cb({ error: 'They are already the Owner' });
 
       try {

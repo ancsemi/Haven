@@ -5,13 +5,14 @@
 // themselves. Every path that looks a bot up by token or by channel applies
 // these, not only the main token lookup.
 const access = require('./access');
+const viewAs = require('./viewAs');
 
 // For queries that alias the webhooks table as `w`.
-const CREATOR_NOT_BANNED_SQL = 'NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = w.created_by)';
+const CREATOR_NOT_BANNED_SQL = 'NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = w.created_by)';
 
 function isCreatorBanned(db, createdBy) {
   if (!createdBy) return false;
-  return !!db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(createdBy);
+  return !!db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(createdBy);
 }
 
 // Whether the creator could still read this channel: an admin always can;
@@ -23,7 +24,7 @@ function creatorCanReachChannel(db, createdBy, channel) {
   const creator = db.prepare('SELECT id FROM users WHERE id = ?').get(createdBy);
   if (!creator || isCreatorBanned(db, creator.id)) return false;
   const { isAdministrator, openRefusal } = access.sync(db);
-  return !openRefusal({ id: creator.id, isAdmin: isAdministrator(creator.id) }, channel.id);
+  return viewAs.asThemselves(() => !openRefusal({ id: creator.id, isAdmin: isAdministrator(creator.id) }, channel.id));
 }
 
 // A bot's token is good only while the person who made the bot could still

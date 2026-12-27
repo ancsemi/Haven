@@ -1,6 +1,6 @@
 // Members as admins see them: the ban, banned IP and deleted user lists, the
 // all members window with its actions, bulk cleanup, storage use, and the
-// per-member channel picker, and the kick, ban, password reset and transfer
+// per-member channel picker, and the remove, ban, password reset and transfer
 // admin windows.
 
 export default {
@@ -16,7 +16,7 @@ _renderBanList(bans) {
       <div class="ban-info">
         <strong>${this._escapeHtml(b.username)}</strong>
         <span class="ban-reason">${b.reason ? this._escapeHtml(b.reason) : t('settings.admin.no_reason')}</span>
-        <span class="ban-date">${this._fmtDate(b.created_at)}</span>
+        <span class="ban-date">${this._fmtDate(b.created_at)} · ${this._banEndText(b.ends_at)}</span>
         ${b.appeal ? `
         <div class="ban-appeal">
           <span class="ban-appeal-label">📝 ${t('settings.admin.ban_appeal_label')}${b.appeal_at ? ' · ' + this._fmtDate(b.appeal_at) : ''}</span>
@@ -25,6 +25,7 @@ _renderBanList(bans) {
       </div>
       <div class="ban-actions">
         <button class="btn-sm btn-unban" data-uid="${b.user_id}">${t('settings.admin.unban_btn')}</button>
+        <button class="btn-sm btn-ban-end" data-uid="${b.user_id}" data-uname="${this._escapeHtml(b.username)}" data-end="${b.ends_at || ''}">${t('bans.change_end')}</button>
         <button class="btn-sm btn-scrub-user" data-uid="${b.user_id}" data-uname="${this._escapeHtml(b.username)}" title="${t('settings.admin.scrub_title')}">🧹 ${t('settings.admin.scrub_btn')}</button>
         ${b.appeal ? `<button class="btn-sm btn-dismiss-appeal" data-uid="${b.user_id}" title="${t('settings.admin.dismiss_appeal_title')}">${t('settings.admin.dismiss_appeal_btn')}</button>` : ''}
         <button class="btn-sm btn-delete-user" data-uid="${b.user_id}" data-uname="${this._escapeHtml(b.username)}" title="${t('settings.admin.delete_user_title')}">🗑️</button>
@@ -36,6 +37,10 @@ _renderBanList(bans) {
     btn.addEventListener('click', () => {
       this.socket.emit('unban-user', { userId: parseInt(btn.dataset.uid) });
     });
+  });
+
+  list.querySelectorAll('.btn-ban-end').forEach(btn => {
+    btn.addEventListener('click', () => this._openBanEnd(parseInt(btn.dataset.uid), btn.dataset.uname, btn.dataset.end));
   });
 
   // For a ban made without "Scrub messages": everything they wrote in the
@@ -83,7 +88,8 @@ _renderIpBanList(bans) {
       <div class="ban-info">
         <strong>${this._escapeHtml(b.ip)}</strong>
         <span class="ban-reason">${b.reason ? this._escapeHtml(b.reason) : t('settings.admin.no_reason')}</span>
-        <span class="ban-date">${this._fmtDate(b.created_at)}${b.banned_by_name ? ` by ${this._escapeHtml(b.banned_by_name)}` : ''}</span>
+        <span class="ban-date">${this._fmtDate(b.created_at)}${b.banned_by_name ? ` by ${this._escapeHtml(b.banned_by_name)}` : ''} · ${this._banEndText(b.ends_at)}</span>
+        ${b.linked_to ? `<span class="ban-date">${t('bans.linked', { name: this._escapeHtml(b.linked_to) })}</span>` : ''}
       </div>
       <div class="ban-actions">
         <button class="btn-sm btn-unban" data-ip="${this._escapeHtml(b.ip)}">${t('settings.admin.unban_btn')}</button>
@@ -417,27 +423,30 @@ _renderAllMembers(members) {
     // Build action buttons based on caller permissions (never show for self)
     let actionsHtml = '';
     if (!isSelf(m.id)) {
+      const below = this._outranks(m.id);
       let btns = '';
       // Always-available: DM and Nickname
       btns += `<button class="aml-action-btn aml-btn-dm" data-uid="${m.id}" data-uname="${this._escapeHtml(m.displayName)}" title="${t('users.direct_message')}">💬</button>`;
       btns += `<button class="aml-action-btn aml-btn-nick" data-uid="${m.id}" data-uname="${this._escapeHtml(m.username)}" data-dname="${this._escapeHtml(m.displayName)}" title="${t('users.set_nickname')}">🏷️</button>`;
-      if (perms.canPromote && !m.banned) {
+      if (below && perms.canPromote && !m.banned) {
         btns += `<button class="aml-action-btn aml-btn-role" data-uid="${m.id}" data-dname="${this._escapeHtml(m.displayName)}" title="${t('users.gear_menu.assign_role')}">👑</button>`;
       }
-      if (perms.canBan) {
+      if (below && perms.canBan) {
         btns += `<button class="aml-action-btn aml-btn-sessions" data-uid="${m.id}" data-uname="${this._escapeHtml(m.displayName)}" title="${this._escapeHtml(t('settings.admin.member_sessions_title', { name: m.displayName }))}">🖥️</button>`;
       }
-      if (perms.canKick && !m.banned) {
+      if (perms.canAdd && !m.banned) {
         btns += `<button class="aml-action-btn aml-btn-addch" data-uid="${m.id}" data-uname="${this._escapeHtml(m.username)}" title="${t('settings.admin.add_to_channel_title')}">➕</button>`;
+      }
+      if (below && perms.canRemove && !m.banned) {
         btns += `<button class="aml-action-btn aml-btn-remch" data-uid="${m.id}" data-uname="${this._escapeHtml(m.username)}" title="${t('settings.admin.remove_from_channel_title')}">➖</button>`;
       }
-      if (perms.canBan && !m.banned) {
+      if (below && perms.canBan && !m.banned) {
         btns += `<button class="aml-action-btn aml-btn-ban" data-uid="${m.id}" data-uname="${this._escapeHtml(m.username)}" title="${t('settings.admin.ban_from_server_title')}">⛔</button>`;
       }
-      if (perms.isAdmin && m.banned) {
+      if (below && perms.canBan && m.banned) {
         btns += `<button class="aml-action-btn aml-btn-unban" data-uid="${m.id}" data-uname="${this._escapeHtml(m.username)}" title="${t('settings.admin.unban_btn')}">✅</button>`;
       }
-      if (perms.isAdmin && !m.isAdmin) {
+      if (below && perms.isAdmin) {
         btns += `<button class="aml-action-btn aml-btn-delete" data-uid="${m.id}" data-uname="${this._escapeHtml(m.username)}" title="${t('settings.admin.delete_from_server_title')}">🗑️</button>`;
       }
       actionsHtml = `<div class="aml-actions">${btns}</div>`;
@@ -642,10 +651,10 @@ _openMemberChannelPicker(userId, username, mode, channelsOverride = null) {
     channels = channelsOverride;
   } else if (mode === 'add') {
     // Show channels user is NOT in (top-level only for clarity)
-    channels = allChannels.filter(c => !memberChannelIds.has(c.id) && !c.parentId);
+    channels = allChannels.filter(c => c.canAdd && !memberChannelIds.has(c.id) && !c.parentId);
   } else {
     // Show channels user IS in
-    channels = (member && member.channelList ? member.channelList : []);
+    channels = allChannels.filter(c => c.canRemove && memberChannelIds.has(c.id));
   }
 
   if (channels.length === 0) {
@@ -791,7 +800,7 @@ _showAdminActionModal(action, userId, username) {
   const confirmBtn = document.getElementById('confirm-admin-action-btn');
 
   const labels = {
-    kick: t('modals.admin_action.label_kick'),
+    remove: t('modals.admin_action.label_remove'),
     ban: t('modals.admin_action.label_ban'),
     mute: t('modals.admin_action.label_mute'),
     'delete-user': t('modals.admin_action.label_delete_user')
@@ -803,19 +812,25 @@ _showAdminActionModal(action, userId, username) {
       ? t('modals.admin_action.desc_mute')
       : action === 'delete-user'
         ? t('modals.admin_action.desc_delete_user')
-        : t('modals.admin_action.desc_kick');
+        : t('modals.admin_action.desc_remove');
 
   durationGroup.style.display = action === 'mute' ? 'block' : 'none';
 
-  // Show scrub option for kick, ban, and delete-user
-  const hasScrub = ['kick', 'ban', 'delete-user'].includes(action);
+  const lengthGroup = document.getElementById('admin-ban-length-group');
+  lengthGroup.style.display = action === 'ban' ? 'block' : 'none';
+  if (action === 'ban') this._showBanLength(lengthGroup);
+
+  // Scrubbing goes with a ban and a deleted account. Along with a removal it
+  // takes being allowed to delete their messages in that channel.
+  const hasScrub = ['ban', 'delete-user'].includes(action)
+    || (action === 'remove' && ['delete_message', 'delete_lower_messages'].some(p => this._hasPermHere(p)));
   scrubGroup.style.display = hasScrub ? 'block' : 'none';
   scrubCheckbox.checked = false;
-  // Kick gets scope dropdown (channel vs server), ban/delete are server-wide only.
+  // A removal gets a scope dropdown (channel vs server), ban/delete are server-wide only.
   // Only an admin can scrub server-wide (the server holds everyone else to the
   // channel), so only an admin is offered the choice.
   scrubScopeRow.style.display = 'none';
-  if (action === 'kick' && this.user?.isAdmin) {
+  if (action === 'remove' && this.user?.isAdmin) {
     scrubCheckbox.onchange = () => { scrubScopeRow.style.display = scrubCheckbox.checked ? 'block' : 'none'; };
   } else {
     scrubCheckbox.onchange = null;

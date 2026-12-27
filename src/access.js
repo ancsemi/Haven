@@ -12,16 +12,22 @@ const { parseRoleGate } = require('./roleGate');
 const { OWNER_RANK } = require('./roleOrder');
 const administrators = require('./administrators');
 const everyone = require('./everyone');
-const { CHANNEL_ONLY, NEEDS, PART_OF, READ_ONLY } = require('./permissionRules');
+const viewAs = require('./viewAs');
+const { CHANNEL_ONLY, NEEDS, PART_OF, READ_ONLY, BY_RANK } = require('./permissionRules');
 
 const NOT_MEMBER = 'Not a member of this channel';
 const NO_ACCESS = 'You no longer have access to this channel';
+// Where history starts for someone who isn't in the channel: never.
+const NEVER = '9999-12-31 23:59:59';
 
 // A failed read of the per-user overrides (user_role_perms) means an explicit
 // deny cannot be ruled out, so it counts as one. The read runs on every
-// permission check, so the log line is limited to once a minute.
+// permission check, so the log line is limited to once a minute. Two
+// PostgreSQL writes in each other's way are not a failure: those are retried
+// (serializableSteps in db/transactionSteps.js).
 let _overrideReadWarnedAt = 0;
 function warnOverrideRead(where, err) {
+  if (err && (err.code === '40001' || err.code === '40P01')) throw err;
   const now = Date.now();
   if (now - _overrideReadWarnedAt < 60 * 1000) return;
   _overrideReadWarnedAt = now;
@@ -58,12 +64,18 @@ function maySee(lines, seesAll) {
   return seesAll && (listAnswer(lines.filter(l => l.role_id != null || l.user_id != null))?.allowed ?? true);
 }
 
-// The lines that apply to a person: theirs, their roles' and Everyone's.
-// Takes the user id twice.
-const MINE = `(a.user_id = ? OR (a.user_id IS NULL AND (a.role_id IS NULL
-  OR a.role_id IN (SELECT ur.role_id FROM user_roles ur WHERE ur.user_id = ? AND ur.channel_id IS NULL))))`;
+// The answers for people as they are, or with roles (ids) for someone who has
+// only those and nothing set on them (src/viewAs.js).
+function rulesFor(db, roles = null) {
+  // The roles someone has, for IN (...). Takes the user id, as asHeld() gives it.
+  const HELD = roles ? `SELECT r0.id FROM roles r0 WHERE r0.id IN (${roles.map(Number).join(',') || 'NULL'})`
+    : 'SELECT ur.role_id FROM user_roles ur WHERE ur.user_id = ? AND ur.channel_id IS NULL';
+  const asHeld = (userId) => (roles ? [] : [userId]);
+  // The lines that apply to a person: theirs, their roles' and Everyone's.
+  // Takes the user id twice, as asMine() gives it.
+  const MINE = `(${roles ? '' : 'a.user_id = ? OR '}(a.user_id IS NULL AND (a.role_id IS NULL OR a.role_id IN (${HELD}))))`;
+  const asMine = (userId) => (roles ? [] : [userId, userId]);
 
-function rules(db) {
   // Where a role given in a channel used to count: that channel and its
   // sub-channels. So for a channel, this is itself and its parent.
   function* getChannelRoleChain(channelId) {
@@ -73,11 +85,13 @@ function rules(db) {
   }
 
   function* isOwner(userId) {
+    if (roles) return false;
     return !!(yield db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId))?.is_admin;
   }
 
   // Passes every permission check (src/administrators.js).
   function* isAdministrator(userId) {
+    if (roles) return yield* roleGives(userId, 'administrator');
     return !!(yield db.prepare(administrators.ONE).get(userId));
   }
 
@@ -86,20 +100,20 @@ function rules(db) {
   function* getUserEffectiveLevel(userId) {
     if (yield* isOwner(userId)) return OWNER_RANK;
     const row = yield db.prepare(`
-      SELECT MAX(r.level) AS level FROM roles r
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL AND r.scope = 'server'
-    `).get(userId);
+      SELECT MAX(r.level) AS level FROM roles r WHERE r.id IN (${HELD}) AND r.scope = 'server'
+    `).get(...asHeld(userId));
     return Math.max(0, (row && row.level) || 0);
   }
 
   const isGuest = function* (userId) {
+    if (roles) return false;
     return !!(yield db.prepare('SELECT is_guest FROM users WHERE id = ?').get(userId))?.is_guest;
   };
 
   // What is set on the person server-wide for one permission: 0 no, 1 yes,
   // null nothing. No wins. (#5433)
   function* ownSetting(userId, permission) {
+    if (roles) return null;
     const row = yield db.prepare(`
       SELECT allowed FROM user_role_perms WHERE user_id = ? AND permission = ? AND channel_id IS NULL ORDER BY allowed ASC LIMIT 1
     `).get(userId, permission);
@@ -115,7 +129,14 @@ function rules(db) {
     return yield db.prepare(`
       SELECT a.role_id, a.user_id, a.allowed, r.level FROM channel_access a LEFT JOIN roles r ON r.id = a.role_id
       WHERE a.channel_id = ? AND a.permission = ? AND ${MINE}
-    `).all(ch.list_id, permission, userId, userId);
+    `).all(ch.list_id, permission, ...asMine(userId));
+  }
+
+  function* roleGives(userId, permission) {
+    return !!(yield db.prepare(`
+      SELECT 1 AS yes FROM role_permissions rp JOIN roles r ON rp.role_id = r.id
+      WHERE r.id IN (${HELD}) AND rp.permission = ? AND rp.allowed = 1 AND r.scope = 'server' LIMIT 1
+    `).get(...asHeld(userId), permission));
   }
 
   // What someone may do server-wide: what is set on them, then Everyone and
@@ -124,13 +145,7 @@ function rules(db) {
     const own = yield* ownSetting(userId, permission);
     if (own === 0 || own === 1) return own === 1;
     if (yield db.prepare(everyone.HOLDS).get(userId, permission)) return true;
-    return !!(yield db.prepare(`
-      SELECT 1 AS yes FROM role_permissions rp
-      JOIN roles r ON rp.role_id = r.id
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND rp.permission = ? AND rp.allowed = 1 AND ur.channel_id IS NULL AND r.scope = 'server'
-      LIMIT 1
-    `).get(userId, permission));
+    return yield* roleGives(userId, permission);
   }
 
   // One permission by itself, and what decided it. The first that has an
@@ -165,9 +180,9 @@ function rules(db) {
   // by 'needs' means it takes another permission (perm) that they don't have,
   // 'part' that it comes with a larger one.
   function* explain(userId, permission, channelId = null) {
-    if (yield* isAdministrator(userId)) return { allowed: true, by: 'administrator' };
-    if (permission === 'administrator') return { allowed: false, by: 'server' };
     try {
+      if (yield* isAdministrator(userId)) return { allowed: true, by: 'administrator' };
+      if (permission === 'administrator') return { allowed: false, by: 'server' };
       const lines = channelId ? yield* channelLines(userId, permission, channelId) : [];
       // Being in a DM is all it takes to read and write there.
       if (!lines && CHANNEL_ONLY.includes(permission)) return { allowed: true, by: 'dm' };
@@ -193,19 +208,6 @@ function rules(db) {
     return (yield* explain(userId, permission, channelId)).allowed;
   }
 
-  // Whether a permission was taken from this person, for the few things that
-  // are allowed unless it was.
-  function* isDenied(userId, permission, channelId = null) {
-    if (yield* isAdministrator(userId)) return false;
-    try {
-      const lines = (channelId && (yield* channelLines(userId, permission, channelId))) || [];
-      return !(listAnswer(lines, yield* ownSetting(userId, permission), yield* isGuest(userId))?.allowed ?? true);
-    } catch (err) {
-      warnOverrideRead('isDenied', err);
-      return true;
-    }
-  }
-
   // The same for a whole list at once: without what lacks something it needs,
   // and with what comes along with a larger one.
   function withRelated(held) {
@@ -220,19 +222,22 @@ function rules(db) {
     return (yield* isAdministrator(userId)) ? ['*'] : withRelated(yield* heldServerWide(userId));
   }
 
+  // Sorted so that a no is what stays.
+  function* allOwnSettings(userId) {
+    if (roles) return [];
+    return yield db.prepare('SELECT permission, allowed FROM user_role_perms WHERE user_id = ? AND channel_id IS NULL ORDER BY allowed DESC').all(userId);
+  }
+
   // What Everyone, their roles and what is set on them come to, each
   // permission by itself.
   function* heldServerWide(userId) {
     const rows = yield db.prepare(`
-      SELECT DISTINCT rp.permission FROM role_permissions rp
-      JOIN roles r ON rp.role_id = r.id
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND rp.allowed = 1 AND ur.channel_id IS NULL AND r.scope = 'server'
-    `).all(userId);
+      SELECT DISTINCT rp.permission FROM role_permissions rp JOIN roles r ON rp.role_id = r.id
+      WHERE r.id IN (${HELD}) AND rp.allowed = 1 AND r.scope = 'server'
+    `).all(...asHeld(userId));
     const perms = new Set([...rows, ...(yield db.prepare(everyone.HELD).all(userId))].map(r => r.permission));
     try {
-      const own = yield db.prepare('SELECT permission, allowed FROM user_role_perms WHERE user_id = ? AND channel_id IS NULL ORDER BY allowed DESC').all(userId);
-      for (const o of own) {
+      for (const o of yield* allOwnSettings(userId)) {
         if (o.allowed === 1) perms.add(o.permission);
         else if (o.allowed === 0) perms.delete(o.permission);
       }
@@ -258,9 +263,7 @@ function rules(db) {
     const guest = yield* isGuest(userId);
     let own;
     try {
-      // Sorted so that a no is what stays.
-      own = new Map((yield db.prepare('SELECT permission, allowed FROM user_role_perms WHERE user_id = ? AND channel_id IS NULL ORDER BY allowed DESC').all(userId))
-        .map(o => [o.permission, o.allowed]));
+      own = new Map((yield* allOwnSettings(userId)).map(o => [o.permission, o.allowed]));
     } catch (err) {
       // The server-wide list is empty then too, so nothing is given anywhere.
       warnOverrideRead('channel differences', err);
@@ -270,7 +273,7 @@ function rules(db) {
       SELECT c.id AS room, a.role_id, a.user_id, a.permission, a.allowed, r.level
       FROM channels c JOIN channel_access a ON a.channel_id = ${LIST_OF} LEFT JOIN roles r ON r.id = a.role_id
       WHERE c.is_dm = 0 AND ${MINE}
-    `).all(userId, userId);
+    `).all(...asMine(userId));
     for (const [room, inRoom] of Map.groupBy(lines, l => l.room)) {
       const byPerm = Map.groupBy(inRoom, l => l.permission);
       const ruled = (perm) => {
@@ -293,17 +296,11 @@ function rules(db) {
     return found;
   }
 
-  // Everything someone holds anywhere, server-wide and in single channels,
-  // for the app's menus.
-  function* getUserPermissions(userId) {
-    const perms = new Set(yield* getUserGlobalPermissions(userId));
-    for (const here of (yield* channelDifferences(userId)).values()) {
-      for (const [perm, allowed] of Object.entries(here)) if (allowed) perms.add(perm);
-    }
-    return [...perms];
-  }
-
   function* getUserRoles(userId) {
+    if (roles) return yield db.prepare(`
+      SELECT r.id, r.name, r.level, r.scope, r.color, r.color2, r.color_shimmer, NULL AS channel_id
+      FROM roles r WHERE r.id IN (${HELD}) ORDER BY r.level DESC, r.id
+    `).all();
     return yield db.prepare(`
       SELECT DISTINCT r.id, r.name, r.level, r.scope, r.color, r.color2, r.color_shimmer, ur.channel_id
       FROM roles r
@@ -318,10 +315,8 @@ function rules(db) {
   function* getUserUploadMb(userId) {
     const base = parseInt((yield db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get())?.value, 10) || 25;
     const row = yield db.prepare(`
-      SELECT MAX(r.max_upload_mb) AS cap FROM roles r
-      JOIN user_roles ur ON ur.role_id = r.id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL AND r.max_upload_mb IS NOT NULL
-    `).get(userId);
+      SELECT MAX(r.max_upload_mb) AS cap FROM roles r WHERE r.id IN (${HELD}) AND r.max_upload_mb IS NOT NULL
+    `).get(...asHeld(userId));
     return Math.max(base, parseInt(row?.cap, 10) || 0);
   }
 
@@ -356,9 +351,153 @@ function rules(db) {
   function* memberRefusal(user, channelId) { return yield* refusal(user, channelId, false); }
 
   return {
-    getChannelRoleChain, isOwner, isAdministrator, getUserEffectiveLevel, userHasPermission, explain, neutral, isDenied,
-    getUserPermissions, getUserGlobalPermissions, channelDifferences, getUserRoles, getUserUploadMb, roleGateAllows, openRefusal, memberRefusal
+    getChannelRoleChain, isOwner, isAdministrator, getUserEffectiveLevel, userHasPermission, explain, neutral,
+    getUserGlobalPermissions, channelDifferences, getUserRoles, getUserUploadMb, roleGateAllows, openRefusal, memberRefusal
   };
+}
+
+const inBoth = (a, b) => (a.includes('*') ? b : b.includes('*') ? a : a.filter(p => b.includes(p)));
+
+// For someone looking through other roles: what they may do themselves (own)
+// and what those roles may (seen), and only what both allow. The first
+// argument is the person, or their id.
+const TOGETHER = {
+  *isOwner() { return false; },
+  *isAdministrator(own, seen, id) { return (yield* own.isAdministrator(id)) && (yield* seen.isAdministrator(id)); },
+  *getUserEffectiveLevel(own, seen, id) { return Math.min(yield* own.getUserEffectiveLevel(id), yield* seen.getUserEffectiveLevel(id)); },
+  *explain(own, seen, ...asked) {
+    const answer = yield* own.explain(...asked);
+    return answer.allowed ? yield* seen.explain(...asked) : answer;
+  },
+  *neutral(own, seen, ...asked) {
+    const answer = yield* own.neutral(...asked);
+    return answer.allowed ? yield* seen.neutral(...asked) : answer;
+  },
+  *userHasPermission(own, seen, ...asked) { return (yield* own.userHasPermission(...asked)) && (yield* seen.userHasPermission(...asked)); },
+  *getUserGlobalPermissions(own, seen, id) { return inBoth(yield* own.getUserGlobalPermissions(id), yield* seen.getUserGlobalPermissions(id)); },
+  *channelDifferences(own, seen, id) {
+    const sides = [];
+    for (const side of [own, seen]) {
+      const held = yield* side.getUserGlobalPermissions(id), here = yield* side.channelDifferences(id);
+      const base = (perm) => held.includes('*') || CHANNEL_ONLY.includes(perm) || held.includes(perm);
+      sides.push({ here, base, may: (room, perm) => here.get(room)?.[perm] ?? base(perm) });
+    }
+    const found = new Map();
+    for (const room of new Set(sides.flatMap(s => [...s.here.keys()]))) {
+      const here = {};
+      for (const perm of new Set(sides.flatMap(s => Object.keys(s.here.get(room) || {})))) {
+        const may = sides.every(s => s.may(room, perm));
+        if (may !== sides.every(s => s.base(perm))) here[perm] = may;
+      }
+      if (Object.keys(here).length) found.set(room, here);
+    }
+    return found;
+  },
+  *getUserRoles(own, seen, id) { return yield* seen.getUserRoles(id); },
+  // The Owner could give themselves any role's limit.
+  *getUserUploadMb(own, seen, id) {
+    const mb = yield* seen.getUserUploadMb(id);
+    return (yield* own.isOwner(id)) ? mb : Math.min(mb, yield* own.getUserUploadMb(id));
+  },
+  // Asked for each channel of a list, which then leaves out what those roles
+  // don't see.
+  *roleGateAllows(own, seen, id, channel) {
+    return (yield* own.roleGateAllows(id, channel)) && (yield* seen.userHasPermission(id, 'see_channel', channel.id));
+  },
+  *openRefusal(own, seen, user, channelId) { return yield* bothRefuse(own, seen, 'openRefusal', user, channelId); },
+  *memberRefusal(own, seen, user, channelId) { return yield* bothRefuse(own, seen, 'memberRefusal', user, channelId); },
+};
+function* bothRefuse(own, seen, question, user, channelId) {
+  const why = yield* own[question]({ ...user, isAdmin: yield* own.isAdministrator(user.id) }, channelId);
+  return why || ((yield* seen.userHasPermission(user.id, 'see_channel', channelId)) ? null : NO_ACCESS);
+}
+
+function rules(db) {
+  const own = rulesFor(db);
+  const all = { ...own };
+  for (const [name, both] of Object.entries(TOGETHER)) {
+    all[name] = function* (who, ...rest) {
+      const roles = viewAs.rolesOf(who?.id ?? who);
+      return roles ? yield* both(own, rulesFor(db, roles), who, ...rest) : yield* own[name](who, ...rest);
+    };
+  }
+
+  // Everything someone holds anywhere, server-wide and in single channels,
+  // for the app's menus.
+  all.getUserPermissions = function* (userId) {
+    const perms = new Set(yield* all.getUserGlobalPermissions(userId));
+    for (const here of (yield* all.channelDifferences(userId)).values()) {
+      for (const [perm, allowed] of Object.entries(here)) if (allowed) perms.add(perm);
+    }
+    return [...perms];
+  };
+
+  // Whether someone may change what they wrote. That is writing again, so it
+  // also takes what writing there does: in the channel, or in a thread.
+  all.mayEditOwn = function* (userId, channelId, inThread = false) {
+    return (yield* all.userHasPermission(userId, 'edit_own_messages', channelId))
+      && (yield* all.userHasPermission(userId, inThread ? 'post_in_threads' : 'send_messages', channelId));
+  };
+
+  // Without View Message History someone reads only what was posted since they
+  // got into the channel: when that was, or null for no limit. A group DM
+  // always starts there, as its keys change with its members. For queries, see
+  // src/messageHistory.js.
+  all.historyStart = function* (userId, channelId) {
+    const ch = yield db.prepare('SELECT is_dm, is_group FROM channels WHERE id = ?').get(channelId);
+    if (ch && (ch.is_dm ? !ch.is_group : yield* all.userHasPermission(userId, 'view_history', channelId))) return null;
+    const mine = yield db.prepare('SELECT joined_at FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, userId);
+    return mine?.joined_at ?? NEVER;
+  };
+
+  // The same for every channel someone is in: a Map of channel id to the start,
+  // of the limited ones. held and differences are for who has them already.
+  all.historyStarts = function* (userId, held = null, differences = null) {
+    const perms = held || (yield* all.getUserGlobalPermissions(userId));
+    const anywhere = perms.includes('*') || perms.includes('view_history');
+    const here = differences || (yield* all.channelDifferences(userId));
+    const rows = yield db.prepare(`SELECT c.id, c.is_dm, c.is_group, cm.joined_at FROM channel_members cm
+      JOIN channels c ON c.id = cm.channel_id WHERE cm.user_id = ?`).all(userId);
+    return new Map(rows.filter(c => (c.is_dm ? c.is_group : !(here.get(c.id)?.view_history ?? anywhere)))
+      .map(c => [c.id, c.joined_at ?? NEVER]));
+  };
+
+  // Who someone can't act on for their rank, whatever permission they have:
+  // nobody acts on people of equal or higher rank, and the Owner on everyone.
+  // Null for who acts on nobody, without a rank or a permission that goes by
+  // it. The same rule as comparing getUserEffectiveLevel, for the app to not
+  // offer what would be refused. held is for who has their permissions already.
+  all.peopleAbove = function* (userId, held = null) {
+    const perms = held || (yield* all.getUserPermissions(userId));
+    const rank = perms.includes('*') || BY_RANK.some(p => perms.includes(p)) ? yield* all.getUserEffectiveLevel(userId) : 0;
+    if (!rank) return null;
+    const rows = yield db.prepare(`
+      SELECT ur.user_id AS id FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+      WHERE ur.channel_id IS NULL AND r.scope = 'server' AND r.level >= ?
+      UNION SELECT id FROM users WHERE is_admin = 1
+    `).all(rank);
+    return rows.map(r => r.id).filter(id => id !== userId);
+  };
+
+  // All the app is told about someone's roles. viewAs is set while they look
+  // through others: hidden is how many channels those see that this person
+  // doesn't, which stay closed to them.
+  all.roleState = function* (userId) {
+    const roles = viewAs.rolesOf(userId);
+    let hidden = 0;
+    if (roles) {
+      const seen = yield* rulesFor(db, roles).channelDifferences(userId);
+      for (const [room, here] of yield* own.channelDifferences(userId)) if (here.see_channel === false && (seen.get(room)?.see_channel ?? true)) hidden++;
+    }
+    return {
+      roles: yield* all.getUserRoles(userId), effectiveLevel: yield* all.getUserEffectiveLevel(userId),
+      isOwner: yield* all.isOwner(userId), isAdmin: yield* all.isAdministrator(userId),
+      permissions: yield* all.getUserPermissions(userId), globalPermissions: yield* all.getUserGlobalPermissions(userId),
+      above: yield* all.peopleAbove(userId),
+      viewAs: roles ? { hidden, rank: yield* own.getUserEffectiveLevel(userId) } : null,
+    };
+  };
+  return all;
 }
 
 const answer = (run) => (db) => Object.fromEntries(

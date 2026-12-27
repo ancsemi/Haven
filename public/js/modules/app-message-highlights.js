@@ -64,7 +64,7 @@ _setupMessageHighlights() {
 },
 
 _canHighlightMessages() {
-  return !!(this.user?.isAdmin || this._hasPerm?.('highlight_messages'));
+  return this._hasPermHere('highlight_messages');
 },
 
 // Called on every channel switch: the button is for channels, not DMs, and

@@ -14,13 +14,13 @@
 //     UTC unless asked otherwise.
 //
 // Anyone may count their own messages. Anyone else's, and the activity, take
-// what seeing a member's moderation history takes: kick, mute or ban
-// members, or View Audit Log.
+// what seeing a member's moderation history takes: timing out or banning
+// people, or View Audit Log.
 
 const stats = require('../messageStats');
 const { isInt } = require('./helpers');
 
-const STAFF_PERMS = ['kick_user', 'mute_user', 'ban_user', 'view_audit_log'];
+const STAFF_PERMS = ['mute_user', 'ban_user', 'view_audit_log'];
 
 module.exports = function register(socket, ctx) {
   const { db, userHasPermission, roleGateAllows } = ctx;

@@ -18,7 +18,7 @@ function open(held, { exceptions = [], auto = ['use_voice', 'use_tts'] } = {}) {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, is_guest INTEGER DEFAULT 0);
-    CREATE TABLE bans (user_id INTEGER);
+    CREATE TABLE bans (user_id INTEGER); CREATE VIEW active_bans AS SELECT * FROM bans;
     CREATE TABLE channels (id INTEGER PRIMARY KEY, parent_channel_id INTEGER, is_dm INTEGER DEFAULT 0, access_synced INTEGER DEFAULT 0);
     CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE roles (id INTEGER PRIMARY KEY, level INTEGER, scope TEXT DEFAULT 'server', auto_assign INTEGER DEFAULT 0);

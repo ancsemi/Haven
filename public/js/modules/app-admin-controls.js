@@ -1,4 +1,4 @@
-// Server Admin controls in Settings: kick, mute, ban and delete-user
+// Server Admin controls in Settings: remove, mute, ban and delete-user
 // confirmations, bans, banned IPs, deleted users, the member list, cleanup,
 // backups and restore, server updates, sign-ups, auto-mod,
 // tunnel, the server invite code, registration token, default and guest
@@ -24,7 +24,7 @@ _bindAdminModeration() {
     const scrubMessages = document.getElementById('admin-scrub-checkbox').checked;
     const scrubScope = document.getElementById('admin-scrub-scope').value;
 
-    if (action === 'kick') {
+    if (action === 'remove') {
       this.socket.emit('kick-user', { userId, reason, scrubMessages, scrubScope });
     } else if (action === 'ban') {
       const purgeCheckbox = document.getElementById('admin-purge-checkbox');
@@ -33,7 +33,9 @@ _bindAdminModeration() {
       const purgeMessage = purgeInput ? purgeInput.value.trim() : '';
       const banIpCheckbox = document.getElementById('admin-ban-ip-checkbox');
       const banIp = !!(banIpCheckbox && banIpCheckbox.checked);
-      this.socket.emit('ban-user', { userId, reason, scrubMessages, purgeMessages, purgeMessage, banIp });
+      const end = this._readBanLength(document.getElementById('admin-ban-length-group'));
+      if (!end) return;
+      this.socket.emit('ban-user', { userId, reason, scrubMessages, purgeMessages, purgeMessage, banIp, ...end });
     } else if (action === 'mute') {
       this.socket.emit('mute-user', { userId, reason, duration });
     } else if (action === 'delete-user') {
@@ -63,6 +65,8 @@ _bindAdminControls() {
   document.getElementById('bans-modal').addEventListener('click', (e) => {
     if (e.target === e.currentTarget) e.currentTarget.style.display = 'none';
   });
+
+  this._bindFreeUsername();
 
   // ── Banned IPs modal (v3.20.0) ─────────────────────
   const viewIpBansBtn = document.getElementById('view-ip-bans-btn');
@@ -832,7 +836,9 @@ _bindAdminControls() {
           ? `<span style="color:var(--text-secondary,#9498b3)">● ${t('settings.admin.invite_links.used')}</span>`
           : ic.is_expired
             ? `<span style="color:var(--danger,#e84a4a)">● ${t('settings.admin.invite_links.expired')}</span>`
-            : `<span style="color:var(--green,#43b581)">● ${t('settings.admin.invite_links.active')}</span>`;
+            : ic.waiting
+              ? `<span style="color:var(--text-secondary,#9498b3)" title="${t('settings.admin.invite_links.on_hold_hint')}">● ${t('settings.admin.invite_links.on_hold')}</span>`
+              : `<span style="color:var(--green,#43b581)">● ${t('settings.admin.invite_links.active')}</span>`;
       const link = `${origin}/?invite=${encodeURIComponent(ic.code)}`;
       const chCount = !ic.channels ? t('settings.admin.invite_links.channel_all') : t(ic.channels.length === 1
           ? 'settings.admin.invite_links.channel_one'

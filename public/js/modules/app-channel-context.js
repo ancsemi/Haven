@@ -318,6 +318,11 @@ _applyReactionLock() {
   const postBlocked = this._channelBlocksPosting(this.currentChannel);
   document.querySelectorAll('#messages :is([data-action="reply"], [data-action="quote"])').forEach(el => { el.hidden = postBlocked; });
   document.querySelectorAll('#messages [data-action="thread"]').forEach(el => { el.hidden = this._threadBlocksPosting(el.closest('[data-msg-id]')?.dataset.msgId); });
+  // Your roles can change while the messages are on screen.
+  document.querySelectorAll('#messages .msg-toolbar :is([data-action="edit"], [data-action="delete"]), #thread-messages :is([data-thread-action="edit"], [data-thread-action="delete"])').forEach(el => {
+    const author = Number(el.closest('[data-user-id]')?.dataset.userId);
+    el.hidden = !((el.dataset.action || el.dataset.threadAction) === 'edit' ? this._canEditMessage(author === this.user?.id, null, !!el.dataset.threadAction) : this._canDeleteMessage(author));
+  });
   const lockRoots = [
     document.getElementById('messages'),
     document.getElementById('thread-messages')

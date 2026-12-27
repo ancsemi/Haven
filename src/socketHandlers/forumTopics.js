@@ -49,7 +49,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       if (!isMod) {
         const refusal = topicAuthorRefusal({
           mute: muteNotice(yield getActiveMute(tx, user.id)),
-          mayEdit: yield perms.userHasPermission(user.id, 'edit_own_messages', channel.id),
+          mayEdit: yield perms.mayEditOwn(user.id, channel.id),
           archived: topic.is_archived,
         });
         if (refusal) return refuse(refusal);

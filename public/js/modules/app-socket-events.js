@@ -175,7 +175,7 @@ _listenFeatureEvents() {
       if (stillIn) {
         try { this.voice.leave(); } catch (err) { console.warn('[Voice] leave after removal failed', err); }
         this._showToast(
-          t('toasts.kicked_from_voice', { by: data.kickedBy || data.reason || t('toasts.a_moderator') }),
+          t('toasts.removed_from_voice', { by: data.kickedBy || data.reason || t('toasts.a_moderator') }),
           'error'
         );
       }
@@ -358,8 +358,7 @@ _listenMessageChanges() {
     document.getElementById('admin-controls').style.display = canCreate ? 'block' : 'none';
     // Same gate as login and roles-updated, so a moderator who changes their
     // display name keeps the Admin tab instead of losing it until reload.
-    const canModerate = this._canModerate();
-    document.getElementById('admin-mod-panel').style.display = (canModerate || this._hasAnyAdminSettingsAccess()) ? 'block' : 'none';
+    document.getElementById('admin-mod-panel').style.display = this._hasAnyAdminSettingsAccess() ? 'block' : 'none';
   });
 
   this.socket.on('user-renamed', (data) => {
@@ -761,13 +760,13 @@ _listenAdminAndPrefs() {
       const group = ch ? this._groupName(ch) : t('groups.default_name');
       this._showToast(data.reason ? t('groups.removed_reason', { group, reason: data.reason }) : t('groups.removed', { group }), 'error');
     } else {
-      // A kick is from one channel, not the server: name it when known.
+      // One channel, not the server: name it when known.
       const ch = this.channels?.find(c => c.code === data.channelCode);
       if (ch && ch.name) {
         const channel = ch.name;
-        this._showToast(data.reason ? t('toasts.kicked_from_channel_reason', { channel, reason: data.reason }) : t('toasts.kicked_from_channel', { channel }), 'error');
+        this._showToast(data.reason ? t('toasts.removed_from_channel_reason', { channel, reason: data.reason }) : t('toasts.removed_from_channel', { channel }), 'error');
       } else {
-        this._showToast(data.reason ? t('toasts.kicked_from_server_reason', { reason: data.reason }) : t('toasts.kicked_from_server'), 'error');
+        this._showToast(data.reason ? t('toasts.removed_from_some_channel_reason', { reason: data.reason }) : t('toasts.removed_from_some_channel'), 'error');
       }
     }
     if (this.currentChannel === data.channelCode) {
@@ -777,6 +776,8 @@ _listenAdminAndPrefs() {
   });
 
   this.socket.on('banned', (data) => {
+    // Their account is banned: the page about it shows why and until when.
+    if (data.account) return this._openBanPage();
     this._showToast(data.reason ? t('toasts.banned_from_server_reason', { reason: data.reason }) : t('toasts.banned_from_server'), 'error');
     setTimeout(() => {
       this._clearChannelCodeMap();

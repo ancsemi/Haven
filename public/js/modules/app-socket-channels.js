@@ -42,6 +42,16 @@ _listenChannelsAndMessages() {
     // saw when the DM had been deleted from the pop-out DM window.
     const openPiPCode = this._activeDMPip;
     this.channels = channels.map(c => c.is_group ? { ...c, dm_target: null } : c);
+    // A channel gives them something they had nowhere, and who they may use it
+    // on comes with it.
+    if (this.channels.some(c => Object.entries(c.access || {}).some(([perm, on]) => on && !this._hasPerm(perm)))) {
+      this.socket.emit('get-role-state', {}, (now) => {
+        if (!now?.permissions) return;
+        Object.assign(this.user, { permissions: now.permissions, above: now.above });
+        this._applyReactionLock();
+        if (this._lastOnlineUsers) this._renderOnlineUsers(this._lastOnlineUsers);
+      });
+    }
     // A DM that is gone from the fresh list must not stay open in the pop-out.
     if (openPiPCode && !this.channels.some(c => c.code === openPiPCode)) this._closeDMPiP?.();
     this._persistChannelCodeMap(channels);

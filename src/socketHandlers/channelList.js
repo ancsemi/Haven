@@ -4,12 +4,13 @@
 // get-channels uses the async list, which on SQLite is the same one.
 
 const { utcStamp } = require('./helpers');
-const { groupHistoryFloor, groupHistoryFloorAsync } = require('../groupHistory');
+const { since } = require('../messageHistory');
 const forumUnread = require('../forumUnread');
 const { unreadMentionsQuery } = require('../mentionFilter');
 const { latestByChannelSql } = require('../db/readPositions');
 const membership = require('../channelMembership');
 const { LIST_OF } = require('../access');
+const viewAs = require('../viewAs');
 const { CHANNEL_ONLY } = require('../permissionRules');
 const createPermissions = require('./permissions');
 const createAsyncPermissions = require('./asyncPermissions');
@@ -50,7 +51,7 @@ function answersFor(isAdmin, serverWide, differences, isGuest) {
       ch.canReplyInThreads = can('post_in_threads', ch);
       ch.canStartThreads = can('create_threads', ch);
       if (ch.read_only === 1) ch.canOverrideReadOnly = ch.canSend; // what older apps read
-      if (ch.is_private) ch.canInvitePrivate = can('kick_user', ch) || can('manage_access', ch);
+      if (ch.is_private) ch.canInvitePrivate = can('manage_access', ch);
       ch.canManageSettings = can('manage_channel_settings', ch);
       ch.canManageSubs = can('manage_sub_channels', ch);
       ch.canManageAccess = can('manage_access', ch);
@@ -86,14 +87,20 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     return channels;
   }
 
+  // An administrator who is viewing the server as a role starts from their own
+  // list, which is then cut down to what that role sees.
+  const startsFromAll = (userId, permissions) => !!viewAs.rolesOf(userId) && viewAs.asThemselves(() => permissions.isAdministrator(userId));
+
   // ── getEnrichedChannels ─────────────────────────────────
   // `shared` (optional) carries per-channel answers that are the same for
   // every viewer, so a broadcast to thousands of people works them out once.
   function getEnrichedChannels(userId, isAdmin, joinRooms, shared = null, withMentions = false) {
     const guest = !!db.prepare(isGuest).get(userId)?.is_guest;
-    const rows = getChannelRows(userId, isAdmin, guest);
+    const rows = getChannelRows(userId, isAdmin || startsFromAll(userId, rules), guest);
     const serverWide = rules.getUserGlobalPermissions(userId);
-    const answers = answersFor(isAdmin, serverWide, rules.channelDifferences(userId), guest);
+    const differences = rules.channelDifferences(userId);
+    const answers = answersFor(isAdmin, serverWide, differences, guest);
+    const starts = rules.historyStarts(userId, serverWide, differences);
     const channels = rows.filter(answers.sees);
     const openedBy = shared?.openedBy || rolesByChannel(db.prepare(OPENED_BY).all());
     if (shared) shared.openedBy = openedBy;
@@ -120,11 +127,10 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
       if (shared) channelIds.forEach(id => { latestMap[id] = shared.latest.get(id) || 0; });
 
       const mentionQ = withMentions ? unreadMentionsQuery(userId, db.prepare('SELECT username FROM users WHERE id = ?').get(userId)?.username) : null;
-      // Prepared once, not once per unread channel.
-      const mentionStmt = mentionQ ? db.prepare(mentionQ.sql) : null;
       channels.forEach(ch => {
-        // A group DM member's count starts where their history does.
-        const lastRead = Math.max(readMap[ch.id] || 0, groupHistoryFloor(db, ch, userId));
+        // Counts start where someone's history does.
+        const start = starts.get(ch.id), read = since(db, start);
+        const lastRead = readMap[ch.id] || 0;
         const latestId = latestMap[ch.id] || 0;
         ch.latestMessageId = latestId;
         if (latestId > lastRead) {
@@ -140,18 +146,18 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
             // to no account, and NULL != ? is never true, so they never
             // counted (#5771). A group DM's "joined" / "left" lines are not
             // new messages.
-            "SELECT COUNT(*) as cnt FROM (SELECT 1 FROM messages WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id != ?) AND thread_id IS NULL AND COALESCE(type, 'user') != 'notice' LIMIT 1000)"
-          ).get(ch.id, lastRead, userId);
+            `SELECT COUNT(*) as cnt FROM (SELECT 1 FROM messages m WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id != ?) AND thread_id IS NULL AND COALESCE(type, 'user') != 'notice'${read.sql} LIMIT 1000)`
+          ).get(ch.id, lastRead, userId, ...read.params);
           ch.unreadCount = countRow ? countRow.cnt : 0;
         } else {
           ch.unreadCount = 0;
         }
-        if (mentionQ && ch.unreadCount && !ch.is_dm) { const ids = mentionQ.pick(mentionStmt.all(...mentionQ.params(ch.id, lastRead))); if (ids.length) ch.unreadMentionIds = ids; }
+        if (mentionQ && ch.unreadCount && !ch.is_dm) { const ids = mentionQ.pick(db.prepare(mentionQ.sql(read)).all(...mentionQ.params(ch.id, lastRead, read))); if (ids.length) ch.unreadMentionIds = ids; }
         // A forum's replies are not counted above, so it reports its unread
         // topics separately for the sidebar dot.
         if (ch.is_forum) {
           try {
-            ch.forumUnread = forumUnread.countCached(db, userId, ch.id);
+            ch.forumUnread = forumUnread.countCached(db, userId, ch.id, start);
           } catch (err) {
             console.warn('[forum-unread] count failed:', err.message);
             ch.forumUnread = 0;
@@ -225,8 +231,11 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
       return channels;
     }
     const channels = await driver.prepare(MINE).all(userId);
-    if (!channels.length && !guest && (await membership.start(driver, userId)).length) return driver.prepare(MINE).all(userId);
-    return channels;
+    if (channels.length || guest) return channels;
+    // Read again even when nothing was left to do: another window of theirs
+    // may have done it since.
+    await membership.start(driver, userId);
+    return driver.prepare(MINE).all(userId);
   }
 
   async function getEnrichedChannelsAsync(userId, isAdmin, joinRooms, shared = null, withMentions = false) {
@@ -237,9 +246,11 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     if (!driver || driver.kind === 'sqlite') return getEnrichedChannels(userId, isAdmin, joinRooms, shared, withMentions);
     const asyncPermissions = createAsyncPermissions(driver);
     const guest = !!(await driver.prepare(isGuest).get(userId))?.is_guest;
-    const rows = await getChannelRowsAsync(userId, isAdmin, guest, driver);
+    const rows = await getChannelRowsAsync(userId, isAdmin || await startsFromAll(userId, asyncPermissions), guest, driver);
     const serverWide = await asyncPermissions.getUserGlobalPermissions(userId);
-    const answers = answersFor(isAdmin, serverWide, await asyncPermissions.channelDifferences(userId), guest);
+    const differences = await asyncPermissions.channelDifferences(userId);
+    const answers = answersFor(isAdmin, serverWide, differences, guest);
+    const starts = await asyncPermissions.historyStarts(userId, serverWide, differences);
     const channels = rows.filter(answers.sees);
     const openedBy = shared?.openedBy || rolesByChannel(await driver.prepare(OPENED_BY).all());
     if (shared) shared.openedBy = openedBy;
@@ -267,8 +278,9 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
 
       const mentionQ = withMentions ? unreadMentionsQuery(userId, (await driver.prepare('SELECT username FROM users WHERE id = ?').get(userId))?.username) : null;
       for (const ch of channels) {
-        // A group DM member's count starts where their history does.
-        const lastRead = Math.max(readMap[ch.id] || 0, await groupHistoryFloorAsync(driver, ch, userId));
+        // Counts start where someone's history does.
+        const start = starts.get(ch.id), read = since(driver, start);
+        const lastRead = readMap[ch.id] || 0;
         const latestId = latestMap[ch.id] || 0;
         ch.latestMessageId = latestId;
         if (latestId > lastRead) {
@@ -284,18 +296,18 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
             // to no account, and NULL != ? is never true, so they never
             // counted (#5771). A group DM's "joined" / "left" lines are not
             // new messages.
-            "SELECT COUNT(*) as cnt FROM (SELECT 1 FROM messages WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id != ?) AND thread_id IS NULL AND COALESCE(type, 'user') != 'notice' LIMIT 1000) AS unread_messages"
-          ).get(ch.id, lastRead, userId);
+            `SELECT COUNT(*) as cnt FROM (SELECT 1 FROM messages m WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id != ?) AND thread_id IS NULL AND COALESCE(type, 'user') != 'notice'${read.sql} LIMIT 1000) AS unread_messages`
+          ).get(ch.id, lastRead, userId, ...read.params);
           ch.unreadCount = countRow ? countRow.cnt : 0;
         } else {
           ch.unreadCount = 0;
         }
-        if (mentionQ && ch.unreadCount && !ch.is_dm) { const ids = mentionQ.pick(await driver.prepare(mentionQ.sql).all(...mentionQ.params(ch.id, lastRead))); if (ids.length) ch.unreadMentionIds = ids; }
+        if (mentionQ && ch.unreadCount && !ch.is_dm) { const ids = mentionQ.pick(await driver.prepare(mentionQ.sql(read)).all(...mentionQ.params(ch.id, lastRead, read))); if (ids.length) ch.unreadMentionIds = ids; }
         // A forum's replies are not counted above, so it reports its unread
         // topics separately for the sidebar dot.
         if (ch.is_forum) {
           try {
-            ch.forumUnread = await forumUnread.countAsync(db, userId, ch.id);
+            ch.forumUnread = await forumUnread.countAsync(db, userId, ch.id, start);
           } catch (err) {
             console.warn('[forum-unread] count failed:', err.message);
             ch.forumUnread = 0;

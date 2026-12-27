@@ -185,7 +185,7 @@ _bindPeople() {
     const userItem = e.target.closest('.user-item');
     if (!userItem) return;
     const userId = parseInt(userItem.dataset.userId);
-    if (isNaN(userId) || (userId === this.user.id && !this.user.isAdmin)) return;
+    if (isNaN(userId) || (userId === this.user.id && !this.user.isOwner)) return;
     e.preventDefault();
     this._showUserContextMenu(e, userId);
   });

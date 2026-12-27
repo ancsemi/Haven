@@ -508,7 +508,7 @@ _showMessageContextMenu(e, msgEl) {
 _toolbarMenuItems(bar) {
   const order = ['edit', 'reply', 'quote', 'pin', 'unpin', 'react', 'thread', 'copy-link', 'archive', 'unarchive', 'nsfw', 'unnsfw', 'delete'];
   const act = (b) => b.dataset.action || b.dataset.threadAction, rank = (b) => order.indexOf(act(b)), group = (b) => act(b) === 'delete' ? 2 : rank(b) < order.indexOf('react') ? 0 : 1;
-  const tools = [...bar.querySelectorAll('[data-action], [data-thread-action]')].sort((a, b) => rank(a) - rank(b));
+  const tools = [...bar.querySelectorAll(':is([data-action], [data-thread-action]):not([hidden])')].sort((a, b) => rank(a) - rank(b));
   return tools.map((b, i) => `${i && group(b) !== group(tools[i - 1]) ? '<hr class="channel-ctx-sep">' : ''}<button class="channel-ctx-item${act(b) === 'delete' ? ' danger' : ''}" data-action="${act(b)}">${this._escapeHtml(b.querySelector('.tb-icon-emoji')?.textContent || '')} <span>${this._escapeHtml(b.title || b.getAttribute('aria-label') || act(b))}</span></button>`);
 },
 
@@ -522,7 +522,7 @@ _channelMenuItems(msgEl, msgId) {
   const canArchive   = !!(this.user?.isAdmin || this._hasPermHere('archive_messages'));
   const canShareLink = !isDm && !!this._canShareChannelLink?.(this.currentChannel);
   const postBlocked = !isDm && !!this._channelBlocksPosting?.(this.currentChannel);
-  const canDelete    = isOwn || this._canDeleteOthers();
+  const canDelete    = this._canDeleteMessage(msgEl.dataset.userId);
   // Retroactive tag editing (#tagging phase 3): only on non-DM messages that
   // carry an upload. Your own always; anyone else's needs manage_tags.
   const hasAttachment = (this._getMessageAttachments?.(msgId) || []).length > 0;
@@ -536,7 +536,7 @@ _channelMenuItems(msgEl, msgId) {
   // stay behaviourally identical.
   const items = [];
   // First group (as originally defined)
-  if (isOwn && !isArchived) items.push(`<button class="channel-ctx-item" data-action="edit">✏️ <span>${t('msg_toolbar.edit')}</span></button>`);
+  if (this._canEditMessage(isOwn, null, msgEl.classList.contains('thread-message')) && !isArchived) items.push(`<button class="channel-ctx-item" data-action="edit">✏️ <span>${t('msg_toolbar.edit')}</span></button>`);
   if (!postBlocked) items.push(`<button class="channel-ctx-item" data-action="reply">↩️ <span>${t('msg_toolbar.reply')}</span></button>`, `<button class="channel-ctx-item" data-action="quote">💬 <span>${t('msg_toolbar.quote')}</span></button>`);
   if (canPin) {
     items.push(isPinned
@@ -545,7 +545,7 @@ _channelMenuItems(msgEl, msgId) {
   }
   // Separator, then the rest of the hover-toolbar actions
   items.push('<hr class="channel-ctx-sep">');
-  items.push(`<button class="channel-ctx-item" data-action="react">😀 <span>${t('msg_toolbar.react')}</span></button>`);
+  if (isDm || this._channelAllowsReactions()) items.push(`<button class="channel-ctx-item" data-action="react">😀 <span>${t('msg_toolbar.react')}</span></button>`);
   if (!isDm && !this._threadBlocksPosting(msgId)) items.push(`<button class="channel-ctx-item" data-action="thread">🧵 <span>${t('msg_toolbar.thread')}</span></button>`);
   if (canShareLink) items.push(`<button class="channel-ctx-item" data-action="copy-link">🔗 <span>${t('msg_toolbar.copy_link')}</span></button>`);
   if (canArchive) {
@@ -558,17 +558,17 @@ _channelMenuItems(msgEl, msgId) {
                           !!(this.user?.isAdmin || this._hasPerm('manage_roles') || this._hasPerm('promote_user'));
   if (canEditRoleMenu) items.push(`<button class="channel-ctx-item" data-action="edit-role-menu">🎭 <span>${t('settings.admin.role_menu.edit')}</span></button>`);
   if (canEditTags) items.push(`<button class="channel-ctx-item" data-action="edit-tags">🏷️ <span>${t('tags.edit')}</span></button>`);
-  if (this._canSetMessageNsfw?.(msgEl, isDm)) items.push(this._messageNsfwMenuHtml(msgEl.dataset.nsfw === '1'));
+  if (this._canSetMessageNsfw?.(msgEl)) items.push(this._messageNsfwMenuHtml(msgEl.dataset.nsfw === '1'));
   // Picking messages to move or put in a thread, starting with this one. The
   // header's Select button is hidden on phones, so this is their way in.
   if (!isDm && this._hasPermHere('move_messages')) items.push(`<button class="channel-ctx-item" data-action="select-messages">☑️ <span>${t('header.select_messages_to_move')}</span></button>`);
   // Official message: mark your own; take the mark off your own, or anyone's
-  // you could delete.
+  // with Delete Any Message.
   const isHighlighted = msgEl.dataset.highlighted === '1';
   const isPlainOwn = isOwn && !msgEl.dataset.personaId && !msgEl.classList.contains('webhook-message');
   if (!isDm && !isHighlighted && isPlainOwn && this._canHighlightMessages?.()) {
     items.push(`<button class="channel-ctx-item" data-action="highlight-on">📣 <span>${t('msg_toolbar.highlight_on')}</span></button>`);
-  } else if (!isDm && isHighlighted && (isOwn || canDelete)) {
+  } else if (!isDm && isHighlighted && this._canMarkMessage(isOwn)) {
     items.push(`<button class="channel-ctx-item" data-action="highlight-off">📣 <span>${t('msg_toolbar.highlight_off')}</span></button>`);
   }
   // Separator right above Delete. A protected message has no Delete: nobody

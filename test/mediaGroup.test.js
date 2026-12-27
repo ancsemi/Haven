@@ -71,3 +71,10 @@ test('refusal names the rule that was broken', () => {
   assert.equal(mg.refusal(eleven, { maxChars: 2000, forumTopic: true }), null);
   assert.match(mg.refusal([pic(1), pic(2), pic(3), pic(4)].join('\n'), { maxChars: 2000, maxAttachments: '3' }), /max 3/);
 });
+
+test('what takes being allowed to upload: files, not stickers, nor what was there before an edit', () => {
+  const file = '[file:a.pdf](/uploads/a.pdf|1 KB)';
+  assert.deepEqual(mg.uploadedFiles(`hi\n${pic(1)}\n${file}\n/uploads/stickers/wave.png`), [pic(1), file]);
+  assert.deepEqual(mg.uploadedFiles(`new words\nspoiler-img:${pic(1)}`, `old words\n${pic(1)}`), []);
+  assert.deepEqual(mg.uploadedFiles(pic(2), pic(1)), [pic(2)], 'another file in its place is a new one');
+});

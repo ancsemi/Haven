@@ -201,7 +201,7 @@ _bindMessageClicks() {
     const authorTrigger = e.target.closest('.message-author, .message-avatar, .message-avatar-img, .thread-msg-author, .thread-msg-avatar:not(.thread-msg-compact-spacer)');
     if (authorTrigger && !e.target.closest('.msg-toolbar, .thread-msg-toolbar')) {
       const userId = parseInt(msgEl.dataset.userId);
-      if (!isNaN(userId) && (userId !== this.user.id || this.user.isAdmin)) {
+      if (!isNaN(userId) && (userId !== this.user.id || this.user.isOwner)) {
         e.preventDefault();
         this._showUserContextMenu(e, userId, msgEl.dataset.username);
         return;

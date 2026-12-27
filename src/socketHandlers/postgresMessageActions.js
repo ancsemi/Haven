@@ -108,7 +108,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
       if (message.type && message.type !== 'user') throw new Error('This message cannot be edited');
       if (message.user_id !== user.id) throw new Error('You can only edit your own messages');
       if (message.is_archived) throw new Error('This message is protected. Unprotect it first.');
-      if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'edit_own_messages', channel.id)) {
+      if (!user.isAdmin && !await permissions.mayEditOwn(user.id, channel.id, !!message.thread_id)) {
         throw new Error("You don't have permission to edit messages");
       }
 
@@ -192,9 +192,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
       }
       const own = message.user_id === user.id;
       if (own && !user.isAdmin) {
-        // Owners can delete by default. Only an explicit deny in this
-        // channel's role chain (or a server-wide deny) takes that away.
-        if (await permissions.isDenied(user.id, 'delete_own_messages', channel.id)) throw new Error("You don't have permission to delete messages");
+        if (!await permissions.userHasPermission(user.id, 'delete_own_messages', channel.id)) throw new Error("You don't have permission to delete messages");
       } else if (!own) {
         let allowed = !channel.is_dm && (user.isAdmin || await permissions.userHasPermission(user.id, 'delete_message', channel.id));
         if (!allowed && !channel.is_dm && await permissions.userHasPermission(user.id, 'delete_lower_messages', channel.id)) {
@@ -269,7 +267,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
     if (!/^[a-f0-9]{8}$/i.test(code)) return;
     const pins = await db.withTransaction(async tx => {
       const target = await lockChannel(tx, socket.user, code, null, { requireMember: true });
-      if (target) return listPins(tx, target.channel.id, 0);
+      if (target) return listPins(tx, target.channel.id, await createPermissions(tx).historyStart(socket.user.id, target.channel.id));
     });
     if (pins) socket.emit('pinned-messages', { channelCode: code, pins: formatPins(pins) });
   }

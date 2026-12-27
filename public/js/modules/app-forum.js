@@ -385,7 +385,7 @@ _createForumTopicEl(msg) {
         <span class="forum-topic-replies" data-thread-parent="${msg.id}">${this._forumBlogRepliesLabel?.(msg) || (count ? `💬 ${t('forum.replies', { count })}` : t('thread_runtime.reply_to_topic'))}</span>
         ${this._forumVotesHtml ? this._forumVotesHtml(msg) : ''}
         <span class="forum-topic-when" title="${this._fmtDateTime(when)}">${this._forumAgo(when)}</span>
-        ${canEdit || this._forumIsCohost(msg) ? `<span class="forum-topic-actions">${this._forumCanSetClosed(msg) ? this._forumCloseButtonHtml(msg) : ''}<button type="button" class="forum-topic-edit" title="${t('forum.edit_post')}">✎</button></span>` : ''}
+        ${canEdit || this._forumMayCohost(msg) ? `<span class="forum-topic-actions">${this._forumCanSetClosed(msg) ? this._forumCloseButtonHtml(msg) : ''}<button type="button" class="forum-topic-edit" title="${t('forum.edit_post')}">✎</button></span>` : ''}
       </div>
     </div>`;
   this._forumBindVotes?.(el, msg);
@@ -421,7 +421,7 @@ _createForumTopicEl(msg) {
 // The label says what a click does; the Closed tag beside the title says
 // what the topic is now.
 _forumCanEditTopic(msg) {
-  return !!(this.user && msg && (msg.user_id === this.user.id || this.user.isAdmin || this._hasPermHere?.('delete_message')));
+  return !!(this.user && msg && (this._canEditMessage(msg.user_id === this.user.id) || this._hasPermHere('delete_message')));
 },
 
 // Everyone who may edit a topic may close it, but only a moderator reopens
@@ -447,16 +447,15 @@ _forumSetClosed(msg, closed) {
 _showForumTopicContextMenu(e, msg) {
   this._hideMessageContextMenu?.();
   const msgId = msg.id;
-  const isOwn = !!(this.user && msg.user_id === this.user.id);
-  const canEdit = !!(this.user && (isOwn || this.user.isAdmin || this._hasPermHere?.('delete_message')));
+  const canEdit = this._forumCanEditTopic(msg);
   const canPin = !!(this.user?.isAdmin || this._hasPermHere('pin_message'));
   const canArchive = !!(this.user?.isAdmin || this._hasPermHere('archive_messages'));
   const canShareLink = !!this._canShareChannelLink?.(this.currentChannel);
-  const canDelete = !!(isOwn || this._canDeleteOthers?.());
+  const canDelete = this._canDeleteMessage(msg.user_id);
   const item = (action, icon, label, cls = '') => `<button class="channel-ctx-item${cls}" data-action="${action}">${icon} <span>${label}</span></button>`;
   const items = [item('open', '🗂️', t('forum.open_topic'))];
   items.push(msg.thread && msg.thread.muted ? item('unmute-topic', '🔔', t('forum.unmute_topic')) : item('mute-topic', '🔕', t('forum.mute_topic')));
-  if (canEdit || this._forumIsCohost(msg)) items.push(item('edit', '✏️', t('forum.edit_post')));
+  if (canEdit || this._forumMayCohost(msg)) items.push(item('edit', '✏️', t('forum.edit_post')));
   if (this._forumIsCohost(msg)) items.push(item('leave-cohost', '👋', t('forum.cohost_leave')));
   if (canPin) items.push(msg.pinned ? item('unpin', '📌', t('msg_toolbar.unpin')) : item('pin', '📌', t('msg_toolbar.pin')));
   if (this._forumCanSetClosed(msg)) items.push(msg.closed ? item('reopen', '🔓', t('forum.reopen_topic')) : item('close', '🔒', t('forum.close_topic')));
@@ -739,20 +738,20 @@ _openForumComposer(existing = null, draft = null) {
   // ordinary edit path, so it gets the same checks as any message (#5650).
   // So can the co-hosts the author picked (#6042).
   const mine = !!(existing && this.user && existing.user_id === this.user.id);
-  const canEditBody = mine || !!(existing && this._forumIsCohost(existing));
+  const canEditBody = this._canEditMessage(mine) || !!(existing && this._forumMayCohost(existing));
   const canClose = !!(existing && this._forumCanEditTopic(existing));
   const maxChars = parseInt(this.serverSettings?.max_message_chars) || 2000;
   // Pictures and files go into the body where the cursor is, each on a line
   // of its own, so a post can be text with pictures between it (#5689, #5690).
   // The pictures in the body show under it, the thumbnail marked, so a bare
   // /uploads/ line does not leave the poster guessing what the card will show.
-  const attachRow = `<div class="forum-attach-row"><button type="button" class="btn-sm forum-attach-btn" id="forum-post-attach">📎 ${t('forum.attach_file')}</button><input type="file" id="forum-post-file" multiple hidden><small class="settings-hint">${t('forum.attach_hint_inline')}</small></div><div class="forum-thumb-preview" id="forum-post-thumbs"></div>`;
+  const attachRow = `${this._uploadRefusal(code) ? '' : `<div class="forum-attach-row"><button type="button" class="btn-sm forum-attach-btn" id="forum-post-attach">📎 ${t('forum.attach_file')}</button><input type="file" id="forum-post-file" multiple hidden><small class="settings-hint">${t('forum.attach_hint_inline')}</small></div>`}<div class="forum-thumb-preview" id="forum-post-thumbs"></div>`;
   const bodyField = !existing
     ? `<label class="forum-field"><span>${t('forum.body')}</span><textarea id="forum-post-body" rows="6" placeholder="${t('forum.body_placeholder')}">${draft ? this._escapeHtml(draft.body || '') : ''}</textarea></label>${attachRow}`
     : (canEditBody ? `<label class="forum-field"><span>${t('forum.body')}</span><textarea id="forum-post-body" rows="6" maxlength="${maxChars}">${this._escapeHtml(existing.content || '')}</textarea></label>${attachRow}` : '');
   // Deleting a topic from here too: a gallery card is nearly all picture, and
   // right-clicking the picture gets the image menu, not the topic's (#5690).
-  const canDelete = !!(existing && this.user && (existing.user_id === this.user.id || this._canDeleteOthers?.()));
+  const canDelete = !!existing && this._canDeleteMessage(existing.user_id);
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.id = 'forum-post-modal';
@@ -782,7 +781,7 @@ _openForumComposer(existing = null, draft = null) {
     c.classList.toggle('active', picked.has(name));
     keep();
   }));
-  const saveCohosts = mine ? this._forumCohostField(overlay, existing) : null;
+  const saveCohosts = this._canEditMessage(mine) ? this._forumCohostField(overlay, existing) : null;
   const bodyInput = overlay.querySelector('#forum-post-body');
   if (bodyInput) {
     const fileInput = overlay.querySelector('#forum-post-file');
@@ -791,7 +790,7 @@ _openForumComposer(existing = null, draft = null) {
     bodyInput.addEventListener('input', paintThumbs);
     paintThumbs();
     overlay.querySelector('#forum-post-attach')?.addEventListener('click', () => fileInput.click());
-    fileInput.addEventListener('change', () => { this._forumUploadIntoBody(fileInput.files, bodyInput, code); fileInput.value = ''; });
+    fileInput?.addEventListener('change', () => { this._forumUploadIntoBody(fileInput.files, bodyInput, code); fileInput.value = ''; });
     bodyInput.addEventListener('paste', (e) => {
       if (this._pasteIsLinkWithPreview(e)) return;
       const files = Array.from(e.clipboardData?.items || []).filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean);
@@ -921,8 +920,8 @@ _forumQueueBlogParts(code, parts) {
 async _forumUploadIntoBody(fileList, textarea, code) {
   const files = Array.from(fileList || []);
   if (!files.length || !textarea) return;
-  const ch = this.channels?.find(c => c.code === code);
-  if (ch && ch.media_enabled === 0) { this._showToast(t('media.uploads_disabled'), 'error'); return; }
+  const refusal = this._uploadRefusal(code);
+  if (refusal) { this._showToast(refusal, 'error'); return; }
   const maxMb = this._uploadCapMb();
   const busy = (d) => { textarea.dataset.uploading = String(Math.max(0, (Number(textarea.dataset.uploading) || 0) + d)); };
   for (const file of files) {

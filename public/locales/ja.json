@@ -63,7 +63,6 @@
         "cancelled": "サインインがキャンセルされました。",
         "disabled": "このサーバーでは SSO が有効になっていません。",
         "no_account": "このサインインに紐づく Haven アカウントがなく、このサーバーはアカウントを自動作成しません。",
-        "banned": "そのアカウントはこのサーバーから BAN されています。",
         "expired": "サインインに時間がかかりすぎました。もう一度お試しください。",
         "provider_unreachable": "SSO プロバイダーに接続できませんでした。管理者にサーバー設定の確認を依頼してください。",
         "failed": "SSO サインインに失敗しました。もう一度お試しください。"
@@ -356,11 +355,6 @@
     "a_moderator": "モデレーター",
     "ban_appeal_received": "{{username}} が BAN の異議申し立てを送信しました",
     "banned_user": "BAN されたユーザー",
-    "kicked_from_voice": "{{by}} によってボイスからキックされました",
-    "kicked_from_server": "キックされました",
-    "kicked_from_server_reason": "キックされました：{{reason}}",
-    "kicked_from_channel": "#{{channel}} からキックされました",
-    "kicked_from_channel_reason": "#{{channel}} からキックされました：{{reason}}",
     "banned_from_server": "BAN されました",
     "banned_from_server_reason": "BAN されました：{{reason}}",
     "muted": "{{duration}}分間ミュートされました",
@@ -541,7 +535,6 @@
     "undeafen": "スピーカーミュート解除",
     "screen_share": "画面を共有",
     "stop_share": "共有を停止",
-    "kicked_user": "{{user}} をボイスからキックしました",
     "full": "ボイスが満員です（{{current}}/{{max}}）",
     "disabled": "このチャンネルではボイスが無効です",
     "screen_share_disabled": "このチャンネルでは画面共有が無効です",
@@ -754,7 +747,6 @@
   "permissions": {
     "errors": {
       "no_create_channels": "チャンネルを作成する権限がありません",
-      "no_kick": "ユーザーをキックする権限がありません",
       "no_ban": "ユーザーを BAN する権限がありません",
       "no_mute": "ユーザーをミュートする権限がありません",
       "no_edit_messages": "メッセージを編集する権限がありません",
@@ -766,7 +758,6 @@
     "delete_message": "すべてのメッセージを削除",
     "pin_message": "メッセージをピン留め",
     "archive_messages": "メッセージを保護",
-    "kick_user": "ユーザーをキック",
     "mute_user": "ユーザーをミュート",
     "ban_user": "ユーザーをBAN",
     "rename_channel": "チャンネル名を変更",
@@ -1002,7 +993,6 @@
     "gear_menu": {
       "assign_role": "ロールを付与",
       "add_to_channel": "チャンネルに追加",
-      "kick": "キック",
       "mute": "ミュート",
       "unmute": "ミュート解除",
       "ban": "BAN",
@@ -1017,8 +1007,6 @@
       "unmute": "ミュート解除",
       "deafen": "スピーカーミュート",
       "undeafen": "スピーカーミュート解除",
-      "voice_kick": "ボイスからキック",
-      "voice_kick_title": "ボイスチャンネルから退出させる",
       "mute_hint": "ミュート = 相手の声が聞こえなくなります",
       "deafen_hint": "スピーカーミュート = 相手にあなたの声が聞こえなくなります"
     },
@@ -1938,14 +1926,10 @@
       "scope_label": "範囲",
       "scope_channel": "このチャンネルのみ",
       "scope_server": "サーバー全体",
-      "label_kick": "キック",
       "label_ban": "BAN",
       "label_mute": "ミュート",
       "label_delete_user": "ユーザーを削除",
-      "desc_kick": "このユーザーは現在のチャンネルから削除されます。",
-      "desc_ban": "このユーザーは BAN が解除されるまで永久に BAN されます。",
-      "desc_mute": "このユーザーは指定した期間、メッセージを送信できなくなります。",
-      "desc_delete_user": "このユーザーのアカウントを完全に削除し、ユーザー名を解放します。"
+      "desc_mute": "このユーザーは指定した期間、メッセージを送信できなくなります。"
     },
     "organize": {
       "title": "整理",

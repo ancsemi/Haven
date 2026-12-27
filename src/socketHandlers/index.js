@@ -47,10 +47,16 @@ const {
   registerBotVoiceSocket
 } = require('../botVoice');
 const { creatorCanReachChannel } = require('../botAccess');
+const viewAs = require('../viewAs');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
 const protectedMessages = require('../protectedMessages');
 const { ipBanRefusal, isStaff } = require('../ipBanGuard');
+const bans = require('../bans');
+const { createMemberBan } = require('../memberBan');
+const { memberRules } = require('./channelAccess');
+const { createAccountDeletion } = require('../accountDeletion');
+const { runSync, transactionSteps } = require('../db/transactionSteps');
 
 const { createActivity } = require('../activity');
 const createDmCalls = require('../dmCalls');
@@ -101,6 +107,7 @@ const registerAuditStream = require('./auditStream');
 const { createAuditStream } = require('../auditStream');
 const registerMessageLog = require('./messageLog');
 const registerMessageStats = require('./messageStats');
+const { registerViewAs } = require('./viewAs');
 const { createMessageLog } = require('../messageLog');
 const { createAuditEvents } = require('../auditEvents');
 const createLiveAccess = require('./liveAccess');
@@ -144,16 +151,16 @@ function setupSocketHandlers(io, db, opts = {}) {
           const { normalizeIp, ipMatches } = require('../clientIp');
           const norm = normalizeIp(ip);
           if (!norm) return false;
-          return db.prepare('SELECT ip FROM ip_bans').all()
+          return db.prepare('SELECT ip FROM active_ip_bans').all()
             .some(r => r.ip && (r.ip.includes('/') ? ipMatches(norm, r.ip) : normalizeIp(r.ip) === norm));
         } catch { return false; }
       };
 
   // ── Permission helpers (shared across all connections) ───
   const {
-    getChannelRoleChain, getUserEffectiveLevel, isOwner, isAdministrator, isDenied, neutral, openRefusal, memberRefusal,
+    getChannelRoleChain, getUserEffectiveLevel, isOwner, isAdministrator, neutral, openRefusal, memberRefusal, historyStart, historyStarts, peopleAbove, mayEditOwn,
     userHasPermission, getUserPermissions, getUserGlobalPermissions, getUserRoles, getUserHighestRole, getUserAllRoles,
-    roleGateAllows, getUserUploadMb
+    roleGateAllows, getUserUploadMb, roleState
   } = createPermissions(db);
 
   // Bot accounts that follow the audit log live (src/auditStream.js).
@@ -229,7 +236,7 @@ function setupSocketHandlers(io, db, opts = {}) {
         if (s.user && s.user.id === userId) {
           status = s.user.status || 'online';
           username = s.user.displayName || s.user.username;
-          isAdmin = !!s.user.isAdmin;
+          isAdmin = viewAs.asThemselves(() => isAdministrator(userId));
           createdAt = s.user.createdAt || null;
           break;
         }
@@ -257,10 +264,23 @@ function setupSocketHandlers(io, db, opts = {}) {
   const settingEffects = createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit });
   // Live pushes to people whose roles or role permissions changed.
   const roleRefresh = createRoleRefresh({
-    io, db, state, isOwner, isAdministrator, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions,
-    getUserRoles, emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream,
+    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream,
     cutOff: (...args) => liveAccess.cutOff(...args)
   });
+
+  // Someone began or stopped viewing the server as a role on this connection:
+  // what it sees now, and out of a call those roles could not be in.
+  function showView(socket) {
+    roleRefresh.sendRoleState(socket);
+    roleRefresh.sendChannelList(socket);
+    const { user } = socket;
+    for (const [code, room] of voiceUsers) {
+      if (room.get(user.id)?.socketId !== socket.id) continue;
+      const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
+      const may = channel && viewAs.through(socket, () => !memberRefusal(user, channel.id) && (user.isAdmin || userHasPermission(user.id, 'use_voice', channel.id)));
+      if (!may) liveAccess.dropFromVoice(user.id, [code], 'These roles cannot use voice here');
+    }
+  }
 
   // ── Voice relay (Large Server Setup) ─────────────────────
   // Off unless the admin turns it on. When its worker process goes away, the
@@ -306,6 +326,8 @@ function setupSocketHandlers(io, db, opts = {}) {
   const dmCalls = createDmCalls({ io, db, voiceUsers, sendPushNotifications });
   // Taking people out of a channel's rooms and voice call when they lose it.
   const liveAccess = createLiveAccess({ io, state, handleVoiceLeave });
+  const { banMember, banAddresses } = createMemberBan({ io, db, channelUsers, emitOnlineUsers, sendChannelMembers, invalidateIpBanCache });
+  const accountDeletion = createAccountDeletion({ io, db, state, emitOnlineUsers, handleVoiceLeave, messageLog });
 
   // ── Rich presence ───────────────────────────────────────
   // Owns the in-memory "what is this user doing" map and the Steam/Spotify
@@ -550,7 +572,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       SELECT u.id, COALESCE(u.display_name, u.username) as username, u.username as loginName,
              CASE WHEN u.birthday_hidden = 0 THEN substr(u.birthday, 6) END as birthday FROM users u
       JOIN channel_members cm ON u.id = cm.user_id
-      LEFT JOIN bans b ON b.user_id = u.id
+      LEFT JOIN active_bans b ON b.user_id = u.id
       WHERE cm.channel_id = ? AND b.user_id IS NULL
       ORDER BY COALESCE(u.display_name, u.username)
     `).all(channelId);
@@ -574,7 +596,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     for (const sid of room) {
       const s = io.of('/').sockets.get(sid);
       if (!s || !s.user) continue;
-      if (channel.is_dm || memberView.canViewChannelMembers(s.user, channel.id)) full.push(sid);
+      if (channel.is_dm || viewAs.through(s, () => memberView.canViewChannelMembers(s.user, channel.id))) full.push(sid);
       else s.emit('channel-members', { channelCode: channel.code, members: members.filter(m => m.id === s.user.id) });
     }
     if (full.length) io.to(full).emit('channel-members', { channelCode: channel.code, members });
@@ -609,16 +631,21 @@ function setupSocketHandlers(io, db, opts = {}) {
       const shared = { latest: new Map() };
       let sliceStart = Date.now();
       for (const [userId, sockets] of byUser) {
-        const live = sockets.filter(s => s.connected);
-        if (live.length) {
+        const connected = sockets.filter(s => s.connected);
+        // One that is viewing the server as a role gets a list of its own.
+        for (const live of [connected.filter(s => !s.viewAs), ...connected.filter(s => s.viewAs).map(s => [s])]) {
+          if (!live.length) continue;
           // Every socket that is sent the list joins its channels' rooms, as
           // get-channels does. Joining on one device (or a channel made
           // after a device connected) only put that one socket in the room,
           // so the person's other open apps listed the channel but never
           // heard who joined its voice, until they reloaded (#5782).
           const joinRooms = (room) => { for (const s of live) s.join(room); };
-          const list = getEnrichedChannels(userId, live[0].user.isAdmin, joinRooms, shared);
-          for (const s of live) s.emit('channels-list', list);
+          const list = viewAs.through(live[0], () => getEnrichedChannels(userId, live[0].user.isAdmin, joinRooms, shared));
+          for (const s of live) {
+            viewAs.leaveUnseen(s, list);
+            s.emit('channels-list', list);
+          }
         }
         if (Date.now() - sliceStart > 12) {
           await new Promise(r => setImmediate(r));
@@ -971,7 +998,7 @@ function setupSocketHandlers(io, db, opts = {}) {
         FROM users u
         JOIN channel_members cm ON u.id = cm.user_id
         JOIN channels c ON cm.channel_id = c.id
-        LEFT JOIN bans b ON u.id = b.user_id
+        LEFT JOIN active_bans b ON u.id = b.user_id
         WHERE c.code = ? AND b.id IS NULL
         ORDER BY COALESCE(u.display_name, u.username)
       `).all(code).filter(m => memberIds.has(m.id));
@@ -2057,9 +2084,13 @@ function setupSocketHandlers(io, db, opts = {}) {
 
       const asyncAccountReads = db.async.kind !== 'sqlite';
       const accountDb = asyncAccountReads ? db.async : db;
-      let ban = accountDb.prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+      let ban = accountDb.prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
       if (asyncAccountReads) ban = await ban;
       if (ban) return next(new Error('You have been banned from this server'));
+      // One that just ended, before the sweep got to it: back in their channels.
+      let ended = transactionSteps(accountDb, tx => bans.settle(tx, user.id));
+      if (asyncAccountReads) ended = await ended;
+      if (ended) banEnded(user);
 
       socket.user = user;
 
@@ -2309,6 +2340,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       effectiveLevel: socket.user.effectiveLevel || 0,
       permissions: getUserPermissions(socket.user.id),
       globalPermissions: getUserGlobalPermissions(socket.user.id),
+      above: peopleAbove(socket.user.id),
       status: socket.user.status || 'online',
       statusText: socket.user.statusText || '',
       // Their own bio, the full birthday, its privacy and when it was set,
@@ -2461,6 +2493,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       'start-dm', 'create-channel'
     ]);
 
+    socket.use((packet, next) => viewAs.through(socket, next));
     socket.use((packet, next) => {
       const eventName = packet[0];
       // Sessions ended elsewhere (a new password, signed out everywhere, a
@@ -2610,37 +2643,21 @@ function setupSocketHandlers(io, db, opts = {}) {
 
       if (outcome.action === 'ban') {
         try {
-          db.prepare('INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)')
-            .run(socket.user.id, actorId, reason);
-
+          // No end date: staff can give it one afterwards.
+          const ban = { userId: socket.user.id, by: actorId, reason };
+          banMember(ban);
           if (automod.settings().automod_ban_ip === 'true') {
-            const { normalizeIp } = require('../clientIp');
-            const ips = db.prepare('SELECT ip FROM user_ips WHERE user_id = ? ORDER BY last_seen DESC LIMIT 3').all(socket.user.id);
-            const stmt = db.prepare('INSERT OR REPLACE INTO ip_bans (ip, banned_by, reason) VALUES (?, ?, ?)');
             // Never this machine, and never an address used by anyone automod
             // would leave alone or by other staff. A spammer on the same CGNAT
             // address or home network as staff loses the account, not the
             // address.
             const guard = { isProtected: id => isStaff(userHasPermission, id) };
-            let banned = 0;
-            for (const r of ips) {
-              const norm = normalizeIp(r.ip);
-              if (!norm) continue;
-              const refusal = ipBanRefusal(db, norm, guard);
-              if (refusal) {
-                console.warn(`automod: IP ban skipped (${refusal})`);
-                continue;
-              }
-              stmt.run(norm, actorId, reason);
-              banned++;
-            }
-            if (banned) invalidateIpBanCache();
+            banAddresses({ ...ban, limit: 3, refuses: (ip) => {
+              const refusal = ipBanRefusal(db, ip, guard);
+              if (refusal) console.warn(`automod: IP ban skipped (${refusal})`);
+              return refusal;
+            } });
           }
-
-          for (const [, s] of io.sockets.sockets) {
-            if (s.user && s.user.id === socket.user.id) { s.emit('banned', { reason }); s.disconnect(true); }
-          }
-          for (const [code] of channelUsers) emitOnlineUsers(code);
 
           logAudit({ actor: socket.user, action: 'automod_ban', target_type: 'user',
             target_id: socket.user.id, target_name: socket.user.displayName,
@@ -2743,9 +2760,9 @@ function setupSocketHandlers(io, db, opts = {}) {
     const ctx = {
       io, db, state,
       // Permissions
-      getChannelRoleChain, getUserEffectiveLevel, isOwner, isAdministrator, isDenied, neutral, openRefusal, memberRefusal,
+      getChannelRoleChain, getUserEffectiveLevel, isOwner, isAdministrator, neutral, openRefusal, memberRefusal, historyStart, historyStarts, peopleAbove, mayEditOwn,
       userHasPermission, getUserPermissions, getUserGlobalPermissions, getUserRoles, getUserHighestRole, getUserAllRoles,
-      roleGateAllows, getUserUploadMb,
+      roleGateAllows, getUserUploadMb, roleState,
       // Broadcast helpers
       broadcastChannelLists, broadcastVoiceUsers, voiceCodesVisibleTo, emitOnlineUsers, emitDmPresence, resetPresenceSync,
       dropRelayUser, closeRelaySources,
@@ -2786,7 +2803,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       // Ban-filtered channel roster used by @mention autocomplete
       getMentionableChannelMembers, mentionableMembersFor, sendChannelMembers, memberView,
       // IP-ban cache invalidator (server.js HTTP-side cache)
-      invalidateIpBanCache,
+      invalidateIpBanCache, banMember, banAddresses, accountDeletion,
       // Constants
       HAVEN_VERSION, ADMIN_USERNAME,
       DATA_DIR,
@@ -2832,6 +2849,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerAuditStream(socket, ctx);
     registerMessageLog(socket, ctx);
     registerMessageStats(socket, ctx);
+    registerViewAs(socket, { db, show: showView });
 
     // ── Disconnect handler ────────────────────────────────
     // Socket.IO hands us why the socket went away, and throwing that away made
@@ -2881,6 +2899,8 @@ function setupSocketHandlers(io, db, opts = {}) {
             // Protected messages outlive the guest, unattributed, the way an
             // account deletion keeps them.
             db.transaction(() => {
+              // Banned: the name is not free until the ban ends.
+              runSync(bans.keepName(db, guestId));
               db.prepare(`UPDATE messages SET user_id = NULL WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${protectedMessages.keptSql('m')})`).run(guestId);
               db.prepare('DELETE FROM users WHERE id = ? AND is_guest = 1').run(guestId);
             })();
@@ -2964,17 +2984,32 @@ function setupSocketHandlers(io, db, opts = {}) {
     });
   });
 
-  // A kick from an HTTP route does what one in the app does.
+  // Bans that ended, every half minute. They stopped counting at their end
+  // (src/bans.js): this puts people back in their channels and cleans up.
+  const banEnded = ({ id, username }) => logAudit({ action: 'user_ban_end', target_type: 'user', target_id: id, target_name: username });
+  setInterval(() => {
+    try {
+      const { people, addresses } = transactionSteps(db, bans.sweepSteps);
+      for (const p of people) banEnded({ id: p.user_id, username: p.username });
+      if (people.length || addresses) invalidateIpBanCache();
+    } catch (err) {
+      throttledWarn('Clearing away ended bans failed', err);
+    }
+  }, 30 * 1000);
+
+  // For the HTTP routes: who may take people out of a channel, and doing it,
+  // the same as in the app.
+  const mayRemoveFrom = (user, channel) => memberRules({ db, userHasPermission, openRefusal }, user, channel).canRemove;
   function kickFromChannel(channelId, userId, reason) {
     const channel = db.prepare('SELECT id, code, name FROM channels WHERE id = ?').get(channelId);
     if (!channel) return;
     for (const s of liveAccess.socketsOf(userId)) s.emit('kicked', { channelCode: channel.code, reason });
-    removeChannelMember({ io, db, state, getEnrichedChannels, emitOnlineUsers, liveAccess }, channel, userId, { reason: 'You were kicked from this channel', toast: false });
+    removeChannelMember({ io, db, state, getEnrichedChannels, emitOnlineUsers, liveAccess }, channel, userId, { toast: false });
   }
 
   // Handed back so server.js can mount the account-linking HTTP routes against
   // the same engine instance the socket layer is using.
-  return { kickFromChannel, activity, state, userHasPermission, isAdministrator, getUserEffectiveLevel, broadcastChannelLists, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, refreshEveryone: roleRefresh.refreshEveryone, refreshAllMembers: roleRefresh.refreshAllMembers, follow: roleRefresh.follow, sendPushNotifications, messageLog };
+  return { mayRemoveFrom, kickFromChannel, banMember, accountDeletion, activity, state, userHasPermission, isAdministrator, getUserEffectiveLevel, broadcastChannelLists, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, refreshEveryone: roleRefresh.refreshEveryone, refreshAllMembers: roleRefresh.refreshAllMembers, follow: roleRefresh.follow, sendPushNotifications, messageLog };
 }
 
 module.exports = { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext };

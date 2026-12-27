@@ -2,7 +2,7 @@
 
 function target(db, userId) {
   return db.prepare(
-    'SELECT u.id, COALESCE(u.display_name, u.username) as username FROM users u LEFT JOIN bans b ON u.id = b.user_id WHERE u.id = ? AND b.id IS NULL'
+    'SELECT u.id, COALESCE(u.display_name, u.username) as username FROM users u LEFT JOIN active_bans b ON u.id = b.user_id WHERE u.id = ? AND b.id IS NULL'
   ).get(userId);
 }
 

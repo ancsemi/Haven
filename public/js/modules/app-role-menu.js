@@ -3,7 +3,7 @@
 // (role-draft.js) for Save. Everything hidden or locked here is only a
 // courtesy: the server checks each request by itself (socketHandlers/roles.js,
 // permExceptions.js). Dragging is in app-role-drag.js.
-import { PERM_GROUPS, ROLE_TEMPLATES, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8001';
+import { PERM_GROUPS, ROLE_TEMPLATES, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8006';
 import { copy, fromPanel, newRole, merge, changes } from './role-draft.js?v=4.34.8001';
 
 const SHOWN_MEMBERS = 100;
@@ -84,6 +84,7 @@ async _rmRefresh() {
 
 // ── What this person may do ──
 _rmRankOf(userId) {
+  if (userId === this.user.id && this.user.viewAs) return this.user.effectiveLevel || 0;
   const person = this._rm.people.get(userId);
   if (person?.isAdmin) return Infinity;
   return Math.max(0, ...this._rm.saved.roles.filter(r => person?.roleIds.includes(r.id)).map(r => r.level));
@@ -159,6 +160,7 @@ _rmDo(what, v, el) {
   if (rm.saving) return;
   if (what === 'close') { this._closeRoleMenu(); return; }
   if (what === 'jump') { this._rmJump(v); return; }
+  if (what === 'view-as') { this._rmViewAs(Number(v)); return; }
   if (what === 'save') { this._rmSave(); return; }
   if (what === 'icon') { this._rmPickIcon(role); return; }
   if (what === 'add-override') { this._rmChoosePerson(el, id => this._rmCanOverride(id) && !st.overrides[id], id => { st.overrides[id] = {}; this._rmPick(`user:${id}`); }); return; }
@@ -199,6 +201,12 @@ _rmDo(what, v, el) {
     if (!this._rmRole() && !this._rmPerson()) this._rmPick(`role:${(rm.state.roles[0] || rm.state.everyone).id}`);
   }
   this._rmRender();
+},
+
+// 0 is Everyone. Changes that wait to be saved are asked about first.
+async _rmViewAs(id) {
+  await this._closeRoleMenu();
+  if (document.getElementById('role-menu-overlay').style.display === 'none') this._viewAs(id ? [id] : []);
 },
 
 _rmPick(pick) {
@@ -299,14 +307,18 @@ _rmPickIcon(role) {
 // the keyboard's menu key ──
 _rmMenu(row, e) {
   document.getElementById('rm-ctx')?._close();
-  const role = this._rm.state.roles.find(r => String(r.id) === row.dataset.role), before = document.activeElement;
-  if (!role || !this._rmCanEditRole(role)) return;
+  const role = [...this._rm.state.roles, this._rm.state.everyone].find(r => String(r.id) === row.dataset.role), before = document.activeElement;
+  // A role that was only just added isn't on the server yet.
+  const view = role && role.id >= 0 && this._hasGlobalPerm('view_as_role') && (role.everyone || this._rmCanEditRole(role));
+  const edit = role && !role.everyone && this._rmCanEditRole(role);
+  if (!view && !edit) return;
   const menu = document.createElement('div');
   menu.id = 'rm-ctx';
   menu.className = 'channel-ctx-menu';
   menu.setAttribute('role', 'menu');
-  menu.innerHTML = `<button type="button" role="menuitem" class="channel-ctx-item" data-do="copy-role" data-v="${role.id}">📋 ${t('settings.admin.role_form.duplicate')}</button>
-    <hr class="channel-ctx-sep"><button type="button" role="menuitem" class="channel-ctx-item danger" data-do="delete-role" data-v="${role.id}">🗑️ ${t(role.group ? 'roles_window.delete_group' : 'roles_window.delete_role')}</button>`;
+  menu.innerHTML = `${view ? `<button type="button" role="menuitem" class="channel-ctx-item" data-do="view-as" data-v="${role.id}">👁️ ${t('view_as.title')}</button>` : ''}
+    ${edit ? `<button type="button" role="menuitem" class="channel-ctx-item" data-do="copy-role" data-v="${role.id}">📋 ${t('settings.admin.role_form.duplicate')}</button>
+    <hr class="channel-ctx-sep"><button type="button" role="menuitem" class="channel-ctx-item danger" data-do="delete-role" data-v="${role.id}">🗑️ ${t(role.group ? 'roles_window.delete_group' : 'roles_window.delete_role')}</button>` : ''}`;
   document.getElementById('role-menu-overlay').appendChild(menu);
   row.classList.add('is-menu');
   const b = row.getBoundingClientRect(), x = e.clientX || b.left + 24, y = e.clientY || b.bottom;

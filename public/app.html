@@ -10,13 +10,20 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Haven</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.34.8001">
+  <link rel="stylesheet" href="/css/style.css?v=4.34.8006">
   <script src="/js/theme-compat.js?v=4.24.18"></script>
   <script src="/js/theme-init.js?v=4.27.771"></script>
 </head>
 <body data-haven-page="app">
 
   <div id="app" data-haven-region="app-shell">
+    <!-- View server as role (app-view-as.js): stays until its X is clicked -->
+    <div class="view-as-bar" id="view-as-bar" role="status" hidden>
+      <span class="view-as-roles" id="view-as-roles"></span>
+      <span class="view-as-hidden" id="view-as-hidden" data-i18n-title="view_as.hidden_hint" title="Channels these roles can see and you can't. They stay closed to you." hidden></span>
+      <button type="button" id="view-as-pick" aria-haspopup="dialog" data-i18n="view_as.change">Change roles</button>
+      <button type="button" id="view-as-stop" data-i18n-title="view_as.stop" title="Stop viewing as role" data-i18n-aria-label="view_as.stop" aria-label="Stop viewing as role">✕</button>
+    </div>
     <div id="app-body" data-haven-region="workspace">
 
       <!-- ─── Server Bar (far left, like Discord) ─────── -->
@@ -1412,7 +1419,7 @@
     </div>
   </div>
 
-  <!-- Admin Action Modal (Kick/Ban/Mute/Delete) -->
+  <!-- Admin Action Modal (Remove/Ban/Mute/Delete) -->
   <div class="modal-overlay" id="admin-action-modal" style="display:none">
     <div class="modal">
       <h3 id="admin-action-title" data-i18n="modals.admin_action.title">Moderate User</h3>
@@ -1425,6 +1432,7 @@
         <label data-i18n="modals.admin_action.duration_label">Duration (minutes)</label>
         <input type="number" id="admin-action-duration" value="10" min="1" max="43200" step="1">
       </div>
+      <div class="form-group" id="admin-ban-length-group" style="display:none"></div>
       <div class="form-group" id="admin-scrub-group" style="display:none">
         <label class="toggle-row">
           <span data-i18n="modals.admin_action.scrub_label">Scrub messages</span>
@@ -3348,12 +3356,16 @@
 
         <!-- Role Management (Admin only) -->
         <div class="admin-settings" id="section-roles" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
-          <h5 class="settings-section-subtitle">👑 <span data-i18n="settings.admin.roles_title">Role Management</span></h5>
+          <h5 class="settings-section-subtitle" id="roles-title">👑 <span data-i18n="settings.admin.roles_title">Role Management</span></h5>
           <small class="settings-hint" data-i18n="settings.admin.roles_hint">Roles decide who can do what, and their order decides who outranks whom. To give someone a role, open their profile.</small>
           <div style="margin-top:8px;display:flex;gap:6px">
             <button class="btn-sm btn-accent" id="open-role-editor-btn">⚙️ <span data-i18n="settings.admin.manage_roles_btn">Edit roles</span></button>
             <button class="btn-sm" id="post-role-menu-btn" data-i18n-title="settings.admin.role_menu.hint" title="Post a message people react to, or click, to give themselves a role">🎭 <span data-i18n="settings.admin.role_menu.post">Post a role menu</span></button>
             <button class="btn-sm" id="reset-roles-btn" data-i18n-title="settings.admin.reset_roles_title" title="Reset all roles to deployment defaults">🔄 <span data-i18n="settings.admin.reset_roles_btn">Reset to Default</span></button>
+          </div>
+          <div id="view-as-row" style="margin-top:8px" hidden>
+            <button type="button" class="btn-sm" id="view-as-btn" aria-haspopup="dialog">👁️ <span data-i18n="view_as.title">View server as role</span></button>
+            <small class="settings-hint" style="display:block;margin-top:4px" data-i18n="view_as.hint">Use the server as if you had only the roles you pick, to find out what they can do. What you do there is real.</small>
           </div>
           <div class="settings-group" style="margin-top:12px">
             <small class="settings-group-label" data-i18n="settings.admin.role_icon_visibility">Role Icon Visibility</small>
@@ -4078,7 +4090,7 @@
         <!-- Audit Log (Admin only) -->
         <div class="admin-settings" id="section-audit-log" style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border);">
           <h5 class="settings-section-subtitle">📜 <span data-i18n="settings.admin.audit_log_title">Audit Log</span></h5>
-          <small class="settings-hint" data-i18n="settings.admin.audit_log_hint">Track admin and moderator actions: channel changes, role updates, bans, kicks, server settings, and more.</small>
+          <small class="settings-hint" data-i18n="settings.admin.audit_log_hint">Track admin and moderator actions: channel changes, role updates, bans, server settings, and more.</small>
           <button class="btn-sm btn-full btn-accent" id="open-audit-log-btn" style="margin-top:6px;">📜 <span data-i18n="settings.admin.audit_log_btn">View Audit Log</span></button>
         </div>
 
@@ -4568,6 +4580,11 @@
       <div id="bans-list" class="bans-list modal-grow" style="overflow:auto">
         <p class="muted-text" data-i18n="modals.common.loading">Loading...</p>
       </div>
+      <div class="ban-free-name">
+        <input type="text" id="free-username-input" class="settings-text-input" maxlength="32" data-i18n-placeholder="bans.free_name_placeholder" placeholder="Username">
+        <button class="btn-sm" id="free-username-btn" data-i18n="bans.free_name_btn">Free username</button>
+      </div>
+      <small class="settings-hint" data-i18n="bans.free_name_hint">When a banned account is deleted, its username stays blocked until the ban ends. Free it here to let someone use it again.</small>
       <div class="modal-actions">
         <button class="btn-sm" id="close-bans-btn" data-i18n="modals.common.close">Close</button>
       </div>
@@ -5619,7 +5636,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.34.8001"></script>
+  <script type="module" src="/js/app.js?v=4.34.8006"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

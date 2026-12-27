@@ -219,7 +219,7 @@ test('a template cannot hand out power through roles, role menus or channel defa
   assert.ok(!template.roles.some((r) => r.name === 'Admin'), 'the Admin role is never exported');
   const t = {
     format: 'haven-server-template', version: 1, meta: { name: 'Takeover' },
-    server: { settings: {} },
+    server: { settings: { permission_thresholds: '{"kick_user":90}' } },
     roles: [
       { ref: 'admin', name: 'Admin', level: 99, permissions: ['ban_user'] },
       { ref: 'member', name: 'Member', level: 1, permissions: ['ban_user', 'use_voice'] },
@@ -245,7 +245,8 @@ test('a template cannot hand out power through roles, role menus or channel defa
   assert.equal(db.prepare('SELECT name FROM roles ORDER BY level DESC').get().name, 'Admin', 'and stays on top');
   assert.deepEqual(perms('Member'), memberBefore, 'the role every member gets is not given more power');
   assert.equal(db.prepare("SELECT auto_assign FROM roles WHERE name = 'Member'").get().auto_assign, 1);
-  assert.deepEqual(perms('Boss'), ['ban_user']);
+  assert.deepEqual(perms('Boss'), ['ban_user', 'remove_from_voice'], 'also by its level');
+  assert.deepEqual(perms('Picky'), ['remove_from_voice'], 'an older template still says Kick');
   assert.equal(db.prepare("SELECT auto_assign FROM roles WHERE name = 'Boss'").get().auto_assign, 0, 'a powerful role is not handed to new members');
   const given = (name) => db.prepare("SELECT permission FROM channel_access WHERE channel_id = (SELECT id FROM channels WHERE name = ?) AND allowed = 1 AND role_id IS NULL AND user_id IS NULL").all(name).map((x) => x.permission);
   assert.deepEqual(given('hall'), [], 'nor to everyone in a channel');

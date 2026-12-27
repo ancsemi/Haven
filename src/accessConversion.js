@@ -29,6 +29,9 @@ const MARKER = 'channel_access_converted';
 // upload_files was never looked at in a single channel.
 const NEW_PERMS = ['see_channel', 'send_messages', 'post_in_threads', 'create_threads', 'manage_access', 'upload_files'];
 const OLD_PERMS = CHANNEL_PERMS.filter(p => !NEW_PERMS.includes(p));
+// Allowed to everyone unless it was taken from the person: deleting your own
+// messages, and reading old ones, which nothing ever looked at.
+const ALWAYS = ['delete_own_messages', 'view_history'];
 
 // The answers as they were, from what is in the tables now.
 function oldRules(db) {
@@ -46,8 +49,7 @@ function oldRules(db) {
     return mine.length ? mine.every(o => o.allowed) : null;
   }
   function has(userId, perm, room = null) {
-    // Deleting your own messages is allowed unless it was taken away.
-    const own = said(userId, perm, room) ?? (perm === 'delete_own_messages' || null);
+    const own = said(userId, perm, room) ?? (ALWAYS.includes(perm) || null);
     if (own !== null) return own;
     if (everyone.has(perm) && !guests.has(userId)) return true;
     return (held.get(userId) || []).some(r => inChain(r, room) && (r.channel_id !== null || scopeOf.get(r.role_id) === 'server')
@@ -92,12 +94,16 @@ function convertChannelAccess(db) {
       exceptions: db.prepare('SELECT user_id, role_id, channel_id, permission, allowed FROM user_role_perms WHERE channel_id IS NOT NULL').all(),
     };
 
+    // They are permissions like any other now, so Everyone gets them.
+    ALWAYS.forEach(perm => db.prepare('INSERT OR IGNORE INTO everyone_permissions (permission) VALUES (?)').run(perm));
+
     // ── The new permission ────────────────────────────────
-    // Who could already decide who is in a private channel, and whether it is one.
+    // Who could already decide who is in a private channel, and whether it is
+    // one. Remove from Voice was Kick until a moment ago (kickConversion.js).
     db.prepare(`INSERT OR IGNORE INTO role_permissions (role_id, permission, allowed) SELECT role_id, 'manage_access', 1 FROM role_permissions
-      WHERE allowed = 1 AND permission IN ('kick_user', 'manage_channel_settings') GROUP BY role_id HAVING COUNT(DISTINCT permission) = 2`).run();
+      WHERE allowed = 1 AND permission IN ('remove_from_voice', 'manage_channel_settings') GROUP BY role_id HAVING COUNT(DISTINCT permission) = 2`).run();
     db.prepare(`INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) SELECT user_id, NULL, NULL, 'manage_access', 1 FROM user_role_perms
-      WHERE channel_id IS NULL AND allowed = 1 AND permission IN ('kick_user', 'manage_channel_settings') GROUP BY user_id HAVING COUNT(DISTINCT permission) = 2`).run();
+      WHERE channel_id IS NULL AND allowed = 1 AND permission IN ('remove_from_voice', 'manage_channel_settings') GROUP BY user_id HAVING COUNT(DISTINCT permission) = 2`).run();
 
     // ── The channels ──────────────────────────────────────
     const seeAllRoles = [...old.rolePerms].filter(([id, perms]) => old.scopeOf.get(id) === 'server' && perms.some(p => p.permission === 'view_all_channels')).map(([id]) => id);
@@ -168,8 +174,7 @@ function convertChannelAccess(db) {
         for (const room of rooms) {
           if (!!room.parent_channel_id !== subs || !(touched.has(room.id) || touched.has(room.parent_channel_id))) continue;
           for (const perm of OLD_PERMS) {
-            const was = old.counts(userId, perm, room), is = perm === 'delete_own_messages'
-              ? !rules.isDenied(userId, perm, room.id) : here.get(room.id)?.[perm] ?? base.has(perm);
+            const was = old.counts(userId, perm, room), is = here.get(room.id)?.[perm] ?? base.has(perm);
             if (was !== is) line(room.id, { userId }, perm, was);
           }
         }

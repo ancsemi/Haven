@@ -33,6 +33,7 @@ function createDb() {
       code TEXT,
       name TEXT,
       is_dm INTEGER DEFAULT 0,
+      is_group INTEGER DEFAULT 0,
       position INTEGER DEFAULT 0,
       voice_enabled INTEGER DEFAULT 1,
       voice_user_limit INTEGER DEFAULT 0,
@@ -63,7 +64,7 @@ function createDb() {
       can_use_voice INTEGER DEFAULT 0
     );
     CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE bans (user_id INTEGER PRIMARY KEY, banned_by INTEGER, reason TEXT);
+    CREATE TABLE bans (user_id INTEGER PRIMARY KEY, banned_by INTEGER, reason TEXT); CREATE VIEW active_bans AS SELECT * FROM bans;
     CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, channel_id INTEGER);
   `);
   db.prepare("INSERT INTO everyone_permissions VALUES ('see_channel')").run();
@@ -599,6 +600,7 @@ test('kicking a bot from voice clears its dynamic audio queue', t => {
     db,
     state,
     userHasPermission: () => true,
+    openRefusal: () => null,
     getUserEffectiveLevel: userId => userId === 10 ? 10 : 0,
     getUserHighestRole: () => null,
     broadcastVoiceUsers() {},

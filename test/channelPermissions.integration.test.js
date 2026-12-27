@@ -42,6 +42,12 @@ const say = async (s, channel, content) => {
   return no;
 };
 const reply = (s, parentId, content) => { const no = refusedBy(s); s.emit('send-thread-message', { parentId, content }); return no; };
+const upload = async (who, scope = 'channel') => {
+  const body = new FormData();
+  body.append('scope', scope);
+  body.append('file', new Blob(['hello'], { type: 'text/plain' }), 'note.txt');
+  return (await fetch('http://localhost:3853/api/upload-file', { method: 'POST', headers: { Authorization: `Bearer ${who.token}` }, body })).status;
+};
 const lastId = (channel) => db.prepare('SELECT MAX(id) AS id FROM messages WHERE channel_id = ? AND thread_id IS NULL').get(channel.id).id;
 
 test('only whoever has Manage Access gets in, and only changes what they may do themselves', async () => {
@@ -125,6 +131,18 @@ test('files need uploading to be allowed in the channel', async () => {
   assert.match(await say(M, room, '/uploads/a.png'), /post files/);
   assert.match(await reply(M, lastId(room), '/uploads/a.png'), /post files/);
   assert.equal(await say(M, room, 'words'), undefined);
+  assert.equal(await say(M, room, '/uploads/stickers/a.png'), undefined, 'a sticker is nobody\'s upload');
+
+  // Allowed in one channel alone: there and nowhere else, and not in a DM.
+  const elsewhere = await make('nopictures');
+  const everyone = (await h.ask(A, 'get-perm-panel', {})).everyone;
+  assert.ok((await h.ask(A, 'set-everyone-permissions', { permissions: everyone.filter((p) => p !== 'upload_files') })).success);
+  assert.equal(await upload(plain), 403);
+  assert.ok((await set(A, room, { permission: 'upload_files', allowed: true })).success);
+  assert.deepEqual([await upload(plain), await upload(plain, 'dm')], [200, 400]);
+  assert.equal(await say(P, room, '/uploads/a.png'), undefined);
+  assert.match(await say(P, elsewhere, '/uploads/a.png'), /post files/);
+  assert.ok((await h.ask(A, 'set-everyone-permissions', { permissions: everyone })).success);
 });
 
 test('a sub-channel follows its parent, goes its own way when changed, and syncs back', async () => {

@@ -225,7 +225,7 @@ A post can have **co-hosts**. As its author, open **Edit post** and type a membe
 
 Turn any channel into a calendar from **Channel Functions → Calendar**, or tick **Calendar** when creating it. A calendar channel shows a month of events instead of messages, with the month's events listed under the grid. Anyone who can post in the channel adds an event with **Add event** or by clicking a day: give it a title, a start and end (or make it all day), and optionally a place, details and a color. Everyone who can read the channel opens an event to see who is coming and answers **Going**, **Maybe** or **Can't go**; press your answer again to take it back. Changes show up for everyone right away.
 
-Times show in each member's own time zone. An all-day event is a date, so it lands on the same day for everyone. An event's creator can edit or delete it, and so can anyone with **Delete Messages** in the channel. Make the calendar **Read Only** to keep event planning to the people with the read-only override while everyone else can still answer. A channel is a forum or a calendar, not both, and switching a calendar off keeps its events for when it is switched back on.
+Times show in each member's own time zone. An all-day event is a date, so it lands on the same day for everyone. An event's creator can edit or delete it, and so can anyone with **Delete Any Message** in the channel. Make the calendar **Read Only** to keep event planning to the people with the read-only override while everyone else can still answer. A channel is a forum or a calendar, not both, and switching a calendar off keeps its events for when it is switched back on.
 
 ### Creating Sub-Channels
 
@@ -237,25 +237,148 @@ Check **🔒 Private** when creating one to keep it to yourself and the people y
 
 Any channel can be switched between private and public later from **Channel Functions → Private**. Going private keeps everyone who is already a member. Going public opens the channel to the whole server, history included.
 
+---
+
+## Roles & Permissions
+
+### Roles
+
+People can have any number of roles. Each permission in a role is on or off: **on gives it, off takes nothing away**, so one role that has it is enough. **Everyone** works the same way and is what all members can do, with or without a role.
+
+> Role A has **View Message History** and role B doesn't. Someone with both can read the history.
+
+To make an exception for one person, use **Member overrides** in the role menu. What is set there comes before all of their roles, on or off.
+
+To find out what a role can really do, right-click it in the role menu and pick **View server as role**.
+
 ### Channel Permissions
 
-Right-click a channel and pick **Channel settings → Permissions** to decide who can see it and what they can do there. You can set it for **Everyone**, for a role, or for one person. It takes **Manage Access** in that channel, and you can only change what you may do there yourself, for roles and people below you.
+Right-click a channel and pick **Channel settings → Permissions** to decide who can see it and what they can do there. Each permission is allowed (✓), denied (✕) or left alone (/), for **Everyone**, for a role, or for one person. The first of these that says ✓ or ✕ decides:
 
-Each permission is allowed (✓), denied (✕) or left alone (/). When more than one says something, the first of these decides, for a yes and a no alike:
+1. What is set for the person in the channel
+2. What is set for the person under **Member overrides**
+3. The highest of their roles that has something set in the channel
+4. What is set for Everyone in the channel
 
-1. What is set on the person
-2. The highest of their roles that says anything
-3. What is set for Everyone
+If none of them says anything, seeing the channel and writing in it are allowed, and everything else is what the person can do on the whole server. Under each switch it says what applies now and why.
 
-Where the channel says nothing, seeing it and writing in it are allowed, and everything else comes from the person's roles. Under each switch it says what applies now and why. The Owner and administrators can do everything in every channel.
+**Example: a Muted role.** The roles from high to low are Mod, Muted, Member. In a channel, **Send Messages** is denied for Everyone, allowed for Member and denied for Muted.
 
-A permission that needs another one is switched off until that one is on, and says so. Your choice is remembered.
+| Their roles | Mod in this channel | Can they write? |
+|---|---|---|
+| none | / | ✕ Everyone is denied |
+| Member | / | ✓ Member is allowed |
+| Muted, Member | / | ✕ Muted is higher than Member |
+| Mod, Muted, Member | / | ✕ Mod says nothing, so Muted still decides |
+| Mod, Muted, Member | ✓ | ✓ Mod is higher than Muted |
 
-- **Post in Existing Threads** lets people reply in threads that are already there, even where **Send Messages** is off.
-- **Create New Threads** lets them write the first reply under a message.
-- In a forum, a new topic takes **Send Messages**, and every reply to one takes **Post in Existing Threads**.
+Two permissions get past what is denied for Everyone, but not past a ✕ for the person or their role: **See All Channels** for seeing a channel, and **Read-Only Override** for writing in it.
+
+**Threads:** **Post in Existing Threads** lets people reply in threads that are already there, even where **Send Messages** is off. **Create New Threads** lets them write the first reply under a message. In a forum, a new topic takes **Send Messages**, and every reply to one takes **Post in Existing Threads**.
 
 **Sub-channels** follow the channel above them, and the window says "Syncing permissions with #parent". Changing anything on the sub-channel disconnects it. It keeps what it had as a starting point, and later changes to the parent pass it by. **Sync** puts it back, and replaces its own permissions with the parent's. If you remove someone from a channel and they can still open a disconnected sub-channel, Haven tells you.
+
+Changing any of this takes **Manage Access** in the channel, and you can only change what you may do there yourself, for roles and people below you.
+
+### Permissions That Need Another
+
+In a channel, everything needs **See Channel**. These also need another permission:
+
+| Permission | Needs |
+|---|---|
+| **Create New Threads** | **Post in Existing Threads** |
+| **Edit Own Messages**, **Upload Files**, **Mention @everyone**, **Send Self-Destructing Messages**, **Post Official Messages** | **Send Messages** or **Post in Existing Threads** |
+| **Manage Music Queue** | **Use Voice Chat** |
+
+Editing your own message takes what writing it there would: **Send Messages** in the channel, **Post in Existing Threads** in a thread.
+
+**Delete Messages of People Below** comes with **Delete Any Message**. A switch that needs another one is locked until that one is on, and says so. Your choice is remembered.
+
+### Rank
+
+Your rank is the place of your highest role. Whatever your permissions, actions on people, such as removing, muting, banning, renaming and changing their roles, only work on people ranked **below** you. Equal rank is not below. The same goes for editing and giving out roles, and for lifting a mute or ban someone else placed.
+
+- **Delete Any Message** works on everyone's messages. **Delete Messages of People Below** goes by rank.
+- **Administrator** gives every permission in every channel. Rank still counts for administrators.
+- The **Owner** has every permission too, is above everyone, and can't be removed, muted or banned.
+- Neither can open other people's DMs.
+- **Groups** are roles people pick themselves. They have no rank and no permissions on the server, but a channel can be set for them. They come after all other roles, and among groups a ✓ beats a ✕.
+
+### Message History
+
+Without **View Message History**, people only see what was posted since they got into the channel. Leaving and coming back starts it again.
+
+- A thread or forum topic counts from its first message.
+- A reply still shows the message it answers.
+- In a group DM it always works this way. A DM between two people always shows everything.
+
+### Guests and Bots
+
+Bots count as members. Guests only see the channels picked for them in the guest settings. There, a ✕ for Everyone counts for them and a ✓ doesn't. Of what Everyone can do on the server, guests only get **Delete Own Messages** and **View Message History**.
+
+### Every Permission
+
+<details>
+<summary>What each one does, and which can be set per channel</summary>
+
+| Permission | What it does | Per channel |
+|---|---|---|
+| **See Channel** | Find the channel in the list and open it. | Only there |
+| **Send Messages** | Write in the channel itself. | Only there |
+| **Post in Existing Threads** | Reply in threads that are already there, also where Send Messages is off. | Only there |
+| **Create New Threads** | Start a thread by writing the first reply under a message. | Only there |
+| **Administrator** | Can do everything, in every channel. Only give this to people you fully trust. | |
+| **Manage Server** | Change the server's name, look and settings. | |
+| **Edit Roles** | Create and change roles below their own, and set overrides for people below them. | |
+| **Give Roles** | Give and take roles below their own. | |
+| **View Server as Role** | Use the server as if they had only a role below their own, to find out what it can do. It never lets them do more. | |
+| **View Audit Log** | See who changed what, and the message logs. | |
+| **Bot Manager** | Add, change and remove bots. | |
+| **Send to Discord (Ferry)** | Send messages to a connected Discord server. | Yes |
+| **Invite Users** | Create invite links to the server. | |
+| **Timeout Users** | Stop someone from talking for a while. | |
+| **Ban Users** | Remove someone from the server. | |
+| **Ban IP Addresses** | Also block the address they connect from. | |
+| **View All Server Members** | See everyone on the server, not only people in the same channels. | |
+| **View Channel Members** | See who is in a channel. | Yes |
+| **Manage Display Names** | Change the names of people below them. | |
+| **Manage Badges** | Create badges and give them out. | |
+| **Manage Access** | Choose who can see a channel, and add or remove people in it. | Yes |
+| **Create Channels** | Add new channels. | Yes |
+| **Create Temporary Channels** | Add channels that delete themselves. | |
+| **See All Channels** | See every channel, private ones too. | |
+| **Manage Channel Settings** | Change how channels work, such as slow mode, voice and media. | Yes |
+| **Rename Channels** | Change the names of channels. | Yes |
+| **Rename Sub-channels** | Change the names of sub-channels. | Yes |
+| **Set Channel Topic** | Change the line of text at the top of a channel. | Yes |
+| **Manage Sub-channels** | Add and remove sub-channels. | Yes |
+| **Delete Channels** | Delete channels and everything in them. | Yes |
+| **Manage Webhooks** | Let other services post in a channel. | |
+| **Read-Only Override** | Post in channels that are read-only for everyone else. | Yes |
+| **View Message History** | Read messages from before they joined. | Yes |
+| **Edit Own Messages** | Change their own messages after sending, where they can still write. | Yes |
+| **Delete Own Messages** | Delete their own messages. | Yes |
+| **Upload Files** | Attach pictures and files. | Yes |
+| **Send Self-Destructing Messages** | Send messages that delete themselves. | Yes |
+| **Mention @everyone** | Notify a whole channel at once. | Yes |
+| **Post Official Messages** | Post with their role shown on the message. | Yes |
+| **Skip Slow Mode** | Post without waiting in channels with slow mode. | Yes |
+| **Skip Link Filter** | Post links that Auto-mod would block. | Yes |
+| **Delete Any Message** | Delete anyone's messages. | Yes |
+| **Delete Messages of People Below** | Delete messages from people below them. | Yes |
+| **Move Messages** | Move messages to another channel or thread. | Yes |
+| **Pin Messages** | Pin and unpin messages. | Yes |
+| **Protect Messages** | Keep messages safe from deletion and cleanup. | Yes |
+| **Use Voice Chat** | Join voice chat and talk. | Yes |
+| **Use Text-to-Speech** | Have messages read out loud. | |
+| **Manage Music Queue** | Skip, reorder and remove songs. | Yes |
+| **Remove from Voice** | Take someone out of voice chat. They can join again. | Yes |
+| **Manage Custom Emojis** | Add and remove custom emojis. | |
+| **Manage Stickers** | Add and remove stickers. | |
+| **Manage Soundboard** | Add and remove sounds. | |
+| **Manage Tags** | Create tags, and tag uploads from anyone. | Yes |
+
+</details>
 
 ---
 
@@ -308,7 +431,8 @@ The same window lists the links that exist, with who made each one, when, and ho
 - Making links takes the **Invite Users** permission. On a new server everyone has it. Take it away under **Everyone** in the role settings if you'd rather decide who invites.
 - A link never opens a private channel. People are added to those one by one.
 - You can only put channels on a link that you can open yourself.
-- **Manage members** on a channel adds people without a link. Adding takes **Manage Channel Settings**, removing takes **Kick Users**.
+- **Manage members** on a channel adds and removes people without a link. It takes **Manage Access** in that channel. In a channel that is open to everyone, **Manage Channel Settings** is enough to add people, and **Manage Server** to add and remove them.
+- While whoever made a link is banned, or may not invite people, the link is on hold. It works again once that is over.
 
 ### Coming from channel codes
 
@@ -1475,7 +1599,14 @@ Admin controls live in **Settings** (the gear icon in the sidebar). If you
 registered with the admin username you have all of them; everything below can also
 be handed to others through the role system, one permission at a time.
 
-- **Members**: kick, timed mute, ban, unban, delete an account to free the username
+- **Members**: remove from a channel or from voice, timed mute, ban, unban, delete an account to free the username
+- **Bans** last 1, 7 or 30 days, until a date, or until someone lifts them. A ban
+  that has an end lifts itself, and the person is back with their roles and
+  channels. Banned IP addresses that came with it go too. Someone who is banned
+  sees the reason and the end, can appeal, and can delete their account.
+  The username of a deleted account stays blocked until the ban ends. **View
+  Bans** shows the appeals, changes when a ban ends, and frees a username. Auto-mod bans have
+  no end until someone sets one
 - **Moving messages**: **Select messages to move** on a message's menu or in the
   channel header, then **Move to...** puts them in another channel, or under a
   message there as a thread. It takes the **Move Messages** permission where the
@@ -1490,7 +1621,7 @@ be handed to others through the role system, one permission at a time.
   matters more than it sounds: Haven renders linked images and previews from the
   other site, so a hostile link exposes the IP of everyone who scrolls past it
 - **Audit Log** (its own page in Settings): a record of channel changes, role
-  updates, bans, kicks, warnings, notes, sign-ups, deleted accounts, automod
+  updates, bans, removals, warnings, notes, sign-ups, deleted accounts, automod
   blocks and server setting changes, with who did what. Each entry keeps the
   account's id and real username, so it still says who it was after the
   account is deleted; while the account exists it shows their display name.
@@ -2173,7 +2304,7 @@ socket.on('audit-log-unsubscribed', ({ reason }) => { /* the switch went off, or
 - Entries are only sent while the bot is connected, so save the `id` of the last one handled. After a restart, subscribe first, then call `get-audit-log { afterId: <saved id> }`, which pages forward oldest first (up to 200 a page with `limit`), until you reach `lastId`. An entry can arrive both ways, so skip ids you already have.
 - `actor_username` and `target_name` (for a member) are the real username, kept with the id after the account is deleted. `actor_display` and `target_display` are the name to show: the display name while the account exists, else the username, and `*_deleted` is 1 once it is gone. `get-audit-log { userId }` gives everything one member did or had done to them.
 - The permission and the switch are checked at every entry. A bot that loses View Audit Log has its switch turned off at once and gets `audit-log-unsubscribed`; someone has to turn it on again once the bot has the permission back.
-- Entries that add to a member's moderation history (warn, note, kick, mute, unmute, ban, unban) carry a `caseId` in `details`, the same id `get-mod-history` gives, and a `mod_case_revoke` entry names the `caseId` it takes back.
+- Entries that add to a member's moderation history (warn, note, kick for a removal from a channel, mute, unmute, ban, unban) carry a `caseId` in `details`, the same id `get-mod-history` gives, and a `mod_case_revoke` entry names the `caseId` it takes back.
 - A banned member sending an appeal is a `ban_appeal_submit` entry made by that member, with the text in `details.appeal`. Dismissing it is `ban_appeal_dismiss`, and an unban clears it too. A bot with **Ban Members** also gets `ban-appeal-received` (`{ userId, username }`) when one arrives, and `get-bans` answers with `ban-list`, every ban with its open appeal.
 
 **Deleted and edited messages.** A bot with **View Audit Log** and **Stream audit log events** on can also hear when a message in a channel it can read is deleted or edited.
@@ -2213,7 +2344,7 @@ socket.emit('get-message-activity', { days: 30, utcOffsetMinutes: -300 }, (res) 
 
 - `get-member-message-stats` counts one member's own posts everywhere: top-level channel messages, thread replies, forum topics and forum replies. Your own counts also include DMs and group DMs; someone else's never do, in the numbers or in the first and last times. It never says who someone writes to. Notes to self, webhook posts and system notices are left out, and a deleted message no longer counts. `firstAt` and `lastAt` are UTC.
 - `get-message-activity` counts the messages in the server channels you can read (or one of them, with `channelCode`) over the last `days` days (1 to 365, 30 if left out), by day and by hour of the day. Days and hours are in the time zone you give as minutes from UTC (`-300` is UTC-5). It is a fixed offset, so a change to summer time is not followed.
-- Anyone may count their own messages. Someone else's, and the activity, take kick, mute or ban permission, or View Audit Log, as a member's moderation history does. People and bots use them alike.
+- Anyone may count their own messages. Someone else's, and the activity, take the permission to time out or ban people, or View Audit Log, as a member's moderation history does. People and bots use them alike.
 
 ---
 

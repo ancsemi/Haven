@@ -12,16 +12,16 @@ const { SqliteDatabase } = require('../src/db/sqlite');
 const access = require('../src/access');
 
 const OWNER = 1, ANN = 2, BOT = 3, GUEST = 4;
-const LOBBY = 1, SUB = 2, OTHER = 3, DM = 4;
+const LOBBY = 1, SUB = 2, OTHER = 3, DM = 4, GROUP = 5;
 const HELPER = 1, MUTED = 2, ADMINS = 3;
 
 function open() {
   const db = new SqliteDatabase(':memory:');
   db.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, is_guest INTEGER DEFAULT 0);
-    CREATE TABLE bans (user_id INTEGER);
-    CREATE TABLE channels (id INTEGER PRIMARY KEY, parent_channel_id INTEGER, is_dm INTEGER DEFAULT 0, access_synced INTEGER DEFAULT 0);
-    CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);
+    CREATE TABLE bans (user_id INTEGER); CREATE VIEW active_bans AS SELECT * FROM bans;
+    CREATE TABLE channels (id INTEGER PRIMARY KEY, parent_channel_id INTEGER, is_dm INTEGER DEFAULT 0, access_synced INTEGER DEFAULT 0, is_group INTEGER DEFAULT 0);
+    CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER, joined_at TEXT);
     CREATE TABLE roles (id INTEGER PRIMARY KEY, level INTEGER, scope TEXT);
     CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER);
     CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);
@@ -29,14 +29,14 @@ function open() {
     CREATE TABLE channel_access (channel_id INTEGER, role_id INTEGER, user_id INTEGER, permission TEXT, allowed INTEGER);
     CREATE TABLE user_role_perms (user_id INTEGER, channel_id INTEGER, permission TEXT, allowed INTEGER);
     INSERT INTO users VALUES (1, 1, 0, 0), (2, 0, 0, 0), (3, 0, 1, 0), (4, 0, 0, 1);
-    INSERT INTO channels VALUES (1, NULL, 0, 0), (2, 1, 0, 1), (3, NULL, 0, 0), (4, NULL, 1, 0);
+    INSERT INTO channels VALUES (1, NULL, 0, 0, 0), (2, 1, 0, 1, 0), (3, NULL, 0, 0, 0), (4, NULL, 1, 0, 0), (5, NULL, 1, 0, 1);
     INSERT INTO roles VALUES (1, 2, 'server'), (2, 1, 'server'), (3, 3, 'server');
     INSERT INTO role_permissions VALUES (1, 'pin_message', 1), (3, 'administrator', 1);
     INSERT INTO everyone_permissions VALUES ('use_voice');
   `);
   const give = (user, role, channel = null) => db.prepare('INSERT INTO user_roles VALUES (?, ?, ?)').run(user, role, channel);
   const set = (user, permission, allowed, channel = null) => db.prepare('INSERT INTO user_role_perms VALUES (?, ?, ?, ?)').run(user, channel, permission, allowed);
-  const join = (user, channel) => db.prepare('INSERT INTO channel_members VALUES (?, ?)').run(channel, user);
+  const join = (user, channel, at = null) => db.prepare('INSERT INTO channel_members VALUES (?, ?, ?)').run(channel, user, at);
   // A line of a channel's access list, for a { role }, a { user } or everyone.
   const line = (channel, permission, allowed, { role = null, user = null } = {}) => db.prepare('INSERT INTO channel_access VALUES (?, ?, ?, ?, ?)').run(channel, role, user, permission, allowed);
   // SUB stops going by LOBBY's list.
@@ -52,11 +52,73 @@ function open() {
   return { db, give, set, join, line, setApart, ask, may };
 }
 
+test('without View Message History, history starts where someone got into the channel', async () => {
+  const { db, join, line, ask } = open();
+  const [then, never] = ['2025-06-01 00:00:00', '9999-12-31 23:59:59'];
+  for (const channel of [LOBBY, SUB, OTHER, DM, GROUP]) for (const user of [OWNER, ANN]) join(user, channel, then);
+  const starts = async (user) => {
+    const each = await Promise.all([LOBBY, SUB, OTHER, DM, GROUP].map(channel => ask('historyStart', user, channel)));
+    const all = await ask('historyStarts', user);
+    assert.deepEqual([LOBBY, SUB, OTHER, DM, GROUP].map(channel => all.get(channel) ?? null), each, 'one at a time and all at once agree');
+    return each;
+  };
+  assert.deepEqual(await starts(ANN), [then, then, then, null, then]);
+  assert.deepEqual(await starts(OWNER), [null, null, null, null, then], 'a group DM starts there for everyone');
+  db.exec("INSERT INTO everyone_permissions VALUES ('view_history')");
+  assert.deepEqual(await starts(ANN), [null, null, null, null, then]);
+  line(LOBBY, 'view_history', 0);
+  assert.deepEqual(await starts(ANN), [then, then, null, null, then], 'and what is in sync with it');
+  assert.equal(await ask('historyStart', BOT, LOBBY), never, 'nothing for someone who is not in it');
+});
+
+test('changing your own message takes what writing it there would', async () => {
+  const { db, line, ask } = open();
+  const may = async (user, channel) => [await ask('mayEditOwn', user, channel), await ask('mayEditOwn', user, channel, true)];
+  assert.deepEqual(await may(ANN, LOBBY), [false, false], 'and the permission itself');
+  db.exec("INSERT INTO everyone_permissions VALUES ('edit_own_messages')");
+  assert.deepEqual(await may(ANN, LOBBY), [true, true]);
+  line(LOBBY, 'send_messages', 0);
+  assert.deepEqual(await may(ANN, LOBBY), [false, true]);
+  line(LOBBY, 'post_in_threads', 0);
+  assert.deepEqual(await may(ANN, LOBBY), [false, false]);
+  assert.deepEqual(await may(ANN, SUB), [false, false], 'and what is in sync with it');
+  assert.deepEqual(await may(ANN, DM), [true, true]);
+  assert.deepEqual(await may(OWNER, LOBBY), [true, true]);
+});
+
+test('the people above someone are those the server refuses them for their rank', async () => {
+  const { db, give, set, line, ask } = open();
+  db.exec("INSERT INTO users VALUES (5, 0, 0, 0), (6, 0, 0, 0); INSERT INTO roles VALUES (4, 9, 'channel')");
+  give(ANN, HELPER);
+  give(ANN, MUTED);
+  give(BOT, HELPER);
+  give(GUEST, MUTED);
+  give(5, ADMINS);
+  give(6, 4);
+  const people = [OWNER, ANN, BOT, GUEST, 5, 6], rank = new Map();
+  assert.equal(await ask('peopleAbove', ANN), null, 'who can act on nobody needs no list');
+  line(LOBBY, 'delete_lower_messages', 1, { user: ANN });
+  assert.deepEqual((await ask('peopleAbove', ANN)).sort(), [OWNER, BOT, 5], 'one channel is enough for one');
+  for (const id of people) rank.set(id, await ask('getUserEffectiveLevel', id));
+  for (const id of people) set(id, 'remove_from_voice', 1);
+  for (const me of people) {
+    const above = await ask('peopleAbove', me);
+    const can = people.filter(id => id !== me && !!above && !above.includes(id));
+    assert.deepEqual(can, people.filter(id => id !== me && rank.get(id) < rank.get(me)), `person ${me}`);
+  }
+  assert.deepEqual(await ask('peopleAbove', OWNER), []);
+  assert.equal(await ask('peopleAbove', 6), null, 'no rank, so below nobody');
+});
+
 test('what is set on the person decides, then roles and Everyone add up', async () => {
-  const { give, set, may } = open();
+  const { db, give, set, join, may } = open();
+  join(GUEST, LOBBY);
   assert.equal(await may(ANN, 'use_voice'), true, 'Everyone');
   assert.equal(await may(BOT, 'use_voice'), true);
   assert.equal(await may(GUEST, 'use_voice'), false, 'guests have their own settings');
+  for (const user of [ANN, BOT, GUEST]) assert.equal(await may(user, 'delete_own_messages', LOBBY), false, 'nothing is allowed until it is given');
+  db.exec("INSERT INTO everyone_permissions VALUES ('delete_own_messages')");
+  for (const user of [ANN, BOT, GUEST]) assert.equal(await may(user, 'delete_own_messages', LOBBY), true, 'a guest too, for what they wrote');
   assert.equal(await may(ANN, 'pin_message'), false);
   give(ANN, HELPER);
   assert.equal(await may(ANN, 'pin_message'), true, 'a role');
@@ -240,7 +302,6 @@ test('when what is set on a person or in a channel cannot be read, the answer is
   // Administrators are found by the same table, so ask past that.
   t.mock.method(db, 'prepare', ((prepare) => (sql) => (sql.includes('FROM users u WHERE u.id') ? { get: () => undefined } : prepare(sql)))(db.prepare.bind(db)));
   assert.equal(await may(ANN, 'pin_message'), false);
-  assert.equal(await ask('isDenied', ANN, 'delete_own_messages'), true);
   assert.deepEqual(await ask('getUserPermissions', ANN), []);
 });
 
@@ -248,7 +309,7 @@ test('nothing else reads the permission tables to decide for itself', () => {
   // These store, convert, copy or list permissions. If a new file has to be
   // added here, it should not be answering "may this person": ask access.js.
   const known = ['access.js', 'accessConversion.js', 'accessLists.js', 'administrators.js', 'channelMembership.js', 'database.js', 'db/postgres/001-schema.sql', 'db/postgres/001-seed.json',
-    'db/postgres/schema.js', 'everyone.js', 'permissionThresholds.js', 'roleDefaults.js', 'roleOrder.js', 'routes/backup.js', 'serverTemplate.js',
+    'db/postgres/schema.js', 'everyone.js', 'kickConversion.js', 'permissionThresholds.js', 'roleDefaults.js', 'roleOrder.js', 'routes/backup.js', 'serverTemplate.js',
     'socketHandlers/admin.js', 'socketHandlers/channelAccess.js', 'socketHandlers/channelList.js', 'socketHandlers/channelPermissions.js', 'socketHandlers/ferry.js', 'socketHandlers/permExceptions.js', 'socketHandlers/roleViews.js', 'socketHandlers/roles.js'];
   const root = path.join(__dirname, '..', 'src');
   const found = fs.readdirSync(root, { recursive: true }).map(f => f.replaceAll('\\', '/'))

@@ -11,13 +11,18 @@ const { looksEncryptedFile } = require('../messageLimits');
 const ROOT = path.join(__dirname, '..', '..');
 
 module.exports = function registerUploads(deps) {
-  const { uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, userHasPermission, upload, fileUpload, uploadLimiter } = deps;
+  const { uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, verifyOwnerFromDb, userHasPermission, mayUploadSomewhere, upload, fileUpload, uploadLimiter } = deps;
 
-  // A bot's file for a DM or group chat is encrypted before it is uploaded
-  // (GUIDE.md, "Encryption for bots"). Why this one is refused, or null.
-  function botDmFileRefusal(user, req) {
+  const NO_UPLOADS = 'You don\'t have permission to upload files';
+
+  // Why a file for a DM or group chat is refused, or null. No channel's
+  // settings count there, so it takes uploading server-wide, and a bot's file
+  // is encrypted before it is uploaded (GUIDE.md, "Encryption for bots").
+  function dmFileRefusal(user, req) {
     const { getDb } = require('../database');
-    if (uploadScopeFromRequest(req) !== 'dm' || !getDb().prepare('SELECT is_bot FROM users WHERE id = ?').get(user.id)?.is_bot) return null;
+    if (uploadScopeFromRequest(req) !== 'dm') return null;
+    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'upload_files')) return NO_UPLOADS;
+    if (!getDb().prepare('SELECT is_bot FROM users WHERE id = ?').get(user.id)?.is_bot) return null;
     const head = Buffer.alloc(Math.min(req.file.size, 65536));
     const fd = fs.openSync(req.file.path, 'r');
     fs.readSync(fd, head, 0, head.length, 0);
@@ -34,12 +39,12 @@ module.exports = function registerUploads(deps) {
 
     // Check if user is banned
     const { getDb } = require('../database');
-    const ban = getDb().prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+    const ban = getDb().prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
     if (ban) return res.status(403).json({ error: 'Banned users cannot upload' });
 
     // Enforce upload_files permission (admin always allowed)
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'upload_files')) {
-      return res.status(403).json({ error: 'You don\'t have permission to upload files' });
+    if (!verifyAdminFromDb(user) && !mayUploadSomewhere(user.id)) {
+      return res.status(403).json({ error: NO_UPLOADS });
     }
 
     upload.single('image')(req, res, async (err) => {
@@ -52,10 +57,10 @@ module.exports = function registerUploads(deps) {
         fs.unlinkSync(req.file.path);
         return res.status(400).json({ error: `Image too large (max ${capMb} MB)` });
       }
-      const botWhy = botDmFileRefusal(user, req);
-      if (botWhy) {
+      const dmWhy = dmFileRefusal(user, req);
+      if (dmWhy) {
         fs.unlinkSync(req.file.path);
-        return res.status(400).json({ error: botWhy });
+        return res.status(400).json({ error: dmWhy });
       }
 
       // Validate file magic bytes (don't trust MIME type alone)
@@ -105,12 +110,12 @@ module.exports = function registerUploads(deps) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
     const { getDb } = require('../database');
-    const ban = getDb().prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
+    const ban = getDb().prepare('SELECT id FROM active_bans WHERE user_id = ?').get(user.id);
     if (ban) return res.status(403).json({ error: 'Banned users cannot upload' });
 
     // Enforce upload_files permission (admin always allowed)
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'upload_files')) {
-      return res.status(403).json({ error: 'You don\'t have permission to upload files' });
+    if (!verifyAdminFromDb(user) && !mayUploadSomewhere(user.id)) {
+      return res.status(403).json({ error: NO_UPLOADS });
     }
 
     fileUpload.single('file')(req, res, async (err) => {
@@ -123,10 +128,10 @@ module.exports = function registerUploads(deps) {
         fs.unlinkSync(req.file.path);
         return res.status(400).json({ error: `File too large (max ${capMb} MB)` });
       }
-      const botWhy = botDmFileRefusal(user, req);
-      if (botWhy) {
+      const dmWhy = dmFileRefusal(user, req);
+      if (dmWhy) {
         fs.unlinkSync(req.file.path);
-        return res.status(400).json({ error: botWhy });
+        return res.status(400).json({ error: dmWhy });
       }
 
       const isImage = /^image\//.test(req.file.mimetype);
@@ -233,19 +238,17 @@ module.exports = function registerUploads(deps) {
     return results;
   }
 
-  // Only admins can download the games or see how the download went.
-  function flashAdmin(req, res) {
+  // Only the Owner can download the games or see how the download went.
+  function flashOwner(req, res) {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
     if (!user) { res.status(401).json({ error: 'Unauthorized' }); return false; }
-    const { getDb } = require('../database');
-    const adminRow = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(user.id);
-    if (!adminRow || !adminRow.is_admin) { res.status(403).json({ error: 'Only admins can install flash games' }); return false; }
+    if (!verifyOwnerFromDb(user)) { res.status(403).json({ error: 'Only the Owner can install flash games' }); return false; }
     return true;
   }
 
   app.post('/api/install-flash-roms', (req, res) => {
-    if (!flashAdmin(req, res)) return;
+    if (!flashOwner(req, res)) return;
     if (!flashInstall.running) {
       flashInstall.running = true;
       flashInstall.results = null;
@@ -261,7 +264,7 @@ module.exports = function registerUploads(deps) {
   });
 
   app.get('/api/install-flash-roms', (req, res) => {
-    if (!flashAdmin(req, res)) return;
+    if (!flashOwner(req, res)) return;
     res.json({ running: flashInstall.running, results: flashInstall.results });
   });
 

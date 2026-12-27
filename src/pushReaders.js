@@ -16,7 +16,7 @@ function pushReaders(db, channelId) {
   try {
     if (!db.prepare('SELECT 1 FROM channels WHERE id = ?').get(channelId)) return () => false;
     banned = new Set(db.prepare(`
-      SELECT b.user_id FROM bans b JOIN channel_members cm ON cm.user_id = b.user_id WHERE cm.channel_id = ?
+      SELECT b.user_id FROM active_bans b JOIN channel_members cm ON cm.user_id = b.user_id WHERE cm.channel_id = ?
     `).all(channelId).map(r => r.user_id));
   } catch (err) {
     console.warn('[push] could not check who may read the channel, sending no push:', err.message);
