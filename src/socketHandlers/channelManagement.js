@@ -256,4 +256,4 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
   }, { acknowledge: true });
 }
 
-module.exports = { registerChannelManagement, notifyExpiry };
+module.exports = { registerChannelManagement, notifyExpiry, emitRoom };

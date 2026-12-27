@@ -76,17 +76,15 @@ test('with nothing picked, a hand-arranged list stays manual and any other shows
 });
 
 test('set-preference takes only the three sorts for dm_sort and it can be deleted', () => {
-  const src = read('src/socketHandlers/users.js');
-  assert.match(src, /'dm_sort',\n/);
-  assert.match(src, /if \(key === 'dm_sort' && !DM_SORT_MODES\.includes\(value\)\) return;/);
-  assert.match(src, /const deletableKeys = \[[^\]]*'dm_sort'[^\]]*\]/);
+  const { allowedKeys, deletableKeys, CHOICES } = require('../src/socketHandlers/preferences');
+  assert.ok(allowedKeys.includes('dm_sort') && deletableKeys.includes('dm_sort'));
+  assert.deepEqual(CHOICES.dm_sort, ['recent', 'alpha', 'manual']);
 });
 
 test('set-preference keeps dm_order through the cleaner and it can be deleted', () => {
-  const src = read('src/socketHandlers/users.js');
-  assert.match(src, /'dm_order',\n/);
-  assert.match(src, /stored = cleanDmOrder\(db, socket\.user\.id, value\);\n\s*if \(!stored\) return;/);
-  assert.match(src, /const deletableKeys = \[[^\]]*'dm_order'[^\]]*\]/);
+  const { allowedKeys, deletableKeys } = require('../src/socketHandlers/preferences');
+  assert.ok(allowedKeys.includes('dm_order') && deletableKeys.includes('dm_order'));
+  assert.match(read('src/socketHandlers/preferences.js'), /stored = yield cleanDmOrder\(tx, userId, value\);/);
 });
 
 // A database that answers the one query the cleaner makes: the DM codes this

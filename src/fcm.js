@@ -66,9 +66,6 @@ function initFcm(dataDir) {
     relayUrl = process.env.FCM_RELAY_URL || DEFAULT_RELAY;
     const configuredKey = process.env.FCM_PUSH_KEY || process.env.HAVEN_PUSH_RELAY_KEY || '';
     relayKey = configuredKey || DEFAULT_KEY;
-    if (!configuredKey) {
-      console.warn('⚠️  FCM relay is using the built-in default push key; set FCM_PUSH_KEY (or HAVEN_PUSH_RELAY_KEY) to override.');
-    }
     if (relayUrl && relayKey) {
       via = relayUrl === DEFAULT_RELAY ? 'Haven Global Relay' : `Custom Relay ${relayUrl}`;
       mode = 'relay';

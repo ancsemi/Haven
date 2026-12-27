@@ -193,7 +193,30 @@ module.exports = function registerLinkPreview(deps) {
     const url = (typeof req.query.url === 'string' ? req.query.url : '').trim();
     if (!url) return res.status(400).json({ error: 'Missing url param' });
 
-    // Cache check FIRST: cache hits should never consume a rate-limit slot.
+    // ── Auto-mod domain gate (v3.42.0) ──────────────────────
+    // This is the control that closes the passive IP leak, and it matters more
+    // than the click-through case. Haven renders og:image and bare image URLs
+    // straight from the third-party host in every viewer's browser, so a hostile
+    // link hands the attacker the IP and User-Agent of everyone who merely
+    // scrolls past the message. Refusing to unfurl a non-allowlisted host means
+    // no client is ever told to fetch from it. It comes before the caches, so a
+    // domain taken off the list stops previewing at once.
+    try {
+      const automod = require('../automod');
+      if (!automod.previewAllowed(url)) {
+        return res.status(403).json({ error: 'Link previews are not enabled for that domain' });
+      }
+    } catch (err) {
+      // Fail closed: unfurling a host the admin has not allowed is the IP leak
+      // this gate exists to stop. Logged once so a broken gate cannot flood the log.
+      if (!_previewGateErrorLogged) {
+        _previewGateErrorLogged = true;
+        console.error('[link-preview] Domain allowlist check failed, refusing previews:', err.message);
+      }
+      return res.status(403).json({ error: 'Link previews are not enabled for that domain' });
+    }
+
+    // Cache check before the rate limit: cache hits should never consume a rate-limit slot.
     // Reopening a chat full of links was hitting 429 because the limiter ran
     // before the cache lookup. (#5337)
     const cached = linkPreviewCache.get(url);
@@ -233,6 +256,13 @@ module.exports = function registerLinkPreview(deps) {
       return sendJson(body);
     };
 
+    // A site that did not answer is asked again next time: neither this server
+    // nor the browser remembers the blank.
+    const noAnswer = () => {
+      res.set('Cache-Control', 'no-store');
+      return sendJson({ title: null, description: null, image: null, siteName: null });
+    };
+
     // Validate the initial URL is safe (protocol, hostname, DNS)
     let parsed;
     try {
@@ -242,28 +272,6 @@ module.exports = function registerLinkPreview(deps) {
       // exists, resolves, or sits on a private network. The reason is logged.
       logPreviewFailure('link-preview', err);
       return res.status(400).json({ error: PREVIEW_FAILED });
-    }
-
-    // ── Auto-mod domain gate (v3.42.0) ──────────────────────
-    // This is the control that closes the passive IP leak, and it matters more
-    // than the click-through case. Haven renders og:image and bare image URLs
-    // straight from the third-party host in every viewer's browser, so a hostile
-    // link hands the attacker the IP and User-Agent of everyone who merely
-    // scrolls past the message. Refusing to unfurl a non-allowlisted host means
-    // no client is ever told to fetch from it.
-    try {
-      const automod = require('../automod');
-      if (!automod.previewAllowed(url)) {
-        return res.status(403).json({ error: 'Link previews are not enabled for that domain' });
-      }
-    } catch (err) {
-      // Fail closed: unfurling a host the admin has not allowed is the IP leak
-      // this gate exists to stop. Logged once so a broken gate cannot flood the log.
-      if (!_previewGateErrorLogged) {
-        _previewGateErrorLogged = true;
-        console.error('[link-preview] Domain allowlist check failed, refusing previews:', err.message);
-      }
-      return res.status(403).json({ error: 'Link previews are not enabled for that domain' });
     }
 
     // Use a real browser UA: many sites (Twitter/X, Instagram, etc.) serve
@@ -533,7 +541,7 @@ module.exports = function registerLinkPreview(deps) {
           });
         } catch {
           // A hop pointed somewhere private, or the page never answered.
-          return res.json({ title: null, description: null, image: null, siteName: null });
+          return noAnswer();
         }
         const currentUrl = resp.url;
         previewBase = currentUrl;
@@ -643,7 +651,7 @@ module.exports = function registerLinkPreview(deps) {
 
       res.json(data);
     } catch {
-      res.json({ title: null, description: null, image: null, siteName: null });
+      noAnswer();
     }
   });
 

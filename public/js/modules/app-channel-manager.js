@@ -50,6 +50,13 @@ _initChannelManager() {
   document.getElementById('cm-down').addEventListener('click', () => this._cmShift(1));
   document.getElementById('cm-save').addEventListener('click', () => this._cmSave());
   document.getElementById('cm-cancel').addEventListener('click', () => this._cmClose());
+  // The corner close button and Escape hide the window first, then say so:
+  // with changes waiting, it comes back and asks.
+  document.getElementById('channel-manager-modal').addEventListener('modal-dismiss', (e) => {
+    if (!this._cm) return;
+    if ([...this._cm.rows.values()].some(r => this._cmChanged(r))) e.currentTarget.style.display = 'flex';
+    this._cmClose();
+  });
   modal.addEventListener('click', (e) => { if (e.target === modal) this._cmClose(); });
   document.getElementById('cm-sorting').addEventListener('click', () => this._cmOpenSorting());
 
@@ -300,9 +307,13 @@ _cmSave() {
 },
 
 async _cmClose() {
-  if (!this._cm) return;
-  const unsaved = [...this._cm.rows.values()].some(r => this._cmChanged(r));
-  if (unsaved && !await this._confirm(t('channel_manager.discard_confirm'))) return;
+  if (!this._cm || this._cmAsking) return;
+  if ([...this._cm.rows.values()].some(r => this._cmChanged(r))) {
+    this._cmAsking = true;
+    let ok;
+    try { ok = await this._confirm(t('channel_manager.discard_confirm')); } finally { this._cmAsking = false; }
+    if (!ok) return;
+  }
   this._cm = null;
   document.getElementById('channel-manager-modal').style.display = 'none';
 },

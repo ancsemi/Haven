@@ -1,7 +1,7 @@
 'use strict';
 
 // Profile badges (#5632): the admin's badge list, giving and taking back
-// hand-given badges, and a member hiding a badge on their own card.
+// hand-given badges. A member hiding one of their own is in profiles.js.
 // Data and counting live in src/badges.js; icon uploads in src/routes/badges.js.
 //
 // Rules, the same ones role assignment follows:
@@ -258,22 +258,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('[badges] revoke failed:', err.message);
       cb({ error: 'Could not take the badge back' });
-    }
-  });
-
-  // A member hides one of their own badges, or shows it again.
-  socket.on('set-badge-hidden', (data, callback) => {
-    const cb = answer(callback);
-    if (!socket.user || socket.user.isBot) return cb({ error: 'Invalid request' });
-    if (!data || typeof data.hidden !== 'boolean') return cb({ error: 'Invalid request' });
-    try {
-      const badge = badges.getBadge(db, data.badgeId);
-      if (!badge) return cb({ error: 'Badge not found' });
-      badges.setBadgeHidden(db, socket.user.id, badge.id, data.hidden);
-      cb({ ok: true, hidden: data.hidden });
-    } catch (err) {
-      console.error('[badges] hide failed:', err.message);
-      cb({ error: 'Could not save that' });
     }
   });
 };

@@ -40,7 +40,7 @@ function convertChannelCodes(db) {
  * 4.4.2 and old server codes hold no list: they open the default channels
  * for new members.
  */
-function inviteChannelIds(db, stored) {
+function channelIdsOf(stored, defaultChannels) {
   const ids = (text) => {
     try {
       const list = JSON.parse(text || 'null');
@@ -49,8 +49,10 @@ function inviteChannelIds(db, stored) {
   };
   const own = ids(stored);
   if (own) return new Set(own);
-  const defaults = ids(db.prepare("SELECT value FROM server_settings WHERE key = 'default_join_channels'").get()?.value);
+  const defaults = ids(defaultChannels);
   return defaults && defaults.length ? new Set(defaults) : null;
 }
+const defaultChannels = (db) => db.prepare("SELECT value FROM server_settings WHERE key = 'default_join_channels'").get();
+const inviteChannelIds = (db, stored) => channelIdsOf(stored, defaultChannels(db)?.value);
 
-module.exports = { convertChannelCodes, inviteChannelIds };
+module.exports = { convertChannelCodes, inviteChannelIds, channelIdsOf, defaultChannels };

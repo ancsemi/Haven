@@ -41,4 +41,10 @@ function topicAuthorRefusal({ mute, mayEdit, archived }) {
   return null;
 }
 
-module.exports = { pickTopicTags, topicTitle, topicAuthorRefusal };
+// Closed by someone other than its author. The author cannot reopen it. A
+// topic closed before closed_by existed counts as closed by its author.
+function closedByModerator(topic) {
+  return !!topic.closed && topic.closed_by != null && topic.closed_by !== topic.user_id;
+}
+
+module.exports = { pickTopicTags, topicTitle, topicAuthorRefusal, closedByModerator };

@@ -6,6 +6,7 @@ const { setUpChannel, ownList } = require('../accessLists');
 const { syncSteps } = require('../channelMembership');
 const { roomCode, roomForSettings, updateRoomSettings, normalizeCategory, roomTopic } = require('../db/channelSettings');
 const { CHANNEL_NAME_RE, isInt } = require('./helpers');
+const { canReach } = require('./channelAccess');
 const createPermissions = require('./asyncPermissions');
 const { registerChannelManagement } = require('./channelManagement');
 const writeAudit = require('../db/postgres/audit');
@@ -14,10 +15,6 @@ function expiry(data) {
   if (!data.temporary || !data.duration) return null;
   const hours = Math.max(1, Math.min(720, parseInt(data.duration, 10)));
   return Number.isNaN(hours) ? null : new Date(Date.now() + hours * 3600000).toISOString();
-}
-
-function* canReach(actor, perms, room) {
-  return !(yield perms.openRefusal(actor, room.id));
 }
 
 module.exports = function registerChannelStructure(socket, ctx, on = socket.on.bind(socket)) {

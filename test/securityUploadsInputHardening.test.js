@@ -490,7 +490,7 @@ test('haven-push-relay Express server enforces auth, validation, and per-IP/glob
   assert.equal((await gPost()).status, 429);
 });
 
-test('src/fcm.js honors HAVEN_PUSH_RELAY_KEY override and warns on default fallback', async (t) => {
+test('src/fcm.js honors HAVEN_PUSH_RELAY_KEY override and starts quietly with the shared key', async (t) => {
   const fcmPath = require.resolve('../src/fcm');
   const prevUrl = process.env.FCM_RELAY_URL;
   const prevKey = process.env.FCM_PUSH_KEY;
@@ -514,7 +514,7 @@ test('src/fcm.js honors HAVEN_PUSH_RELAY_KEY override and warns on default fallb
   delete require.cache[fcmPath];
   const fcm = require('../src/fcm');
   fcm.initFcm('/nonexistent-haven-data');
-  assert.ok(warnings.some((w) => /default push key/i.test(w)), 'must warn when falling back to built-in default key');
+  assert.deepEqual(warnings.filter((w) => /push key/i.test(w)), [], 'the shared key is the normal setup, not a fault');
 
   let sentHeader = null;
   global.fetch = async (_url, init) => {

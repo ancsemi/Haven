@@ -14,6 +14,7 @@ const { migrateImportedAuthors } = require('./importAuthors');
 const forumUnread = require('./forumUnread');
 const calendarEvents = require('./calendarEvents');
 const { migrateForumVotes } = require('./forumVotes');
+const { migrateTopicCohosts } = require('./topicCohosts');
 const { migrateForumBlog } = require('./forumBlog');
 const { migrateMessageNsfw } = require('./messageNsfw');
 const { convertPermissionThresholds } = require('./permissionThresholds');
@@ -1233,6 +1234,7 @@ function initDatabase() {
   addColumn('channels', 'is_group', "INTEGER DEFAULT 0");
   migrateSelfDms(db, addColumn);
   migrateForumVotes(db, addColumn);
+  migrateTopicCohosts(db, addColumn);
   migrateForumBlog(addColumn);
   migrateMessageNsfw(addColumn);
   db.exec(`
@@ -1840,6 +1842,8 @@ function initDatabase() {
     { name: 'tags',  sql: "ALTER TABLE messages ADD COLUMN tags TEXT DEFAULT NULL" },
     // Closed topics grey out and sit below the open ones (#5624).
     { name: 'closed', sql: "ALTER TABLE messages ADD COLUMN closed INTEGER DEFAULT 0" },
+    // Who closed it, so an author cannot reopen what a moderator closed.
+    { name: 'closed_by', sql: "ALTER TABLE messages ADD COLUMN closed_by INTEGER DEFAULT NULL" },
     // NSFW topics blur their picture and preview until clicked, and stay out
     // of the list for anyone who hides NSFW channels (#5633).
     { name: 'nsfw', sql: "ALTER TABLE messages ADD COLUMN nsfw INTEGER DEFAULT 0" },

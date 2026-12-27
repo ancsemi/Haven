@@ -8,6 +8,12 @@ function reachable(ctx, user, ch) {
   return ch && !ctx.openRefusal(user, ch.id) ? ch : null;
 }
 
+// The same question as steps (db/transactionSteps.js), for a channel the
+// caller has already read.
+function* canReach(user, perms, room) {
+  return !(yield perms.openRefusal(user, room.id));
+}
+
 function reachableChannel(ctx, user, channelId) {
   if (!Number.isInteger(channelId) || channelId <= 0) return null;
   try {
@@ -67,4 +73,4 @@ function stillInside(ctx, user, channelId, userIds) {
     .all(channelId, ...userIds).filter(c => reachableChannel(ctx, user, c.id)).map(c => c.name);
 }
 
-module.exports = { reachableChannel, reachableChannelByCode, closedChannel, memberRules, stillInside };
+module.exports = { canReach, reachableChannel, reachableChannelByCode, closedChannel, memberRules, stillInside };

@@ -1,7 +1,6 @@
 'use strict';
 
 const { reserveCode } = require('./directMessages');
-const { transactionSteps } = require('./transactionSteps');
 
 const sameIds = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
 const marks = ids => ids.map(() => '?').join(',');
@@ -50,18 +49,16 @@ function* payload(tx, ch, withKeys = false) {
   return { id: ch.id, code: ch.code, name: ch.name, is_dm: 1, is_group: 1, members, pending };
 }
 
-function listInvites(db, userId) {
-  return transactionSteps(db, function* (tx) {
-    const rows = yield tx.prepare(`SELECT c.id, c.code, c.name, i.invited_by, COALESCE(u.display_name, u.username) AS inviter
-      FROM dm_group_invites i JOIN channels c ON c.id = i.channel_id LEFT JOIN users u ON u.id = i.invited_by
-      WHERE i.user_id = ? AND c.is_group = 1`).all(userId);
-    const invites = [];
-    for (const row of rows) {
-      const invite = yield* payload(tx, row);
-      invites.push({ ...invite, invitedBy: { id: row.invited_by, username: row.inviter } });
-    }
-    return invites;
-  }, { readOnly: true });
+function* listInvites(tx, userId) {
+  const rows = yield tx.prepare(`SELECT c.id, c.code, c.name, i.invited_by, COALESCE(u.display_name, u.username) AS inviter
+    FROM dm_group_invites i JOIN channels c ON c.id = i.channel_id LEFT JOIN users u ON u.id = i.invited_by
+    WHERE i.user_id = ? AND c.is_group = 1`).all(userId);
+  const invites = [];
+  for (const row of rows) {
+    const invite = yield* payload(tx, row);
+    invites.push({ ...invite, invitedBy: { id: row.invited_by, username: row.inviter } });
+  }
+  return invites;
 }
 
 function eligibleUsers(tx, ids) {

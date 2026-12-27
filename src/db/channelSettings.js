@@ -52,16 +52,13 @@ function subchannelSortMode(data) {
 }
 
 function roomsForReorder(db, codes) {
-  const pg = db.kind === 'postgres';
-  const columns = pg ? 'id, code, role_gate, parent_channel_id' : 'parent_channel_id';
-  const marks = codes.map(() => '?').join(',');
   // Lock in the same order when two editors move overlapping sets of rooms.
-  const lock = pg ? ' ORDER BY id FOR NO KEY UPDATE' : '';
-  return db.prepare(`SELECT ${columns} FROM channels WHERE code IN (${marks}) AND is_dm = 0${lock}`).all(...codes);
+  return db.prepare(`SELECT id, code, role_gate, parent_channel_id FROM channels
+    WHERE code IN (${codes.map(() => '?').join(',')}) AND is_dm = 0 ORDER BY id${db.sql.lock('noKeyUpdate')}`).all(...codes);
 }
 
 function roomPositionUpdate(db) {
-  return db.prepare('UPDATE channels SET position = ? WHERE code = ?');
+  return db.prepare('UPDATE channels SET position = ? WHERE id = ?');
 }
 
 module.exports = {

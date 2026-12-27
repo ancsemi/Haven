@@ -140,6 +140,8 @@ function generateCustomPalette(h, s, v, vibrancy, lightBase, accent) {
     // Black or white button text, whichever reads better, only in light
     // mode: dark Custom and RGB keep the white text they always had.
     ...(lightBase ? { '--accent-text': getAccentTextColor(...hsvToRgb(ac.h, ac.s, aV)) } : {}),
+    // Unread counts are small text on the accent, so they always get it.
+    '--unread-badge-text': getAccentTextColor(...hsvToRgb(ac.h, ac.s, aV)),
     '--accent-hover':   hsvToHex(ac.h, Math.max(ac.s - 0.15, 0), Math.min(aV + 0.15, 1)),
     '--accent-dim':     hsvToHex(ac.h, Math.min(ac.s + 0.1, 1), Math.max(aV - 0.2, 0)),
     '--accent-glow':    `rgba(${rgb.join(',')}, ${(0.15 + vib * 0.20).toFixed(2)})`,
@@ -211,7 +213,7 @@ function _cachePalette(palette) {
 function clearCustomVars() {
   if (_themeStyleEl) { _themeStyleEl.textContent = ''; }
   // Also remove any leftover inline custom properties (legacy path)
-  const keys = ['--accent','--accent-text','--accent-hover','--accent-dim','--accent-glow',
+  const keys = ['--accent','--accent-text','--unread-badge-text','--accent-hover','--accent-dim','--accent-glow',
     '--bg-primary','--bg-secondary','--bg-tertiary','--bg-hover','--bg-active',
     '--bg-input','--bg-card','--text-primary','--text-secondary','--text-muted',
     '--text-link','--border','--border-light','--success','--danger','--warning',

@@ -42,7 +42,7 @@
 .cm-count { font-size: 0.8rem; color: var(--text-muted); flex-basis: 100%; }
 .cm-tag-group, .cm-order { display: flex; gap: 4px; align-items: center; }
 
-.cm-footer { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.cm-footer { gap: 8px; align-items: center; }
 .cm-status { flex: 1; font-size: 0.8rem; color: var(--text-muted); text-align: right; }
 .cm-status.cm-status-error { color: var(--danger, #e05555); }
 

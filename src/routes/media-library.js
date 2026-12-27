@@ -75,7 +75,7 @@ module.exports = function registerMediaLibrary(deps) {
       if (err) return res.status(400).json({ error: err.message, code: err.code });
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
-      const audio = validateAudioMagic(req.file.path, req.file.mimetype);
+      const audio = validateAudioMagic(req.file.path);
       if (!audio) {
         discardTempUpload(req.file);
         return res.status(400).json({ error: 'File content does not match audio type' });
@@ -285,7 +285,7 @@ module.exports = function registerMediaLibrary(deps) {
       if (err) return res.status(400).json({ error: err.message, code: err.code });
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
-      const img = validateImageMagic(req.file.path, req.file.mimetype);
+      const img = validateImageMagic(req.file.path);
       if (!img) {
         discardTempUpload(req.file);
         return res.status(400).json({ error: 'File content does not match image type' });
@@ -334,7 +334,7 @@ module.exports = function registerMediaLibrary(deps) {
       for (const file of req.files) {
         const name = cleanEmojiName(path.basename(Buffer.from(file.originalname, 'latin1').toString('utf8'), path.extname(file.originalname))) || cleanEmojiName(path.basename(file.filename, path.extname(file.filename)));
         if (!isEmojiName(name)) { discardTempUpload(file); errors.push({ name, error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); continue; }
-        const img = validateImageMagic(file.path, file.mimetype);
+        const img = validateImageMagic(file.path);
         if (!img) { discardTempUpload(file); errors.push({ name, error: 'File content does not match image type' }); continue; }
         let finalName;
         try { finalName = ensureSafeExtension(file, img.ext); } catch { discardTempUpload(file); errors.push({ name, error: 'Failed to validate file' }); continue; }
@@ -574,7 +574,7 @@ module.exports = function registerMediaLibrary(deps) {
       if (err) return res.status(400).json({ error: err.message, code: err.code });
       if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
-      const img = validateImageMagic(req.file.path, req.file.mimetype);
+      const img = validateImageMagic(req.file.path);
       if (!img) {
         discardTempUpload(req.file);
         return res.status(400).json({ error: 'File content does not match image type' });
@@ -631,7 +631,7 @@ module.exports = function registerMediaLibrary(deps) {
           .replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
         if (!name) name = path.basename(file.filename, path.extname(file.filename));
         if (name.length > 40) name = name.slice(0, 40);
-        const img = validateImageMagic(file.path, file.mimetype);
+        const img = validateImageMagic(file.path);
         if (!img) { discardTempUpload(file); errors.push({ name, error: 'File content does not match image type' }); continue; }
         let finalName;
         try { finalName = ensureSafeExtension(file, img.ext); } catch { discardTempUpload(file); errors.push({ name, error: 'Failed to validate file' }); continue; }

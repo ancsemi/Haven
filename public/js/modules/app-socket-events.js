@@ -7,6 +7,7 @@ export default {
 
 _listenFeatureEvents() {
   this._listenForumVotes?.();
+  this._listenForumCohosts?.();
   this._listenCalendar?.();
   this._listenForumBlog?.();
   // ── Read receipts across this account's devices ─────
@@ -208,6 +209,8 @@ _listenFeatureEvents() {
       // arrive before the history does. (#6017)
       if (wasEmpty && this._lastRenderedChannel === data.channelCode
           && this._lastRenderedMessages && this._lastRenderedMessages.length) {
+        // A message link just brought someone here: stay on that message.
+        if (this._jumpSettleId && !this._forumActive) this._jumpTargetId = this._jumpSettleId;
         try { this._renderMessages(this._lastRenderedMessages, this._lastRenderedReadId); } catch (err) { console.warn('[Messages] re-render after the member list arrived failed', err); }
       }
     }
@@ -411,7 +414,7 @@ _listenMessageChanges() {
       }
       // A forum card shows a title and a snippet rather than the message
       // body, so it is rebuilt from the new text instead of patched in place.
-      if (this._forumActive && this._forumApplyContentEdit?.(data.messageId, displayContent)) return;
+      if (this._forumActive && this._forumApplyContentEdit?.(data.messageId, displayContent, data.editedBy)) return;
       msgEls.forEach((msgEl) => {
         const contentEl = msgEl.querySelector('.message-content, .thread-msg-content');
         if (!contentEl) return;

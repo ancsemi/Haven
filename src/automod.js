@@ -117,6 +117,12 @@ function enabled() { return settings().automod_enabled === 'true'; }
 // The browser checks links in encrypted DMs itself, so it is told
 // who in a DM this covers (socketHandlers/index.js).
 
+function domainLists(rows) {
+  const allow = new Map(), deny = new Map();
+  for (const row of rows) (row.mode === 'deny' ? deny : allow).set(row.domain, row.include_subdomains !== 0);
+  return { allow, deny };
+}
+
 function policy() {
   settings();
   return policyFrom(_cache);
@@ -131,6 +137,23 @@ function policyFrom({ settings: s, allow, deny }) {
     blockPunycode: s.automod_block_punycode === 'true',
     blockObfuscated: s.automod_block_obfuscated === 'true'
   };
+}
+
+// What the browser is sent: the same rules, or nothing to enforce while the
+// filter is off.
+function linkPolicyFrom(state) {
+  if (state.settings.automod_enabled !== 'true') return { enabled: false, mode: 'off', allow: [], deny: [], scanDms: false };
+  return { ...policyFrom(state), enabled: true, scanDms: state.settings.automod_scan_dms === 'true' };
+}
+
+function linkPolicy() {
+  settings();
+  return linkPolicyFrom(_cache);
+}
+
+// The same from settings and domain rows the caller has read (PostgreSQL).
+function linkPolicyWithSettings(saved, domains) {
+  return linkPolicyFrom({ settings: { ...DEFAULTS, ...saved }, ...domainLists(domains) });
 }
 
 // Public: is this host allowed to be linked / previewed / inline-rendered?
@@ -165,11 +188,7 @@ function checkText(text, ctx = {}) {
 // The async runtime loads the same policy through its own connection.
 function checkTextWithSettings(text, ctx, saved, domains) {
   const s = { ...DEFAULTS, ...saved };
-  const allow = new Map(), deny = new Map();
-  for (const row of domains) {
-    (row.mode === 'deny' ? deny : allow).set(row.domain, row.include_subdomains !== 0);
-  }
-  return checkTextAgainst(text, ctx, { settings: s, words: compileWordGroups(s.automod_words), allow, deny });
+  return checkTextAgainst(text, ctx, { settings: s, words: compileWordGroups(s.automod_words), ...domainLists(domains) });
 }
 
 function checkTextAgainst(text, ctx, state) {
@@ -388,6 +407,8 @@ module.exports = {
   enabled,
   checkText,
   checkTextWithSettings,
+  linkPolicy,
+  linkPolicyWithSettings,
   checkHost,
   countsAsStrike,
   newAccountWaitMinutes,

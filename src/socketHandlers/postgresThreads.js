@@ -226,4 +226,4 @@ function createPostgresThreads(io, db, posting, channelMembers) {
   return { list, load, send };
 }
 
-module.exports = { createPostgresThreads, emitThreadRead, historyThreads };
+module.exports = { createPostgresThreads, historyThreads };
