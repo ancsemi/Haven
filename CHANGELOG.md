@@ -16,10 +16,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
 
 ### Changed
+- In Settings, clicking the open page's name in the sidebar folds its list of sections away, and clicking it again brings the list back. An arrow beside the name shows which way it is.
+- A forum topic that a moderator closed stays closed: its author can no longer reopen it. Authors still close and reopen their own topics as before.
+- Someone in a timeout cannot vote in polls until it ends, the same as posting and reacting.
+- A display name can no longer be the same as another member's login name, even when that member goes by a different display name.
 - More of Haven is in Brazilian Portuguese: the emoji Favorites tab and the Create Channel options (thanks jepharaujo, #6025, #6026).
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- In Settings, a page picked during a search keeps its list of sections after the search is cleared.
 - The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
 - The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.
 - "Open DMs in fullscreen" (Settings > Chat) now applies to every way of opening a DM: the Message button, right-click > Message and DM links, not only a click in the sidebar (#6037).

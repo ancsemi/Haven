@@ -1774,6 +1774,8 @@ function initDatabase() {
     { name: 'tags',  sql: "ALTER TABLE messages ADD COLUMN tags TEXT DEFAULT NULL" },
     // Closed topics grey out and sit below the open ones (#5624).
     { name: 'closed', sql: "ALTER TABLE messages ADD COLUMN closed INTEGER DEFAULT 0" },
+    // Who closed it, so an author cannot reopen what a moderator closed.
+    { name: 'closed_by', sql: "ALTER TABLE messages ADD COLUMN closed_by INTEGER DEFAULT NULL" },
     // NSFW topics blur their picture and preview until clicked, and stay out
     // of the list for anyone who hides NSFW channels (#5633).
     { name: 'nsfw', sql: "ALTER TABLE messages ADD COLUMN nsfw INTEGER DEFAULT 0" },

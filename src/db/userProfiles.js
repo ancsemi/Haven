@@ -186,10 +186,11 @@ function displayNameForUpdate(db, userId) {
   return db.prepare('SELECT username, display_name, display_name_locked, password_version FROM users WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(userId);
 }
 
+// Someone else's display name or login name. The login name counts even when
+// they show another one: mentions and profile cards still use it.
 function conflictingDisplayName(db, userId, name) {
   return db.prepare(`
-    SELECT id FROM users WHERE id != ?
-      AND (LOWER(display_name) = LOWER(?) OR (display_name IS NULL AND LOWER(username) = LOWER(?)))
+    SELECT id FROM users WHERE id != ? AND (LOWER(display_name) = LOWER(?) OR LOWER(username) = LOWER(?))
     LIMIT 1
   `).get(userId, name, name);
 }

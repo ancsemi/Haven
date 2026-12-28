@@ -20,8 +20,10 @@ const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
 const { runAsync } = require('../db/transactionSteps');
 const { registerRoleViews } = require('./roleViews');
+const registerBadges = require('./badges');
+const registerChannelTypes = require('./channelTypes');
 const registerChannelSettings = require('./channelSettings');
-const registerChannelFunctions = require('./postgresChannelSettings');
+const registerChannelFunctions = require('./channelFunctions');
 const registerAdminLists = require('./adminLists');
 const { topicList, forumTopics, decorateTopics } = require('./forumLists');
 const registerForumVotes = require('./forumVotes');
@@ -30,6 +32,7 @@ const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const registerReadMarkers = require('./readMarkers');
 const registerPolls = require('./polls');
+const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
@@ -41,6 +44,7 @@ const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
 const createReadPositions = require('../db/readPositions');
+const registerCalendar = require('./calendar');
 const automod = require('../automod');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
@@ -60,6 +64,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
   };
   const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
+  const calendar = { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks, calendarChanges: new Map() };
   const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
   const profiles = {
     io, db, logAudit, postingChecks: posting.postingChecks, profileChanges: new Map(),
@@ -323,14 +328,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     on('get-thread-messages', data => threads.load(socket, data));
     on('send-thread-message', (data, callback) => threads.send(socket, data, callback));
     on('edit-message', data => messageActions.edit(socket, data));
-    on('add-reaction', data => messageActions.react(socket, data, true));
-    on('remove-reaction', data => messageActions.react(socket, data, false));
     on('delete-message', data => messageActions.remove(socket, data));
-    on('pin-message', data => messageActions.pin(socket, data, true));
-    on('unpin-message', data => messageActions.pin(socket, data, false));
-    on('archive-message', data => messageActions.protect(socket, data, true));
-    on('unarchive-message', data => messageActions.protect(socket, data, false));
-    on('get-pinned-messages', data => messageActions.getPins(socket, data));
+    registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges: messageActions.pending }, on);
     on('typing', async data => {
       const code = data?.code;
       if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return;
@@ -397,6 +396,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerPreferences(socket, { db }, on);
     registerEncryptionKeys(socket, { io, db }, on);
     registerRoleViews(socket, on, db, permissions);
+    registerBadges(socket, { db, logAudit }, on);
+    registerChannelTypes(socket, channelSettings, on);
     registerChannelSettings(socket, channelSettings, on);
     registerChannelFunctions(socket, channelSettings, on);
     registerAdminLists(socket, { db, linkPolicy }, on);
@@ -412,6 +413,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerTopicCohosts(socket, { io, db, roomAudience }, on);
     registerPolls(socket, polls, on);
     registerReadMarkers(socket, { io, db }, on);
+    registerCalendar(socket, calendar, on);
     registerBootstrapReads(socket, on);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.

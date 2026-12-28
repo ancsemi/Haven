@@ -41,8 +41,9 @@ function* canChangeSettings(tx, user, perms, room) {
 
 // Returns changeRoom(code, failure, update), which runs `update` on a locked
 // channel. It answers with a function to run instead (a refusal), or with
-// what changed: { audit, event, payload, lists, toast }. `failure` is what
-// the person is told when the change could not be saved.
+// what changed: { saved, audit, event, payload, lists, toast }, where saved()
+// runs first. `failure` is what the person is told when the change could not
+// be saved.
 function roomChanges(socket, ctx) {
   const { io, db, broadcastChannelLists, logAudit } = ctx;
   const pg = db.kind === 'postgres';
@@ -60,6 +61,7 @@ function roomChanges(socket, ctx) {
 
       return async () => {
         // SQLite must not wait here: everything below goes out in this turn.
+        change.saved?.();
         const audited = change.audit && logAudit?.({
           actor: user, action: 'channel_setting_update',
           target_type: 'channel', target_id: room.id, target_name: room.name,

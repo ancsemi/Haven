@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { getDb, getAsyncDb } = require('./database');
 const { grantAdminRole } = require('./roleDefaults');
 const { nameRefusal } = require('./blockedNames');
+const { conflictingDisplayName } = require('./db/userProfiles');
 const { seedJoinBaseline } = require('./db/readPositions');
 const OTPAuth = require('otpauth');
 const QRCode = require('qrcode');
@@ -2580,8 +2581,8 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
       try {
         const { normalizeDisplayName } = require('./socketHandlers/helpers');
         const dn = normalizeDisplayName(claims.name);
-        // A provider name with a blocked word in it is not used either.
-        if (dn && dn.value && !nameRefusal(db, dn.value)) {
+        // Nor is one with a blocked word in it, or one someone else has.
+        if (dn && dn.value && !nameRefusal(db, dn.value) && !conflictingDisplayName(db, user.id, dn.value)) {
           db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(dn.value, user.id);
           user.display_name = dn.value;
         }

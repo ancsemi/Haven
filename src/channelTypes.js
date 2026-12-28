@@ -80,15 +80,29 @@ function parseRow(row) {
   return { id: row.id, name: row.name, icon: row.icon, functions: normalizeFunctions(functions) };
 }
 
-function listTypes(db) {
-  const counts = new Map(db.prepare('SELECT type_id, COUNT(*) AS n FROM channels WHERE type_id IS NOT NULL AND is_dm = 0 GROUP BY type_id').all().map(r => [r.type_id, r.n]));
-  return db.prepare('SELECT * FROM channel_types ORDER BY position, id').all()
-    .map(row => ({ ...parseRow(row), channelCount: counts.get(row.id) || 0 }));
+// Every type with how many channels have it, as steps (db/transactionSteps.js).
+function* listTypes(db) {
+  const used = yield db.prepare('SELECT type_id, COUNT(*) AS n FROM channels WHERE type_id IS NOT NULL AND is_dm = 0 GROUP BY type_id').all();
+  const counts = new Map(used.map(r => [r.type_id, r.n]));
+  const rows = yield db.prepare('SELECT * FROM channel_types ORDER BY position, id').all();
+  return rows.map(row => ({ ...parseRow(row), channelCount: counts.get(row.id) || 0 }));
 }
 
-function getType(db, id) {
-  const row = Number.isInteger(id) ? db.prepare('SELECT * FROM channel_types WHERE id = ?').get(id) : null;
+function* getType(db, id) {
+  const row = Number.isInteger(id) ? yield db.prepare('SELECT * FROM channel_types WHERE id = ?').get(id) : null;
   return row ? parseRow(row) : null;
+}
+
+// Stores a checked type, over the one with this id or as a new one at the end.
+function* saveType(db, id, { name, icon, functions }) {
+  if (id) {
+    yield db.prepare('UPDATE channel_types SET name = ?, icon = ?, functions = ? WHERE id = ?').run(name, icon, JSON.stringify(functions), id);
+    return yield* getType(db, id);
+  }
+  const { last } = yield db.prepare('SELECT MAX(position) AS last FROM channel_types').get();
+  const row = yield db.prepare('INSERT INTO channel_types (name, icon, functions, position) VALUES (?, ?, ?, ?) RETURNING id')
+    .get(name, icon, JSON.stringify(functions), (last ?? -1) + 1);
+  return yield* getType(db, row.id);
 }
 
 // Which of the type's functions differ from the channel's, as [fn, value].
@@ -100,5 +114,5 @@ function changesFor(channel, functions) {
 
 module.exports = {
   FUNCTIONS, COLUMN, NEEDS_VOICE, MAX_TYPES, NAME_MAX, ICON_MAX,
-  ensureChannelTypes, normalizeType, normalizeFunctions, listTypes, getType, changesFor,
+  ensureChannelTypes, normalizeType, normalizeFunctions, listTypes, getType, saveType, changesFor,
 };

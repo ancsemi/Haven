@@ -25,7 +25,7 @@ async function initializePostgres(db) {
     const seed = require('./001-seed.json');
     // Roles precede their permissions and badges; ids are pinned only for the
     // initial stock rows. Identity sequences advance past them below.
-    for (const table of ['roles', 'role_permissions', 'automod_domains', 'badges', 'server_settings']) {
+    for (const table of ['roles', 'role_permissions', 'automod_domains', 'badges', 'channel_types', 'server_settings']) {
       for (const row of seed[table]) {
         const columns = Object.keys(row);
         const names = columns.map(name => '"' + name + '"').join(', ');
@@ -33,7 +33,7 @@ async function initializePostgres(db) {
         await tx.prepare(`INSERT INTO "${table}" (${names}) VALUES (${marks})`).run(...Object.values(row));
       }
     }
-    for (const table of ['roles', 'badges']) {
+    for (const table of ['roles', 'badges', 'channel_types']) {
       await tx.prepare(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), (SELECT MAX(id) FROM "${table}"))`).get();
     }
     const setting = tx.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?)');

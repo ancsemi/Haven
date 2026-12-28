@@ -10,6 +10,7 @@ const {
 } = require('../db/forums');
 const { blogMode } = require('../forumBlog');
 const { cohostsFor, visibleTo, editorsFor } = require('../topicCohosts');
+const { closedByModerator } = require('../forumTopics');
 
 // How a get-messages request in a forum wants its topics: the order ('active'
 // by default, 'created' or 'top'), and up to ten tags matched by 'some' or
@@ -98,6 +99,9 @@ function* decorateTopics(db, channel, user, messages) {
     message.votes = votes.get(id);
     message.tags = parseTags(message.tags);
     message.closed = !!message.closed;
+    // Sent only when set: only a moderator can reopen this one.
+    if (closedByModerator(message)) message.closedByMod = true;
+    delete message.closed_by;
     // The co-hosts this reader may see, and who edited last (#6042).
     const hosts = visibleTo(cohosts.get(id), message.user_id, user);
     if (hosts.length) message.cohosts = hosts;
