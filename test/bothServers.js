@@ -7,6 +7,7 @@
 // HAVEN_TEST_POSTGRES_URL. Loading this file on its own does nothing.
 
 const test = require('node:test');
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -88,17 +89,31 @@ async function startServer(kind, t) {
   const base = `http://127.0.0.1:${port}`;
   const env = { ...process.env, HAVEN_DATA_DIR: data, JWT_SECRET, ADMIN_USERNAME: 'admin', FORCE_HTTP: 'true', HOST: '127.0.0.1', PORT: String(port) };
   delete env.HAVEN_DATABASE_URL;
-  server = spawn(process.execPath, ['-r', path.join(__dirname, 'allowPostgresPreview.js'), 'server.js'], {
-    cwd: path.join(__dirname, '..'), env: { ...env, ...backend.env }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output += chunk; });
-  for (let i = 0; ; i++) {
-    if (server.exitCode !== null) throw new Error('Server exited: ' + output);
-    if (i === 120) throw new Error('Server did not start: ' + output);
-    try {
-      if ((await fetch(base + '/api/health', { signal: AbortSignal.timeout(500) })).ok) break;
-    } catch { /* starting */ }
-    await wait(250);
+  async function launch() {
+    server = spawn(process.execPath, ['-r', path.join(__dirname, 'allowPostgresPreview.js'), 'server.js'], {
+      cwd: path.join(__dirname, '..'), env: { ...env, ...backend.env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output += chunk; });
+    for (let i = 0; ; i++) {
+      if (server.exitCode !== null) throw new Error('Server exited: ' + output);
+      if (i === 120) throw new Error('Server did not start: ' + output);
+      try {
+        if ((await fetch(base + '/api/health', { signal: AbortSignal.timeout(500) })).ok) break;
+      } catch { /* starting */ }
+      await wait(250);
+    }
+  }
+  await launch();
+  // Waits for the server to stop on its own, as it does to apply a restore,
+  // and starts it again on the same data.
+  async function restarted() {
+    if (server.exitCode === null) {
+      const timer = setTimeout(() => server.kill('SIGKILL'), 20000);
+      await new Promise(resolve => server.once('exit', resolve));
+      clearTimeout(timer);
+    }
+    assert.equal(server.exitCode, 0, 'the server did not stop on its own: ' + output);
+    await launch();
   }
   const db = backend.open();
 
@@ -126,7 +141,7 @@ async function startServer(kind, t) {
   }
   // Resolves once the server has handled everything this socket sent.
   const drain = socket => socket.timeout(10000).emitWithAck('get-thread-read-state', { parentIds: [] });
-  return { kind, db, base, data, account, connect, channelWith, drain };
+  return { kind, db, base, data, account, connect, channelWith, drain, restarted, reopen: () => backend.open() };
 }
 
 function onBothServers(name, scenario) {
