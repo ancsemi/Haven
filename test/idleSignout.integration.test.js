@@ -54,6 +54,30 @@ test('a device away longer than the limit is refused on the socket and over HTTP
   await setHours(A, 0);
   assert.strictEqual(await validate(phone), 200, 'switching the limit off lets sessions through again');
 });
+test('someone who changes their display name while connected stays signed in', async () => {
+  const idle = require('../src/idleSignout');
+  const A = await adminSocket();
+  await setHours(A, 1);
+  const eve = await h.register('eve');
+  const E = await h.connect(eve.token);
+  const renamed = new Promise((res) => E.once('renamed', res));
+  E.emit('rename-user', { username: 'Evelyn' });
+  const token = (await renamed).token;
+  assert.notStrictEqual(token, eve.token);
+  E.close();
+  await wait(300);
+  const recorded = writeDb((db) => db.prepare('SELECT last_seen FROM session_activity WHERE token_key = ?').get(idle.keyOf(token)));
+  assert.ok(recorded && Date.now() - recorded.last_seen < 10000, 'leaving records the token the app has now');
+  await setHours(A, 0);
+});
+test('the sweep records the current token, and one connection that fails does not stop the others', async () => {
+  const idle = require('../src/idleSignout');
+  const seenKeys = [];
+  const db = { prepare: (sql) => ({ run: async (key, userId) => { if (!sql.startsWith('INSERT')) return; if (userId === 1) throw new Error('FOREIGN KEY constraint failed'); seenKeys.push(key); } }) };
+  const at = (id, sessionToken) => ({ user: { id }, sessionToken, handshake: { auth: { token: `old${id}` } } });
+  await idle.sweep(db, { sockets: { sockets: new Map([[1, at(1)], [2, at(2)], [3, at(3, 'new3')]]) } });
+  assert.deepStrictEqual(seenKeys, [idle.keyOf('old2'), idle.keyOf('new3')]);
+});
 test('a token no one has seen yet counts from when it was issued, and checking over HTTP records nothing', async () => {
   const A = await adminSocket();
   await setHours(A, 1);
