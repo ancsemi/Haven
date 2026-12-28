@@ -100,6 +100,16 @@ test('key lookups are still limited, with one warning', async () => {
   assert.deepStrictEqual(slow, ['Slow down: too many requests']);
 });
 
+test('a page that opens gets its server settings after a burst of other requests', async () => {
+  const u = await register('reloader');
+  const s = await connect(u.token);
+  for (let i = 0; i < 80; i++) s.emit('ping-check');
+  await wait(300);
+  assert.strictEqual(await burst(s, 5, 'get-server-settings', undefined, 'server-settings'), 5);
+  const answered = await burst(s, 60, 'get-server-settings', undefined, 'server-settings');
+  assert.strictEqual(answered, 35, 'limited all the same');
+});
+
 test('a request dropped over the limit is answered rate_limited when it waits on an ack', async () => {
   const u = await register('ackwaiter');
   const s = await connect(u.token);

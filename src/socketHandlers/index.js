@@ -2434,6 +2434,9 @@ function setupSocketHandlers(io, db, opts = {}) {
       // per locked message, and those spent the general allowance: the
       // member got "Slow down" and their sends were dropped with the lookups.
       keys:    { max: 120, windowMs: 10000 },
+      // Asked once by every page that opens. In the general allowance, a few
+      // reloads or tabs in a row left the last page without its settings.
+      startup: { max: 40, windowMs: 10000 },
       nativeSignal: { max: 120, windowMs: 10000 },
       nativeSignalGlobal: { max: 12000, windowMs: 10000 },
       screenLifecycle: { max: 12, windowMs: 10000 },
@@ -2508,6 +2511,9 @@ function setupSocketHandlers(io, db, opts = {}) {
       'get-group-invites', 'get-encrypted-key',
     ]);
 
+    // What the app cannot run properly without, limited by 'startup'.
+    const STARTUP_EVENTS = new Set(['get-server-settings', 'get-preferences']);
+
     // Events that mark a real, engaged human for the idle-online flag. Kept
     // deliberately narrow: passive traffic (typing, visibility, presence
     // pings) and the client's automatic away transition are NOT here, because
@@ -2553,7 +2559,8 @@ function setupSocketHandlers(io, db, opts = {}) {
         return next();
       }
       if (FLOOD_EXEMPT.has(eventName)) return next();
-      const bucket = BROWSE_EVENTS.has(eventName) ? 'browse' : KEY_READ_EVENTS.has(eventName) ? 'keys' : 'event';
+      const bucket = BROWSE_EVENTS.has(eventName) ? 'browse' : KEY_READ_EVENTS.has(eventName) ? 'keys'
+        : STARTUP_EVENTS.has(eventName) ? 'startup' : 'event';
       if (floodCheck(bucket)) {
         // One warning every few seconds, not one per blocked request (#5701).
         const now = Date.now();
