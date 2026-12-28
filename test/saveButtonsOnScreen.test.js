@@ -75,6 +75,25 @@ test('the closing button row of every window is pinned to its bottom edge', () =
   }
 });
 
+// The row reaches down over the window's padding, so it would cover whatever
+// came after it.
+test('nothing comes after the pinned row of a window', () => {
+  const late = [];
+  for (const at of html.matchAll(/<div class="modal(?: [^"]*)?"[^>]*>/g)) {
+    let depth = 0, row = false, after = '';
+    for (const m of html.slice(at.index).matchAll(/<!--[\s\S]*?-->|<(\/?)div\b([^>]*)>|<(?!\/)(\w+)[^>]*>/g)) {
+      if (m[2] === undefined && !m[3]) continue;
+      if (m[1]) { if (--depth === 0) break; continue; }
+      if (depth === 1) {
+        if (m[2] !== undefined && /class="modal-actions/.test(m[2])) { row = true; after = ''; } else if (row && !after) after = m[0];
+      }
+      if (m[2] !== undefined) depth++;
+    }
+    if (after && !/display:\s*none/.test(after)) late.push(after.slice(0, 80));
+  }
+  assert.deepEqual(late, []);
+});
+
 test('every Save, Confirm and Done button in a window sits in its pinned row', () => {
   const problems = [];
   for (const { el, ancestors } of buttonsWithAncestors(html)) {

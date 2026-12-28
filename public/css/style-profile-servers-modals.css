@@ -581,10 +581,11 @@
   min-height: unset;
   max-width: 23.75rem;
   width: min(90%, 23.75rem);
-  padding: 1.375rem 1.5rem 1.25rem;
+  --modal-pad: 1.5rem;   /* the pinned button row reaches out by this much */
+  padding: 1.375rem var(--modal-pad) var(--modal-pad);
 }
 .extension-update-warning {
-  margin: 1.25rem -1.5rem -1.25rem;
+  margin: 1.25rem -1.5rem -1.5rem;
   padding: 1rem 1.5rem 1.25rem;
   color: #fff;
   background: #b42318;
