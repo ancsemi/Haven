@@ -26,6 +26,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Fixed
 - Messages moved into the channel you have open show up right away. They only appeared after leaving the channel and coming back.
+- The new sign-in-again setting no longer signs out someone who changed their display name while connected.
+- Deleting your own account disconnects your other devices right away as well.
 - Settings > Desktop App shows Hide Menu Bar and Minimize to Tray as they are now when they were changed from the app's own menus.
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
 - Voice relay: people on the same network as the server can be given its local address (Settings > Admin > Large Server Setup > Local address). Needed when Haven runs in Docker, which hides that address, and the router can't loop calls back. The relay also no longer picks a container or virtual machine network over the real one by itself (#6048).

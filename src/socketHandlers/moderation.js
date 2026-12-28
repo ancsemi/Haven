@@ -854,7 +854,10 @@ module.exports = function register(socket, ctx) {
     _audit({ actor: { id: uid, username: socket.user.username }, action: 'user_self_delete',
       target_type: 'user', target_id: uid, details: { userId: uid, username: socket.user.username, scrubMessages } });
     cb({ success: true });
-    socket.disconnect(true);
+    // Their other tabs and devices too, which would go on receiving messages.
+    for (const s of [...io.sockets.sockets.values()]) {
+      if (s.user?.id === uid) s.disconnect(true);
+    }
   });
 
   // ── IP bans (v3.20.0) ───────────────────────────────────
