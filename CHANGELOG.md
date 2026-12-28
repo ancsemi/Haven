@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- Settings > Desktop App shows Hide Menu Bar and Minimize to Tray as they are now when they were changed from the app's own menus.
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
 - In Settings, a page picked during a search keeps its list of sections after the search is cleared.
 - The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.

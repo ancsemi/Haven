@@ -837,9 +837,21 @@ async _setupDesktopShortcuts() {
 
 /* ── Desktop App Preferences (start on login, tray, SDR) ── */
 
+// These two can also be changed on the app's own menus, so opening Settings
+// again shows them as they are now.
+async _refreshDesktopAppPrefs() {
+  try {
+    const prefs = await window.havenDesktop.prefs.get();
+    for (const [id, on] of [['pref-minimize-to-tray', prefs.minimizeToTray], ['pref-hide-menu-bar', prefs.hideMenuBar]]) {
+      const el = document.getElementById(id);
+      if (el) el.checked = !!on;
+    }
+  } catch (err) { console.warn('[Desktop] could not read desktop preferences', err); }
+},
+
 async _setupDesktopAppPrefs() {
   if (!window.havenDesktop?.prefs) return;
-  if (this._desktopPrefsReady) return;
+  if (this._desktopPrefsReady) return this._refreshDesktopAppPrefs();
   this._desktopPrefsReady = true;
 
   let prefs = {};
