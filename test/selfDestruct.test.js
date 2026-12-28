@@ -197,3 +197,21 @@ test('an unreadable keep setting holds the files', async () => {
   assert.equal(held('sd-busy.png'), true, 'but its file is held, not removed for good');
   setKeep('true');
 });
+
+test('a deadline reached during a sweep does not wait for the failure retry', async () => {
+  selfDestruct.stop();
+  const head = add('timed head', at(1));
+  const plain = add('timed message', at(1));
+  const reply = add('protected reply', null);
+  db.prepare('UPDATE messages SET thread_id = ?, is_archived = 1 WHERE id = ?').run(head, reply);
+
+  // The first sweep has read what was due, but has not armed its next timer.
+  const started = selfDestruct.start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload });
+  test.mock.timers.tick(1);
+  await started;
+  await tick(1);
+
+  assert.deepEqual(db.prepare('SELECT destruct_at FROM messages WHERE id = ?').get(head), { destruct_at: null });
+  assert.ok(exists(reply));
+  assert.equal(exists(plain), false);
+});
