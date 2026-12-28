@@ -164,70 +164,79 @@ function shape(row, withMine) {
   return ev;
 }
 
-function listRange(db, channelId, userId, fromMs, toMs) {
-  return db.prepare(`SELECT ${EVENT_COLS},
+// The queries below work on either backend: a plain answer on SQLite, a
+// promise on PostgreSQL. Those that need more than one step, or shape what
+// they read, are steps for db/transactionSteps.js.
+function* listRange(db, channelId, userId, fromMs, toMs) {
+  const rows = yield db.prepare(`SELECT ${EVENT_COLS},
       (SELECT status FROM calendar_rsvps r WHERE r.event_id = e.id AND r.user_id = ?) AS mine
     FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by
     WHERE e.channel_id = ? AND e.starts_at < ? AND e.ends_at >= ?
     ORDER BY e.starts_at, e.id LIMIT ${LIST_LIMIT}`)
-    .all(userId, channelId, iso(toMs + DAY_MS), iso(fromMs - DAY_MS))
-    .map(r => shape(r, true));
+    .all(userId, channelId, iso(toMs + DAY_MS), iso(fromMs - DAY_MS));
+  return rows.map(r => shape(r, true));
+}
+
+// The channel an event is in, or the one behind a code, locked so that its
+// rules hold until the change is saved. DMs and other channels do not count.
+function calendarOf(db, { id, code }) {
+  return db.prepare(`SELECT c.* FROM channels c
+    ${id ? 'JOIN calendar_events e ON e.channel_id = c.id WHERE e.id = ?' : 'WHERE c.code = ?'}
+      AND c.is_calendar = 1 AND c.is_dm = 0${db.sql.lock('share', 'c')}`).get(id || code);
 }
 
 function getRow(db, id) {
-  return db.prepare('SELECT * FROM calendar_events WHERE id = ?').get(id) || null;
+  return db.prepare(`SELECT * FROM calendar_events WHERE id = ?${db.sql.lock('noKeyUpdate')}`).get(id);
 }
 
-// One event; with a userId it carries that user's own answer.
-function getEvent(db, id, userId = null) {
-  const row = db.prepare(`SELECT ${EVENT_COLS},
+// One event as everyone sees it, or with a userId as that person does.
+function* getEvent(db, id, userId = null) {
+  const row = yield db.prepare(`SELECT ${EVENT_COLS},
       (SELECT status FROM calendar_rsvps r WHERE r.event_id = e.id AND r.user_id = ?) AS mine
     FROM calendar_events e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ?`).get(userId, id);
   return row ? shape(row, userId !== null) : null;
 }
 
-function attendees(db, id) {
-  return db.prepare(`SELECT r.user_id, r.status, u.username, u.display_name
+function* attendees(db, id) {
+  const rows = yield db.prepare(`SELECT r.user_id, r.status, u.username, u.display_name
     FROM calendar_rsvps r JOIN users u ON u.id = r.user_id
     WHERE r.event_id = ?
     ORDER BY CASE r.status WHEN 'going' THEN 0 WHEN 'maybe' THEN 1 ELSE 2 END,
       LOWER(COALESCE(u.display_name, u.username)), r.user_id
-    LIMIT ${LIST_LIMIT}`).all(id)
-    .map(r => ({ userId: r.user_id, name: r.display_name || r.username, status: r.status }));
+    LIMIT ${LIST_LIMIT}`).all(id);
+  return rows.map(r => ({ userId: r.user_id, name: r.display_name || r.username, status: r.status }));
 }
 
-function createEvent(db, channelId, userId, ev) {
-  const n = db.prepare('SELECT COUNT(*) AS n FROM calendar_events WHERE channel_id = ?').get(channelId).n;
+function* createEvent(db, channelId, userId, ev) {
+  const { n } = yield db.prepare('SELECT COUNT(*) AS n FROM calendar_events WHERE channel_id = ?').get(channelId);
   if (n >= MAX_PER_CHANNEL) return { error: 'This calendar is full. Delete some old events first' };
-  const r = db.prepare(`INSERT INTO calendar_events
+  return yield db.prepare(`INSERT INTO calendar_events
       (channel_id, created_by, title, description, location, starts_at, ends_at, all_day, color)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(channelId, userId, ev.title, ev.description, ev.location, ev.starts_at, ev.ends_at, ev.all_day, ev.color);
-  return { id: Number(r.lastInsertRowid) };
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+    .get(channelId, userId, ev.title, ev.description, ev.location, ev.starts_at, ev.ends_at, ev.all_day, ev.color);
 }
 
 function updateEvent(db, id, ev) {
-  db.prepare(`UPDATE calendar_events SET title = ?, description = ?, location = ?, starts_at = ?, ends_at = ?,
-      all_day = ?, color = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+  return db.prepare(`UPDATE calendar_events SET title = ?, description = ?, location = ?, starts_at = ?, ends_at = ?,
+      all_day = ?, color = ?, updated_at = ${db.sql.now()} WHERE id = ?`)
     .run(ev.title, ev.description, ev.location, ev.starts_at, ev.ends_at, ev.all_day, ev.color, id);
 }
 
 function deleteEvent(db, id) {
-  db.prepare('DELETE FROM calendar_events WHERE id = ?').run(id);
+  return db.prepare('DELETE FROM calendar_events WHERE id = ?').run(id);
 }
 
 // null takes the answer back.
 function setRsvp(db, id, userId, status) {
   if (status === null) {
-    db.prepare('DELETE FROM calendar_rsvps WHERE event_id = ? AND user_id = ?').run(id, userId);
-    return;
+    return db.prepare('DELETE FROM calendar_rsvps WHERE event_id = ? AND user_id = ?').run(id, userId);
   }
-  db.prepare(`INSERT INTO calendar_rsvps (event_id, user_id, status) VALUES (?, ?, ?)
-    ON CONFLICT(event_id, user_id) DO UPDATE SET status = excluded.status, updated_at = CURRENT_TIMESTAMP`)
+  return db.prepare(`INSERT INTO calendar_rsvps (event_id, user_id, status) VALUES (?, ?, ?)
+    ON CONFLICT(event_id, user_id) DO UPDATE SET status = excluded.status, updated_at = ${db.sql.now()}`)
     .run(id, userId, status);
 }
 
 module.exports = {
   LIMITS, STATUSES, ensureTables, parseEvent, parseRange, listRange,
-  getRow, getEvent, attendees, createEvent, updateEvent, deleteEvent, setRsvp,
+  calendarOf, getRow, getEvent, attendees, createEvent, updateEvent, deleteEvent, setRsvp,
 };
