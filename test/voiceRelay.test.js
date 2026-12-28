@@ -79,7 +79,7 @@ async function relaySession(sock, code) {
     ask(sock, 'relay:produce', { code, transportId: send.id, kind, rtpParameters, source: appData.source })
       .then(r => r.ok ? done({ id: r.producerId }) : fail(new Error(r.error)));
   });
-  return { device, send, recv };
+  return { device, send, recv, joined };
 }
 
 test.before(async () => {
@@ -112,7 +112,7 @@ test('a call goes through the voice relay once the admin turns it on', { skip: !
   assert.ok(refused.error, 'a member cannot turn the relay on');
   const badPort = await ask(A, 'voice-relay-save', { mode: 'builtin', port: '80', workers: '1', address: '' });
   assert.match(badPort.error || '', /port/i, 'a port below 1024 is refused');
-  const saved = await ask(A, 'voice-relay-save', { mode: 'builtin', port: String(RELAY_PORT), workers: '1', address: '127.0.0.1' });
+  const saved = await ask(A, 'voice-relay-save', { mode: 'builtin', port: String(RELAY_PORT), workers: '1', address: '127.0.0.1', localAddress: '192.0.2.10' });
   assert.ok(saved.ok, `saved: ${saved.error}`);
   assert.strictEqual(saved.status.state, 'running');
   assert.deepStrictEqual(saved.status.ports, [RELAY_PORT]);
@@ -138,6 +138,8 @@ test('a call goes through the voice relay once the admin turns it on', { skip: !
 
   // Admin sends a mic track; Bob hears about it and receives it.
   const aSession = await relaySession(A, code);
+  const offered = aSession.joined.recv.iceCandidates.map((c) => c.address);
+  assert.ok(offered.includes('127.0.0.1') && offered.includes('192.0.2.10'), `public and local address offered (${offered})`);
   const bSession = await relaySession(B, code);
   const announced = next(B, 'relay:new-producer', (d) => d.channelCode === code);
   const track = new FakeMediaStreamTrack({ kind: 'audio' });

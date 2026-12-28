@@ -3263,6 +3263,11 @@
               </label>
               <small class="settings-hint" data-i18n="settings.admin.large_server.address_hint">Where people connect to reach the relay: this server's public IP address or domain name. Leave it empty and Haven works it out when the relay starts. Everyone in a relayed call can see this address (and, so people on your own network connect directly, the server's local address), as with any voice server; a server hidden behind a proxy is not hidden from them.</small>
               <label class="select-row" style="margin-top:8px">
+                <span data-i18n="settings.admin.large_server.local_address">Local address (optional)</span>
+                <input type="text" id="voice-relay-local-address" class="settings-text-input" data-i18n-placeholder="settings.admin.large_server.address_placeholder" placeholder="Found automatically" style="flex:1">
+              </label>
+              <small class="settings-hint" data-i18n="settings.admin.large_server.local_address_hint">Only needed when people on the same network as the server hear nobody in relayed calls. Enter the server's address on that network, such as 192.168.1.50. In Docker this is the address of the computer that runs Docker, which Haven cannot see by itself.</small>
+              <label class="select-row" style="margin-top:8px">
                 <span data-i18n="settings.admin.large_server.workers">CPU cores</span>
                 <select id="voice-relay-workers">
                   <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
@@ -5877,7 +5882,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.34.7003"></script>
+  <script type="module" src="/js/app.js?v=4.34.7101"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

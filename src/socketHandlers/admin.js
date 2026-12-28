@@ -177,7 +177,7 @@ module.exports = function register(socket, ctx) {
       'role_gate_notice', // TEMPORARY (#5649): one-time admin notice, remove after the 4.8.x cycle
       'voice_force_relay',
       // Large Server Setup: the voice relay (src/voiceRelay)
-      'voice_relay_mode', 'voice_relay_port', 'voice_relay_workers', 'voice_relay_address',
+      'voice_relay_mode', 'voice_relay_port', 'voice_relay_workers', 'voice_relay_address', 'voice_relay_local_address',
       'media_proxy_enabled', // (v3.43.0) server-side fetch + cache for remote images
       'fcm_enabled', // admin gate for Google FCM mobile push; off = FCM sends skipped (web-push unaffected)
       'fcm_hide_content',
@@ -258,7 +258,7 @@ module.exports = function register(socket, ctx) {
       if (String(n) !== value || n < 1 || n > 8) return;
     }
     // An IP address or a host name, or empty to work it out automatically.
-    if (key === 'voice_relay_address' && value && !/^[A-Za-z0-9.:-]{1,253}$/.test(value)) {
+    if ((key === 'voice_relay_address' || key === 'voice_relay_local_address') && value && !/^[A-Za-z0-9.:-]{1,253}$/.test(value)) {
       return socket.emit('error-msg', 'Enter an IP address or a host name for the relay, or leave it empty.');
     }
 
@@ -596,6 +596,8 @@ module.exports = function register(socket, ctx) {
     const port = String(data.port ?? '').trim();
     const workers = String(data.workers ?? '').trim();
     const address = String(data.address ?? '').trim();
+    // An app from before this field sends none: keep what is saved.
+    const localAddress = String(data.localAddress ?? relay.readSettings().localAddress).trim();
     if (!relay.MODES.includes(mode)) return reply({ error: 'Pick how voice should connect.' });
     const portN = parseInt(port, 10);
     if (String(portN) !== port || portN < 1024 || portN > 65535 - relay.MAX_WORKERS) {
@@ -605,13 +607,14 @@ module.exports = function register(socket, ctx) {
     if (String(workersN) !== workers || workersN < 1 || workersN > relay.MAX_WORKERS) {
       return reply({ error: `CPU cores must be from 1 to ${relay.MAX_WORKERS}.` });
     }
-    if (address && !/^[A-Za-z0-9.:-]{1,253}$/.test(address)) {
+    if ([address, localAddress].some(a => a && !/^[A-Za-z0-9.:-]{1,253}$/.test(a))) {
       return reply({ error: 'Enter an IP address or a host name for the relay, or leave it empty.' });
     }
     if (mode === 'builtin' && !relay.available()) {
       return reply({ error: 'Install the relay first, with the button under Voice relay.' });
     }
-    const values = { voice_relay_mode: mode, voice_relay_port: String(portN), voice_relay_workers: String(workersN), voice_relay_address: address };
+    const values = { voice_relay_mode: mode, voice_relay_port: String(portN), voice_relay_workers: String(workersN),
+      voice_relay_address: address, voice_relay_local_address: localAddress };
     try {
       const put = db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)');
       db.transaction(() => { for (const [k, v] of Object.entries(values)) put.run(k, v); })();
@@ -622,7 +625,7 @@ module.exports = function register(socket, ctx) {
     for (const [k, v] of Object.entries(values)) emitSettingChanged(k, v);
     if (typeof logAudit === 'function') {
       logAudit({ actor: socket.user, action: 'server_setting_update', target_type: 'setting', target_name: 'voice_relay',
-        details: { mode, port: portN, workers: workersN, address: address ? '(set)' : '(auto)' } });
+        details: { mode, port: portN, workers: workersN, address: address ? '(set)' : '(auto)', localAddress: localAddress ? '(set)' : '(auto)' } });
     }
     relay.apply()
       .then(status => { io.to('admins').emit('voice-relay-status', status); reply({ ok: true, status }); })

@@ -20,7 +20,7 @@ const ADMIN_ONLY_SETTINGS = new Set([
   // Words blocked from names (src/blockedNames.js): the admin's list only.
   'blocked_name_words',
   // Voice relay setup: only the admin screen needs these.
-  'voice_relay_mode', 'voice_relay_port', 'voice_relay_workers', 'voice_relay_address',
+  'voice_relay_mode', 'voice_relay_port', 'voice_relay_workers', 'voice_relay_address', 'voice_relay_local_address',
 ]);
 
 function createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit }) {

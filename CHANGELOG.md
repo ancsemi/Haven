@@ -25,6 +25,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Fixed
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
+- Voice relay: people on the same network as the server can be given its local address (Settings > Admin > Large Server Setup > Local address). Needed when Haven runs in Docker, which hides that address, and the router can't loop calls back. The relay also no longer picks a container or virtual machine network over the real one by itself (#6048).
 - In Settings, a page picked during a search keeps its list of sections after the search is cleared.
 - The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
 - The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.

@@ -31,6 +31,7 @@ function createVoiceRelay({ getSetting, onRoomLost, onRelayEnded = () => {} }) {
       port: Number.isInteger(port) && port >= 1024 && port <= 65535 - MAX_WORKERS ? port : DEFAULT_PORT,
       workers: Number.isInteger(workers) && workers >= 1 ? Math.min(workers, MAX_WORKERS) : 1,
       address: String(getSetting('voice_relay_address') || '').trim(),
+      localAddress: String(getSetting('voice_relay_local_address') || '').trim(),
     };
   };
   const mode = () => {

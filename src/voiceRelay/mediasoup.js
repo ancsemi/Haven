@@ -39,20 +39,39 @@ const MEDIA_CODECS = [
     parameters: { 'packetization-mode': 1, 'profile-level-id': '4d0032', 'level-asymmetry-allowed': 1 } },
 ];
 
-/** The machine's first private IPv4 address, for people on the same network. */
-function lanAddress() {
-  for (const ifaces of Object.values(os.networkInterfaces())) {
-    for (const i of ifaces || []) {
-      if (i.family === 'IPv4' && !i.internal) return i.address;
-    }
-  }
-  return null;
+// Networks that only containers and virtual machines on this computer use.
+const VIRTUAL_BRIDGE = /^(docker|br-|veth|virbr|vEthernet)/;
+
+/**
+ * The address this machine listens on, which people on the same network can
+ * reach: `chosen` when it is one of the machine's own, else its first IPv4
+ * address, with container and virtual machine bridges last.
+ */
+function lanAddress(chosen = '', interfaces = os.networkInterfaces()) {
+  const own = Object.entries(interfaces).flatMap(([name, list]) => (list || [])
+    .filter(i => i.family === 'IPv4' && !i.internal)
+    .map(i => ({ address: i.address, bridge: VIRTUAL_BRIDGE.test(name) })));
+  const found = own.find(i => i.address === chosen) || own.find(i => !i.bridge) || own[0];
+  return found ? found.address : null;
+}
+
+/**
+ * Adds the server's address on its own network to what a browser may connect
+ * to. In Docker the relay only sees the container's address, which nobody
+ * outside can reach, so the admin enters the host's (#6048).
+ */
+function withLocalAddress(candidates, local) {
+  if (!local || !candidates.length || candidates.some(c => c.address === local)) return candidates;
+  const { address } = candidates[0];
+  return [...candidates, ...candidates.filter(c => c.address === address).map(c => ({
+    ...c, foundation: c.foundation + 'lan', priority: Math.max(1, c.priority - 1000), address: local, ip: local,
+  }))];
 }
 
 class MediasoupRelay {
   /**
    * @param {object} opts
-   * @param {() => {port:number, workers:number, address:string}} opts.settings
+   * @param {() => {port:number, workers:number, address:string, localAddress:string}} opts.settings
    * @param {(code:string) => void} [opts.onRoomLost] a call's relay went away
    *        (its worker crashed); the people in it need to reconnect.
    */
@@ -64,6 +83,7 @@ class MediasoupRelay {
     this.state = 'stopped';     // stopped | starting | running | error | unavailable
     this.error = null;
     this.address = null;        // what clients are told to connect to
+    this.localAddress = '';     // the same for people on the server's network, when the admin entered one
     this._starting = null;
   }
 
@@ -92,13 +112,14 @@ class MediasoupRelay {
   async _start() {
     this.state = 'starting';
     this.error = null;
-    const { port, workers, address } = this.settings();
+    const { port, workers, address, localAddress = '' } = this.settings();
     try {
-      const lan = lanAddress();
+      const lan = lanAddress(localAddress);
       let announced = (address || '').trim();
       if (!announced) announced = await detectPublicIp().catch(() => null) || lan;
       if (!announced) throw new Error('Could not work out this server\'s address. Enter it under Voice relay.');
       this.address = announced;
+      this.localAddress = localAddress;
       const listenIp = lan || '0.0.0.0';
 
       for (let i = 0; i < workers; i++) {
@@ -201,7 +222,7 @@ class MediasoupRelay {
       });
       peer.transports.set(t.id, t);
       if (direction === 'send') await t.setMaxIncomingBitrate(MAX_INCOMING_BITRATE);
-      return { id: t.id, iceParameters: t.iceParameters, iceCandidates: t.iceCandidates, dtlsParameters: t.dtlsParameters };
+      return { id: t.id, iceParameters: t.iceParameters, iceCandidates: withLocalAddress(t.iceCandidates, this.localAddress), dtlsParameters: t.dtlsParameters };
     };
     const send = await make('send');
     const recv = await make('recv');
@@ -388,4 +409,4 @@ class MediasoupRelay {
   }
 }
 
-module.exports = { MediasoupRelay, MEDIA_CODECS };
+module.exports = { MediasoupRelay, MEDIA_CODECS, lanAddress, withLocalAddress };

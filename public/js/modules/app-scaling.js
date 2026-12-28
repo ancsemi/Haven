@@ -70,6 +70,8 @@ _renderLargeServerSection() {
   if (workers) workers.value = s.voice_relay_workers || '1';
   const address = document.getElementById('voice-relay-address');
   if (address) address.value = s.voice_relay_address || '';
+  const local = document.getElementById('voice-relay-local-address');
+  if (local) local.value = s.voice_relay_local_address || '';
   this._updateLargeServerVisibility();
   this.socket.emit('voice-relay-status');
 },
@@ -160,6 +162,7 @@ _saveVoiceRelay() {
     port: String(document.getElementById('voice-relay-port')?.value || '40000').trim(),
     workers: String(document.getElementById('voice-relay-workers')?.value || '1'),
     address: (document.getElementById('voice-relay-address')?.value || '').trim(),
+    localAddress: (document.getElementById('voice-relay-local-address')?.value || '').trim(),
   };
   const btn = document.getElementById('voice-relay-save');
   if (btn) btn.disabled = true;
@@ -178,6 +181,7 @@ _saveVoiceRelay() {
       ...(this.serverSettings || {}),
       voice_relay_mode: payload.mode, voice_relay_port: payload.port,
       voice_relay_workers: payload.workers, voice_relay_address: payload.address,
+      voice_relay_local_address: payload.localAddress,
     };
     this._voiceRelayStatus = res.status;
     this._renderVoiceRelayStatus();

@@ -2996,6 +2996,8 @@
         "address": "Public address",
         "address_placeholder": "Found automatically",
         "address_hint": "Where people connect to reach the relay: this server's public IP address or domain name. Leave it empty and Haven works it out when the relay starts. Everyone in a relayed call can see this address (and, so people on your own network connect directly, the server's local address), as with any voice server; a server hidden behind a proxy is not hidden from them.",
+        "local_address": "Local address (optional)",
+        "local_address_hint": "Only needed when people on the same network as the server hear nobody in relayed calls. Enter the server's address on that network, such as 192.168.1.50. In Docker this is the address of the computer that runs Docker, which Haven cannot see by itself.",
         "detect": "Detect",
         "detecting": "Detecting...",
         "detect_failed": "Could not detect it. Enter it by hand.",
