@@ -112,11 +112,10 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       : [];
     if (!ids.length) return cb({ reads: {} });
     try {
-      const reads = {};
+      const reads = {}, opens = new Map();
       for (const row of await readPositions.threadState(socket.user.id, ids)) {
-        if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, { id: row.channel_id, role_gate: row.role_gate })) {
-          reads[row.parentId] = row.lastRead;
-        }
+        if (!opens.has(row.channel_id)) opens.set(row.channel_id, !(await permissions.openRefusal(socket.user, row.channel_id)));
+        if (opens.get(row.channel_id)) reads[row.parentId] = row.lastRead;
       }
       cb({ reads });
     } catch (err) {

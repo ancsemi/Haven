@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3443;
 const BASE = `http://localhost:${PORT}`;
@@ -76,7 +77,7 @@ test('an admin can kick a member who has gone offline', async () => {
   // Bob joins, shows up, then leaves the building.
   const B = await connect(bob.token);
   const seen = next(A, 'online-users', (d) => d && d.channelCode === code && d.users.some((u) => u.username === 'bob'));
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   B.emit('enter-channel', { code });
   const online = await seen;
@@ -89,8 +90,8 @@ test('an admin can kick a member who has gone offline', async () => {
   // The kick lands anyway.
   const errors = [];
   A.on('error-msg', (m) => errors.push(m));
-  const toast = next(A, 'toast', (d) => d && /Kicked bob/.test(d.message));
-  const notice = next(A, 'new-message', (d) => d && d.channelCode === code && d.message && /bob was kicked/.test(d.message.content));
+  const toast = next(A, 'toast', (d) => d && /Removed bob/.test(d.message));
+  const notice = next(A, 'new-message', (d) => d && d.channelCode === code && d.message && /bob was removed/.test(d.message.content));
   A.emit('kick-user', { userId: bobId });
   const t = await toast;
   assert.ok(t && t.type === 'success', 'the admin gets a success toast, not a red error');

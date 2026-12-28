@@ -246,22 +246,23 @@ function profileLinksFromRow(json) {
 
 // All recognized role permissions. Any permission sent by a client that is not here is silently rejected.
 const VALID_ROLE_PERMS = [
+  'administrator', 'view_as_role',
+  'manage_access',
   'edit_own_messages', 'delete_own_messages', 'delete_message', 'delete_lower_messages', 'move_messages',
-  'pin_message', 'archive_messages', 'kick_user', 'mute_user', 'ban_user', 'ban_ip',
+  'pin_message', 'archive_messages', 'mute_user', 'ban_user', 'ban_ip',
   'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels',
   'manage_channel_settings',
   'create_channel', 'create_temp_channel', 'invite_users',
-  'upload_files', 'use_voice', 'use_tts', 'send_self_destruct', 'manage_webhooks', 'manage_bots', 'mention_everyone', 'view_history',
+  'upload_files', 'use_voice', 'remove_from_voice', 'use_tts', 'send_self_destruct', 'manage_webhooks', 'manage_bots', 'mention_everyone', 'view_history',
   'use_ferry',
   'view_all_members', 'view_all_channels', 'view_channel_members', 'manage_emojis', 'manage_stickers', 'manage_soundboard', 'manage_music_queue',
   'manage_tags', 'manage_badges',
-  'promote_user', 'transfer_admin', 'manage_roles', 'manage_server', 'delete_channel', 'read_only_override',
-  'view_audit_log', 'manage_display_names', 'highlight_messages'
+  'promote_user', 'manage_roles', 'manage_server', 'delete_channel',
+  'view_audit_log', 'manage_display_names', 'highlight_messages', 'skip_slow_mode', 'skip_link_filter'
 ];
-// Permissions only the server admin may hand out: the socket handlers keep
-// them out of reach of non-admins, and server templates never import them.
-// Mirrors ADMIN_ONLY_PERMS in public/js/modules/perm-catalog.js.
-const ADMIN_ONLY_PERMS = ['transfer_admin', 'manage_roles', 'manage_server', 'delete_channel', 'view_all_channels'];
+// The permissions that hand over most of the server. A server template never
+// carries them, and the stock Admin role starts without them.
+const POWER_PERMS = ['administrator', 'manage_roles', 'manage_server', 'delete_channel', 'view_all_channels'];
 
 // ── Idle-online decision (pure, so it can be unit-tested) ──
 // Given each online user's timing and live status, return those that have been
@@ -435,7 +436,7 @@ function roleMenuContent(title, entries) {
 module.exports = {
   editChannelCode,
   utcStamp, isString, isInt, sanitizeText, sanitizeSoundName, isValidUploadPath, normalizeDisplayName, isP256Key,
-  sanitizeBorderTransform, parseBorderTransform, cleanHexColor, cleanProfileTheme, cleanProfileLinks, profileLinksFromRow, VALID_ROLE_PERMS, ADMIN_ONLY_PERMS, CHANNEL_NAME_RE, roleMenuContent,
+  sanitizeBorderTransform, parseBorderTransform, cleanHexColor, cleanProfileTheme, cleanProfileLinks, profileLinksFromRow, VALID_ROLE_PERMS, POWER_PERMS, CHANNEL_NAME_RE, roleMenuContent,
   normalizeWordGroups, validEscalation, filterIdleOnline,
   replyAuthorUsername, toReplyContext, stripRoleMentions, releasableUploads, maskSpoilers,
   NEW_DMS_PER_HOUR,

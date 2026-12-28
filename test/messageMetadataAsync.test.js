@@ -583,7 +583,8 @@ for (const backend of ['sqlite', 'postgres']) {
     }
     await t.test('thread read state keeps membership, unread zeroes and its original response shape', async st => {
       await driver.prepare('DELETE FROM thread_reads').run();
-      if (fixture) st.mock.method(db, 'prepare', () => { throw new Error('Legacy SQLite thread lookup reached'); });
+      const legacy = db.prepare.bind(db);
+      if (fixture) st.mock.method(db, 'prepare', sql => { if (sql.includes('thread_reads')) throw new Error('Legacy SQLite thread lookup reached'); return legacy(sql); });
       assert.deepEqual(await ack(alice, 'get-thread-read-state', { parentIds: [forumFirst, forumEmpty, forumReply, 999999, forumFirst, '1', null, -1] }), {
         reads: { [forumFirst]: 0, [forumEmpty]: 0 },
       });
@@ -619,6 +620,8 @@ for (const backend of ['sqlite', 'postgres']) {
         const before = immediateMarkers.length;
         const sent = await ask(alice, 'send-message', 'new-message', { code: rooms[room].code, content, encrypted: room === 'dm' });
         await barrier(alice);
+        // On PostgreSQL the marker is written on another connection.
+        for (let i = 0; fixture && i < 100 && (await cursor('alice', room))?.last_read_message_id !== sent.message.id; i++) await new Promise(resolve => setTimeout(resolve, 20));
         assert.deepEqual(await cursor('alice', room), { last_read_message_id: sent.message.id });
         assert.equal(db.prepare('SELECT content FROM messages WHERE id = ?').get(sent.message.id).content, sent.message.content);
         if (!fixture) assert.equal(immediateMarkers[before], sent.message.id, 'SQLite marker is stored before the event handler yields');

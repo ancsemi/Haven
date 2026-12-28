@@ -1,7 +1,9 @@
 'use strict';
 
-const bcrypt = require('bcryptjs');
+const { passwordRefusal } = require('../auth');
+const { socketClientIp } = require('../clientIp');
 const { nsfwAllowed } = require('../messageNsfw');
+const access = require('../access');
 const { pollVotesView } = require('../polls');
 const { deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
@@ -26,10 +28,11 @@ const mediaGroup = require('../mediaGroup');
 const { sizeCeiling, sizeRefusal, isGroupEnvelope, isPairEnvelope, editNeedsOriginalImage } = require('../messageLimits');
 const { REPLY_CONTEXT_SELECT, insertMessage, getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
 const { addReaction, removeReaction, reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
+const threadPosting = require('../threadPosting');
 const { threadParent, threadMessages, threadReplyContexts, insertThreadReply, threadSummaries,
         channelThreads, formatChannelThreads, formatThreadParent, formatThreadMessage } = require('../db/messageThreads');
 const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
-        ownDeleteOverride, deleteMessage, findPin, countPins, insertPin, deletePin, clearDestructAt,
+        deleteMessage, findPin, countPins, insertPin, deletePin, clearDestructAt,
         setProtection, listPins, formatPins } = require('../db/messageManagement');
 const { takeSilent } = require('../silentMessages');
 const botComponents = require('../botComponents');
@@ -38,17 +41,22 @@ const { parseSlash } = require('../slashParse');
 const { tagAccess } = require('../uploadTagRoles');
 const { moveToChannel } = require('../moveMessages');
 const storage = require('../storage');
-const { groupHistoryFloor } = require('../groupHistory');
+const { since, sinceEach, isHidden, BEFORE_THEM } = require('../messageHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
 const { advanceThreadRead, openThreadRead } = createReadPositions;
 const { mentionsMeCondition } = require('../mentionFilter');
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel, getChannelRoleChain,
+  const { io, db, state, userHasPermission, getChannelRoleChain,
           sendPushNotifications, fireWebhookCallbacks, fireWebhookEvent, processSlashCommand,
           touchVoiceActivity, floodCheck, enforceAutomod, parseFerryTarget, ferryRelay, ferryRelayReply,
           logAudit, messageLog } = ctx;
+  // An upload does not say which channel it is for, so that is asked here,
+  // where the file is posted. was: what an edited message said before.
+  const NO_UPLOADS = 'You can\'t post files in this channel';
+  const filesRefused = (channelId, content, { was = '', userId = socket.user.id } = {}) =>
+    mediaGroup.uploadedFiles(content, was).length > 0 && !userHasPermission(userId, 'upload_files', channelId);
   const { slowModeTracker } = state;
   // Who deleted, for bots that hear of deletes (src/messageLog.js).
   const actingPerson = () => ({ id: socket.user.id, username: socket.user.username, displayName: socket.user.displayName });
@@ -83,8 +91,7 @@ module.exports = function register(socket, ctx) {
   // this; threads, polls and scheduled messages skipped it.
   function pingSafe(content, userId, channelId) {
     if (typeof content !== 'string' || !content.includes('@')) return content;
-    const u = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if ((u && u.is_admin) || userHasPermission(userId, 'mention_everyone', channelId)) return content;
+    if (userHasPermission(userId, 'mention_everyone', channelId)) return content;
     const out = content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1');
     return stripRoleMentions(out, db.prepare('SELECT name FROM roles').all().map(r => r.name));
   }
@@ -95,7 +102,7 @@ module.exports = function register(socket, ctx) {
     if (socket.user.isAdmin) return null;
     const row = db.prepare('SELECT slow_mode_interval FROM channels WHERE id = ?').get(channelId);
     if (!row || !(row.slow_mode_interval > 0)) return null;
-    if (getUserEffectiveLevel(socket.user.id, channelId) >= 25) return null;
+    if (userHasPermission(socket.user.id, 'skip_slow_mode', channelId)) return null;
     const key = `slow:${socket.user.id}:${channelId}`;
     const now = Date.now();
     const waitMs = row.slow_mode_interval * 1000;
@@ -107,16 +114,11 @@ module.exports = function register(socket, ctx) {
 
   // In a DM only its members; elsewhere the admin, or someone the gate lets in.
   function canTouchChannel(channelId) {
-    const ch = db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(channelId);
-    if (!ch) return false;
-    if (socket.user.isAdmin && !ch.is_dm) return true;
-    return hasChannelAccess(channelId);
+    return !ctx.openRefusal(socket.user, channelId);
   }
 
   function hasChannelAccess(channelId) {
-    if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, socket.user.id)) return false;
-    if (socket.user.isAdmin) return true;
-    return ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channelId));
+    return !ctx.memberRefusal(socket.user, channelId);
   }
 
   // The admin's files-per-message setting (Uploads & Limits, #5561).
@@ -168,6 +170,12 @@ module.exports = function register(socket, ctx) {
            ${FORUM_ACTIVITY} AS activity_at, ${FORUM_SCORE} AS score
     FROM messages m LEFT JOIN users u ON m.user_id = u.id
     WHERE m.channel_id = ? AND m.thread_id IS NULL`;
+  // The topics to choose from: one forum's, with the tags picked and as far
+  // back as the reader's history goes (start).
+  function forumTopicsSql(channelId, { tags, tagMode, start }) {
+    const tag = forumTagSql(tags, tagMode), read = since(db, start);
+    return { sql: FORUM_SELECT + tag.sql + read.sql, params: [channelId, ...tag.params, ...read.params] };
+  }
   // Sort key for a forum page: 'active' (default, latest reply bumps the
   // topic), 'created' (date posted) or 'top' (most liked). Tags filter with
   // 'some' (any of the picked tags) or 'all' (every picked tag), read from
@@ -188,45 +196,46 @@ module.exports = function register(socket, ctx) {
   function forumOlder(channelId, cursorId, limit, opts) {
     const at = forumKeyOf(cursorId, opts.sort);
     if (at == null) return [];
-    const key = forumKeyCol(opts.sort); const tag = forumTagSql(opts.tags, opts.tagMode);
+    const key = forumKeyCol(opts.sort), topics = forumTopicsSql(channelId, opts);
     return db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
+      SELECT * FROM (${topics.sql})
       WHERE ${key} < ? OR (${key} = ? AND id < ?)
       ORDER BY ${key} DESC, id DESC LIMIT ?
-    `).all(channelId, ...tag.params, at, at, cursorId, limit);
+    `).all(...topics.params, at, at, cursorId, limit);
   }
   function forumNewer(channelId, cursorId, limit, opts) {
     const at = forumKeyOf(cursorId, opts.sort);
     if (at == null) return [];
-    const key = forumKeyCol(opts.sort); const tag = forumTagSql(opts.tags, opts.tagMode);
+    const key = forumKeyCol(opts.sort), topics = forumTopicsSql(channelId, opts);
     return db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
+      SELECT * FROM (${topics.sql})
       WHERE ${key} > ? OR (${key} = ? AND id > ?)
       ORDER BY ${key} ASC, id ASC LIMIT ?
-    `).all(channelId, ...tag.params, at, at, cursorId, limit);
+    `).all(...topics.params, at, at, cursorId, limit);
   }
-  function forumHistory(channelId, { before, after, around, limit, sort = 'active', tags = [], tagMode = 'some' }) {
-    const opts = { sort, tags, tagMode };
+  function forumHistory(channelId, { before, after, around, limit, start, sort = 'active', tags = [], tagMode = 'some' }) {
+    const opts = { sort, tags, tagMode, start };
     if (before) return forumOlder(channelId, before, limit, opts);
     if (after) return forumNewer(channelId, after, limit, opts);
     if (around) {
       const half = Math.floor(limit / 2);
-      const target = db.prepare(`SELECT * FROM (${FORUM_SELECT}) WHERE id = ?`).all(channelId, around);
+      const any = forumTopicsSql(channelId, { tags: [], start });
+      const target = db.prepare(`SELECT * FROM (${any.sql}) WHERE id = ?`).all(...any.params, around);
       return [...forumOlder(channelId, around, half, opts).reverse(), ...target, ...forumNewer(channelId, around, half, opts)];
     }
-    const key = forumKeyCol(sort); const tag = forumTagSql(tags, tagMode);
+    const key = forumKeyCol(sort), topics = forumTopicsSql(channelId, opts);
     // Pinned topics ride on the first page whatever their last activity, so
     // they are on top from the start rather than only once they happen to
     // load. Later pages may hand one back again; the client skips repeats.
     const pinned = db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
+      SELECT * FROM (${topics.sql})
       WHERE id IN (SELECT message_id FROM pinned_messages WHERE channel_id = ?)
       ORDER BY ${key} DESC, id DESC
-    `).all(channelId, ...tag.params, channelId);
+    `).all(...topics.params, channelId);
     const page = db.prepare(`
-      SELECT * FROM (${FORUM_SELECT}${tag.sql})
+      SELECT * FROM (${topics.sql})
       ORDER BY ${key} DESC, id DESC LIMIT ?
-    `).all(channelId, ...tag.params, limit);
+    `).all(...topics.params, limit);
     const seen = new Set(pinned.map(r => r.id));
     return [...pinned, ...page.filter(r => !seen.has(r.id))];
   }
@@ -321,17 +330,13 @@ module.exports = function register(socket, ctx) {
     const tags = Array.isArray(data.tags) ? data.tags.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 30)).slice(0, 10) : [];
     const tagMode = data.tagMode === 'all' ? 'all' : 'some';
 
-    const channel = db.prepare('SELECT id, is_forum, role_gate, forum_blog, is_dm, is_group FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_forum, forum_blog, is_dm, is_group FROM channels WHERE code = ?').get(code);
     if (!channel) return;
 
-    const member = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-    // Being the admin is no key to other people's DMs.
-    if (!member && (!socket.user.isAdmin || channel.is_dm)) return socket.emit('error-msg', 'Not a member of this channel');
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, channel)) return socket.emit('error-msg', 'This channel needs a role you do not hold');
+    const refusal = ctx.openRefusal(socket.user, channel.id);
+    if (refusal) return socket.emit('error-msg', refusal);
 
-    const floor = groupHistoryFloor(db, channel, socket.user.id);
+    const start = ctx.historyStart(socket.user.id, channel.id), read = since(db, start);
     // A link can point at a thread reply (or a reply in a forum topic), which
     // never shows in the channel itself. Centre the window on the reply's
     // parent instead and say which reply was asked for, so the client can
@@ -339,10 +344,10 @@ module.exports = function register(socket, ctx) {
     let threadReply = null;
     let center = around;
     if (around) {
-      const row = db.prepare('SELECT thread_id FROM messages WHERE id = ? AND channel_id = ? AND id > ?').get(around, channel.id, floor);
-      if (row && row.thread_id) {
-        threadReply = { parentId: row.thread_id, messageId: around };
-        center = row.thread_id;
+      const row = db.prepare('SELECT top.id, top.created_at FROM messages m JOIN messages top ON top.id = m.thread_id WHERE m.id = ? AND m.channel_id = ?').get(around, channel.id);
+      if (row && !isHidden(start, row.created_at)) {
+        threadReply = { parentId: row.id, messageId: around };
+        center = row.id;
       }
     }
 
@@ -353,25 +358,25 @@ module.exports = function register(socket, ctx) {
     // desktop, long enough on a small board to drop the connection.
     let messages;
     if (channel.is_forum) {
-      messages = forumHistory(channel.id, { before, after, around: center, limit, sort, tags, tagMode });
+      messages = forumHistory(channel.id, { before, after, around: center, limit, start, sort, tags, tagMode });
     } else if (before) {
       messages = db.prepare(`
         SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
                COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
                COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
         FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id < ? AND m.id > ? AND m.thread_id IS NULL
+        WHERE m.channel_id = ? AND m.id < ? AND m.thread_id IS NULL${read.sql}
         ORDER BY m.created_at DESC, m.id DESC LIMIT ?
-      `).all(channel.id, before, floor, limit);
+      `).all(channel.id, before, ...read.params, limit);
     } else if (after) {
       messages = db.prepare(`
         SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
                COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
                COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
         FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL
+        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL${read.sql}
         ORDER BY m.created_at ASC, m.id ASC LIMIT ?
-      `).all(channel.id, Math.max(after, floor), limit);
+      `).all(channel.id, after, ...read.params, limit);
     } else if (around) {
       const half = Math.floor(limit / 2);
       const beforeMsgs = db.prepare(`
@@ -379,24 +384,24 @@ module.exports = function register(socket, ctx) {
                COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
                COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
         FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id < ? AND m.id > ? AND m.thread_id IS NULL
+        WHERE m.channel_id = ? AND m.id < ? AND m.thread_id IS NULL${read.sql}
         ORDER BY m.created_at DESC, m.id DESC LIMIT ?
-      `).all(channel.id, center, floor, half);
+      `).all(channel.id, center, ...read.params, half);
       const targetMsg = db.prepare(`
         SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
                COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
                COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
         FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id = ? AND m.id > ?
-      `).all(channel.id, center, floor);
+        WHERE m.channel_id = ? AND m.id = ? AND m.thread_id IS NULL${read.sql}
+      `).all(channel.id, center, ...read.params);
       const afterMsgs = db.prepare(`
         SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
                COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
                COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
         FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL
+        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL${read.sql}
         ORDER BY m.created_at ASC, m.id ASC LIMIT ?
-      `).all(channel.id, Math.max(center, floor), half);
+      `).all(channel.id, center, ...read.params, half);
       // Combine: beforeMsgs is DESC so reverse it, target, then afterMsgs ASC
       messages = [...beforeMsgs.reverse(), ...targetMsg, ...afterMsgs];
     } else {
@@ -405,9 +410,9 @@ module.exports = function register(socket, ctx) {
                COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
                COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
         FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL
+        WHERE m.channel_id = ? AND m.thread_id IS NULL${read.sql}
         ORDER BY m.created_at DESC, m.id DESC LIMIT ?
-      `).all(channel.id, floor, limit);
+      `).all(channel.id, ...read.params, limit);
     }
 
     // Batch-enrich messages (reply context, reactions, pin status) in 3 queries
@@ -624,7 +629,7 @@ module.exports = function register(socket, ctx) {
       channelCode: code,
       messages: (after || around) ? enriched : enriched.reverse(),
       lastReadMessageId,
-      pinnedCount: db.prepare('SELECT COUNT(*) as cnt FROM pinned_messages WHERE channel_id = ? AND message_id > ?').get(channel.id, floor).cnt,
+      pinnedCount: countPins(db, channel.id, start).cnt,
       ...(around ? { around: center } : {}),
       ...(threadReply ? { threadReply } : {})
     });
@@ -697,6 +702,7 @@ module.exports = function register(socket, ctx) {
     }
 
     // ── Access scope: non-DM channels the user belongs to ──
+    const limited = new Map();
     if (filters.in) {
       // #code resolves by unique code (unambiguous); a bare name resolves by
       // name, which is not unique so it takes the first match.
@@ -707,18 +713,19 @@ module.exports = function register(socket, ctx) {
       if (!hasChannelAccess(target.id)) return socket.emit('search-results', empty);
       conditions.push('m.channel_id = ?');
       params.push(target.id);
+      const start = ctx.historyStart(socket.user.id, target.id);
+      if (start) limited.set(target.id, start);
     } else {
-      const reachable = db.prepare(`
-        SELECT c.id, c.role_gate FROM channel_members cm
-        JOIN channels c ON c.id = cm.channel_id
-        WHERE cm.user_id = ? AND c.is_dm = 0
-      `).all(socket.user.id)
-        .filter(ch => socket.user.isAdmin || ctx.roleGateAllows(socket.user.id, ch))
-        .map(ch => ch.id);
+      const reachable = [...ctx.openChannels(socket.user.id)];
       if (!reachable.length) return socket.emit('search-results', empty);
       conditions.push(`m.channel_id IN (${reachable.map(() => '?').join(',')})`);
       params.push(...reachable);
+      const starts = ctx.historyStarts(socket.user.id);
+      for (const id of reachable) if (starts.has(id)) limited.set(id, starts.get(id));
     }
+    // What was posted before them, where they can't view message history.
+    const readable = sinceEach(limited);
+    if (readable) { conditions.push(readable.sql); params.push(...readable.params); }
 
     // ── from:username filter ──
     if (filters.from) {
@@ -864,6 +871,7 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'Not a member of this channel');
     }
 
+    const read = since(db, ctx.historyStart(socket.user.id, channel.id));
     // Pull every message in this channel that mentions /uploads/ or http(s)://
     // Cap at 5000 to avoid pathological loads on giant channels.
     const rows = db.prepare(`
@@ -872,12 +880,12 @@ module.exports = function register(socket, ctx) {
              COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username,
              u.id as user_id
       FROM messages m LEFT JOIN users u ON m.user_id = u.id
-      WHERE m.channel_id = ? AND m.id > ?
+      WHERE m.channel_id = ?${read.sql}
         AND m.thread_id IS NULL
         AND (m.content LIKE '%/uploads/%' ESCAPE '\\' OR m.content LIKE '%http://%' ESCAPE '\\' OR m.content LIKE '%https://%' ESCAPE '\\')
       ORDER BY m.created_at DESC, m.id DESC
       LIMIT 5000
-    `).all(channel.id, groupHistoryFloor(db, channel, socket.user.id));
+    `).all(channel.id, ...read.params);
 
     const photos = [];
     const videos = [];
@@ -1037,7 +1045,7 @@ module.exports = function register(socket, ctx) {
     // the media gallery so a long-lived channel cannot produce an unbounded
     // payload. Ordered by last reply, because "which thread is alive" is the
     // question people open this to answer.
-    const threads = channelThreads(db, channel.id);
+    const threads = channelThreads(db, channel.id, ctx.historyStart(socket.user.id, channel.id));
 
     const threadNew = threadNotify.newCounts(db, socket.user.id, threads.map(t => ({ id: t.id, userId: t.user_id })));
     socket.emit('channel-threads', {
@@ -1072,28 +1080,12 @@ module.exports = function register(socket, ctx) {
     const canReach = channel.is_dm ? hasChannelAccess(channel.id) : (socket.user.isAdmin || hasChannelAccess(channel.id));
     if (!canReach) return cb({ error: 'Not a member' });
 
-    const canDeleteAny  = !channel.is_dm && (socket.user.isAdmin || userHasPermission(socket.user.id, 'delete_message', channel.id));
+    const canDeleteAny  = !channel.is_dm && userHasPermission(socket.user.id, 'delete_message', channel.id);
     const canDeleteLowr = !channel.is_dm && !canDeleteAny && userHasPermission(socket.user.id, 'delete_lower_messages', channel.id);
-    const myLevel = (!canDeleteAny && canDeleteLowr) ? getUserEffectiveLevel(socket.user.id, channel.id) : 0;
 
     // Allow self-delete fallback only if the policy allows it. Mirrors
     // `delete-message`'s logic for own messages.
-    let allowOwnDelete = true;
-    if (!socket.user.isAdmin) {
-      try {
-        // (#5433) Channel-scoped override rows only apply in their channel.
-        const chain = getChannelRoleChain(channel.id);
-        const ph = chain.map(() => '?').join(',');
-        const deny = db.prepare(
-          `SELECT allowed FROM user_role_perms WHERE user_id = ? AND permission = 'delete_own_messages' AND (channel_id IS NULL OR channel_id IN (${ph})) ORDER BY allowed ASC LIMIT 1`
-        ).get(socket.user.id, ...chain);
-        if (deny && deny.allowed === 0) allowOwnDelete = false;
-      } catch (err) {
-        // Could not rule out a deny override, so fail closed.
-        allowOwnDelete = false;
-        console.error('bulk delete: delete_own_messages check failed:', err.message);
-      }
-    }
+    const allowOwnDelete = userHasPermission(socket.user.id, 'delete_own_messages', channel.id);
 
     const placeholders = ids.map(() => '?').join(',');
     const rows = db.prepare(
@@ -1120,8 +1112,7 @@ module.exports = function register(socket, ctx) {
       } else if (canDeleteAny) {
         ok = true;
       } else if (canDeleteLowr) {
-        const targetLevel = getUserEffectiveLevel(r.user_id, channel.id);
-        ok = myLevel > targetLevel;
+        ok = ctx.outranks(socket.user.id, r.user_id);
       }
       if (ok) deletable.push(r);
       else    skipped.push(r.id);
@@ -1200,25 +1191,27 @@ module.exports = function register(socket, ctx) {
   };
 
   // ── Delete every message you wrote (#5686) ────────────────
-  // For someone leaving a server for good. Off unless an admin turned on
-  // "Members can delete all their own messages" under Members; that switch is
-  // the permission, so the per-role delete-own-messages rule does not apply.
-  // Messages a moderator protected stay, the same as the account deletion's
+  // For someone leaving a server for good, wherever Delete Own Messages lets
+  // them. Messages a moderator protected stay, the same as the account deletion's
   // scrub. Deleting a message takes its thread along, as a single delete does.
   socket.on('self-purge-messages', async (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
     const uid = socket.user.id;
-    const allowRow = db.prepare("SELECT value FROM server_settings WHERE key = 'allow_self_purge'").get();
-    if (!allowRow || allowRow.value !== 'true') return cb({ error: 'This server does not allow deleting all your messages at once' });
+    // As when deleting them one by one: where a channel doesn't allow it they
+    // stay. Whether they still see the channel doesn't matter.
+    const anywhere = userHasPermission(uid, 'delete_own_messages'), here = access.sync(db).channelDifferences(uid);
+    const mayDelete = (channelId) => here.get(channelId)?.delete_own_messages ?? anywhere;
+    if (!anywhere && ![...here.values()].some(room => room.delete_own_messages)) return cb({ error: 'You do not have permission to delete your own messages' });
     if (socket.user.isGuest) return cb({ error: 'Guest accounts cannot do this' });
 
     const password = typeof data.password === 'string' ? data.password : '';
     if (!password) return cb({ error: 'Password is required' });
-    const userRow = db.prepare('SELECT password_hash, COALESCE(display_name, username) AS username FROM users WHERE id = ?').get(uid);
+    const userRow = db.prepare('SELECT id, password_hash, COALESCE(display_name, username) AS username FROM users WHERE id = ?').get(uid);
     if (!userRow) return cb({ error: 'User not found' });
     try {
-      if (!(await bcrypt.compare(password, userRow.password_hash))) return cb({ error: 'Incorrect password' });
+      const refusal = await passwordRefusal(userRow, password, socketClientIp(socket));
+      if (refusal) return cb({ error: refusal });
     } catch (err) {
       console.error('Self-purge password verification error:', err);
       return cb({ error: 'Password verification failed' });
@@ -1229,11 +1222,11 @@ module.exports = function register(socket, ctx) {
     state.selfPurgeInFlight.add(uid);
     try {
       const rows = db.prepare(`
-        SELECT m.id, m.content, c.code, c.is_dm
+        SELECT m.id, m.content, c.code, c.is_dm, c.id AS channel_id
         FROM messages m JOIN channels c ON c.id = m.channel_id
         WHERE m.user_id = ? AND ${protectedMessages.deletableSql('m')}
-      `).all(uid);
-      const kept = db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.user_id = ? AND ${protectedMessages.keptSql('m')}`).get(uid).n;
+      `).all(uid).filter(r => mayDelete(r.channel_id));
+      const kept = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get(uid).n - rows.length;
       if (!rows.length) return cb({ success: true, deleted: 0, kept });
 
       // Reactions, votes, tags and thread replies follow through the foreign
@@ -1267,7 +1260,7 @@ module.exports = function register(socket, ctx) {
       logAudit({ actor: socket.user, action: 'self_purge_messages',
         target_type: 'user', target_id: uid, target_name: userRow.username,
         details: { deleted: rows.length, kept, channels: codes.size } });
-      console.log(`🗑️  ${userRow.username} (id: ${uid}) deleted all their messages: ${rows.length} removed, ${kept} protected kept`);
+      console.log(`🗑️  ${userRow.username} (id: ${uid}) deleted all their messages: ${rows.length} removed, ${kept} kept`);
       cb({ success: true, deleted: rows.length, kept });
     } catch (err) {
       console.error('Self-purge error:', err);
@@ -1329,7 +1322,7 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'Slow down, you\'re sending messages too fast');
     }
 
-    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, read_only, is_dm, is_group, is_self_dm, is_forum, forum_tags, role_gate FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, is_dm, is_group, is_self_dm, is_forum, forum_tags FROM channels WHERE code = ?').get(code);
     if (!channel) return socket.emit('error-msg', 'Channel not found. Try switching channels and back');
     const _encryptWhy = encryptionRefusal(channel, content, { parts, ephemeral: !!ephemeralTo, files: data.files });
     if (_encryptWhy) return socket.emit('error-msg', _encryptWhy);
@@ -1365,11 +1358,8 @@ module.exports = function register(socket, ctx) {
       }
     }
 
-    const member = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-    if (!member) return socket.emit('error-msg', 'Not a member of this channel');
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, channel)) return socket.emit('error-msg', 'This channel needs a role you do not hold');
+    const refusal = ctx.memberRefusal(socket.user, channel.id);
+    if (refusal) return socket.emit('error-msg', refusal);
     if (ephemeralTo) {
       // Here it would be a new topic, which is never stored and so could
       // never be opened. In a topic it goes with send-thread-message.
@@ -1392,7 +1382,7 @@ module.exports = function register(socket, ctx) {
     if (enforceAutomod(content, { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
     if (parts.any && enforceAutomod(botComponents.plainText(parts), { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
 
-    if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
+    if (!userHasPermission(socket.user.id, 'send_messages', channel.id)) {
       return socket.emit('error-msg', 'This channel is read-only');
     }
 
@@ -1400,7 +1390,7 @@ module.exports = function register(socket, ctx) {
     // unauthorized users can't trigger an everyone-mention notification.
     // We replace the trigger with a zero-width-joined form so the visible
     // text is preserved but the client-side mention regex no longer matches.
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
+    if (!userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
       const stripped = content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1');
       if (stripped !== content) content = stripped;
       // @Role pings fan out the same way, so they sit behind the same permission. (#5579)
@@ -1417,6 +1407,7 @@ module.exports = function register(socket, ctx) {
       }
     }
 
+    if (!channel.is_dm && filesRefused(channel.id, content)) return socket.emit('error-msg', NO_UPLOADS);
     if (channel.media_enabled === 0 && !socket.user.isAdmin) {
       if (mediaGroup.hasMedia(content)) {
         return socket.emit('error-msg', 'Media uploads are disabled in this channel');
@@ -1436,7 +1427,7 @@ module.exports = function register(socket, ctx) {
     const _mediaOnly = mediaGroup.isMediaOnly(_media) || (channel.is_dm && data.encrypted === true);
     const _lastCounted = slowModeTracker.get(`slow:${socket.user.id}:${channel.id}`) || 0;
     const _bundledOk = data.bundled === true && _mediaOnly && Date.now() - _lastCounted < 60000;
-    if (channel.slow_mode_interval > 0 && !socket.user.isAdmin && getUserEffectiveLevel(socket.user.id, channel.id) < 25 && !_bundledOk) {
+    if (channel.slow_mode_interval > 0 && !userHasPermission(socket.user.id, 'skip_slow_mode', channel.id) && !_bundledOk) {
       const slowKey = `slow:${socket.user.id}:${channel.id}`;
       const now = Date.now();
       const lastSent = slowModeTracker.get(slowKey) || 0;
@@ -1466,26 +1457,14 @@ module.exports = function register(socket, ctx) {
     // have burn-after-read instead.
     const destructAt = channel.is_dm ? null : selfDestruct.destructAtFromSeconds(data.destructSeconds);
     // Who may send them is a role permission (send_self_destruct).
-    if (destructAt && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'send_self_destruct', channel.id)) {
+    if (destructAt && !userHasPermission(socket.user.id, 'send_self_destruct', channel.id)) {
       return socket.emit('error-msg', 'You don\'t have permission to send self-destructing messages');
     }
     // A message that deletes itself is its sender deleting it, so someone
-    // denied delete_own_messages cannot send one. Refused rather than sent
+    // without delete_own_messages cannot send one. Refused rather than sent
     // as a normal message, which the sender did not ask for; fails closed.
-    if (destructAt && !socket.user.isAdmin) {
-      try {
-        const chain = getChannelRoleChain(channel.id);
-        const ph = chain.map(() => '?').join(',');
-        const deny = db.prepare(
-          `SELECT allowed FROM user_role_perms WHERE user_id = ? AND permission = 'delete_own_messages' AND (channel_id IS NULL OR channel_id IN (${ph})) ORDER BY allowed ASC LIMIT 1`
-        ).get(socket.user.id, ...chain);
-        if (deny && deny.allowed === 0) {
-          return socket.emit('error-msg', 'You don\'t have permission to send self-destructing messages');
-        }
-      } catch (err) {
-        console.error('send-message: delete_own_messages check failed:', err.message);
-        return socket.emit('error-msg', 'Failed to send message');
-      }
+    if (destructAt && !userHasPermission(socket.user.id, 'delete_own_messages', channel.id)) {
+      return socket.emit('error-msg', 'You don\'t have permission to send self-destructing messages');
     }
 
     const trimmed = content.trim();
@@ -1546,10 +1525,11 @@ module.exports = function register(socket, ctx) {
     if (!safeContent && !parts.any) return;
 
     // Validate replyTo belongs to same channel (prevents cross-channel data leaks).
-    // A self destructing message takes no replies, so nothing outlives it.
+    // A self destructing message takes no replies, so nothing outlives it. The
+    // reply shows what it answers, so that has to be theirs to read.
     if (replyTo) {
-      const replyMsg = db.prepare('SELECT channel_id, destruct_at FROM messages WHERE id = ?').get(replyTo);
-      if (!replyMsg || replyMsg.channel_id !== channel.id || replyMsg.destruct_at) replyTo = null;
+      const replyMsg = db.prepare('SELECT channel_id, destruct_at, created_at FROM messages WHERE id = ?').get(replyTo);
+      if (!replyMsg || replyMsg.channel_id !== channel.id || replyMsg.destruct_at || isHidden(ctx.historyStart(socket.user.id, channel.id), replyMsg.created_at)) replyTo = null;
     }
 
     if (ephemeralTo) {
@@ -1665,7 +1645,7 @@ module.exports = function register(socket, ctx) {
       let appliedTags = [];
       if (!channel.is_dm && Array.isArray(data.mediaTags) && data.mediaTags.length) {
         try {
-          const canCreate = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags', null);
+          const canCreate = userHasPermission(socket.user.id, 'manage_tags', null);
           const { maxTags, maxLen } = effectiveLimits(db);
           appliedTags = applyTagsToFiles(db, {
             messageId: result.lastInsertRowid,
@@ -1682,7 +1662,7 @@ module.exports = function register(socket, ctx) {
         }
       } else if (!channel.is_dm && Array.isArray(data.attachmentTags) && data.attachmentTags.length) {
         try {
-          const canCreate = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags', null);
+          const canCreate = userHasPermission(socket.user.id, 'manage_tags', null);
           const { maxTags, maxLen } = effectiveLimits(db);
           appliedTags = applyTagsToMessage(db, {
             messageId: result.lastInsertRowid,
@@ -1736,7 +1716,7 @@ module.exports = function register(socket, ctx) {
       // The message is stored by now, so a failure here only drops the mark.
       if (data.highlight === true && !channel.is_dm && !personaId) {
         try {
-          if (socket.user.isAdmin || userHasPermission(socket.user.id, 'highlight_messages', channel.id)) {
+          if (userHasPermission(socket.user.id, 'highlight_messages', channel.id)) {
             message.highlight = highlights.mark(db, { messageId: message.id, userId: socket.user.id, channelId: channel.id, getUserHighestRole: ctx.getUserHighestRole });
           }
         } catch (err) {
@@ -1831,7 +1811,7 @@ module.exports = function register(socket, ctx) {
     if (!member && !isAdmin) return socket.emit('error-msg', 'Not a member of this channel');
 
     const isOwn = msg.user_id === socket.user.id;
-    const canManage = isAdmin || userHasPermission(socket.user.id, 'manage_tags', channel.id);
+    const canManage = userHasPermission(socket.user.id, 'manage_tags', channel.id);
     if (!isOwn && !canManage) return socket.emit('error-msg', 'You cannot edit tags on this message');
 
     // One picture of several sent together (#5799) can be named by `url`.
@@ -1902,7 +1882,7 @@ module.exports = function register(socket, ctx) {
     const member = hasChannelAccess(channel.id);
     if (!member && !isAdmin) return ack({ error: 'Not a member of this channel' });
 
-    const canManage = isAdmin || userHasPermission(socket.user.id, 'manage_tags', channel.id);
+    const canManage = userHasPermission(socket.user.id, 'manage_tags', channel.id);
     if (!canManage) return ack({ error: 'You need the manage tags permission' });
 
     const readFull = db.prepare(
@@ -2045,6 +2025,7 @@ module.exports = function register(socket, ctx) {
     const media = mediaGroup.hasMedia(content);
     if (channel.text_enabled === 0 && !(media && mediaGroup.isMediaOnly(content))) return 'Text messages are disabled in this channel';
     if (media && channel.media_enabled === 0 && !isAdmin) return 'Media uploads are disabled in this channel';
+    if (filesRefused(channel.id, content)) return NO_UPLOADS;
     return null;
   }
 
@@ -2056,13 +2037,13 @@ module.exports = function register(socket, ctx) {
     if (!isString(data.content, 1, sizeCeiling(scheduleMaxChars()))) return cb({ error: 'Nothing to send, or the message is too long' });
     const sendAt = parseSendAt(data.sendAt);
     if (!sendAt) return cb({ error: `Pick a time in the future, up to ${SCHEDULE_MAX_DAYS} days away` });
-    const channel = db.prepare('SELECT id, is_dm, read_only, text_enabled, media_enabled FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_dm, text_enabled, media_enabled FROM channels WHERE code = ?').get(code);
     if (!channel) return cb({ error: 'Channel not found' });
     if (channel.is_dm) return cb({ error: 'Scheduled sends are not available in direct messages' });
     const refusal = scheduleRefusal(data.content.trim(), channel, socket.user.isAdmin);
     if (refusal) return cb({ error: refusal });
     if (!hasChannelAccess(channel.id)) return cb({ error: 'Not a member of this channel' });
-    if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) return cb({ error: 'This channel is read-only' });
+    if (!userHasPermission(socket.user.id, 'send_messages', channel.id)) return cb({ error: 'This channel is read-only' });
     const mute = activeMuteNotice(socket.user.id);
     if (mute) return cb({ error: mute });
     const wait = youngAccountWait(channel.id);
@@ -2116,7 +2097,7 @@ module.exports = function register(socket, ctx) {
   function scheduledSlowWait(userId, channelId) {
     const row = db.prepare('SELECT slow_mode_interval FROM channels WHERE id = ?').get(channelId);
     if (!row || !(row.slow_mode_interval > 0)) return 0;
-    if (db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId)?.is_admin || getUserEffectiveLevel(userId, channelId) >= 25) return 0;
+    if (userHasPermission(userId, 'skip_slow_mode', channelId)) return 0;
     return (slowModeTracker.get(`slow:${userId}:${channelId}`) || 0) + row.slow_mode_interval * 1000 - Date.now();
   }
 
@@ -2141,22 +2122,21 @@ module.exports = function register(socket, ctx) {
             continue;
           }
           db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(row.id);
-          const author = db.prepare('SELECT id, username, display_name, avatar, avatar_shape, border, border_transform, animate_profile, is_admin FROM users WHERE id = ?').get(row.user_id);
-          const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(row.channel_id, row.user_id);
-          if (!author || !member) continue;
+          const author = db.prepare('SELECT id, username, display_name, avatar, avatar_shape, border, border_transform, animate_profile FROM users WHERE id = ?').get(row.user_id);
+          if (!author) continue;
           // The rules at the moment it goes out, not when it was queued: a
           // ban or a mute since then, a channel gone read-only, text-off or
-          // media-off, required roles lost, or mention_everyone taken away
-          // all count.
-          if (db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(author.id)) continue;
+          // media-off, a role lost, or mention_everyone taken away all count.
+          if (db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(author.id)) continue;
           if (activeMuteNotice(author.id)) continue;
-          const chNow = db.prepare('SELECT id, read_only, text_enabled, media_enabled, role_gate FROM channels WHERE id = ?').get(row.channel_id);
+          const chNow = db.prepare('SELECT id, text_enabled, media_enabled FROM channels WHERE id = ?').get(row.channel_id);
           if (!chNow) continue;
+          const passes = ctx.isAdministrator(author.id);
           const media = mediaGroup.hasMedia(row.content);
           if (chNow.text_enabled === 0 && !(media && mediaGroup.isMediaOnly(row.content))) continue;
-          if (media && chNow.media_enabled === 0 && !author.is_admin) continue;
-          if (!author.is_admin && chNow.read_only === 1 && !userHasPermission(author.id, 'read_only_override', chNow.id)) continue;
-          if (!author.is_admin && !ctx.roleGateAllows(author.id, chNow)) continue;
+          if ((media && chNow.media_enabled === 0 && !passes) || filesRefused(chNow.id, row.content, { userId: author.id })) continue;
+          if (!userHasPermission(author.id, 'send_messages', chNow.id)) continue;
+          if (ctx.memberRefusal({ id: author.id, isAdmin: passes }, chNow.id)) continue;
           // A scheduled "@silent" message goes out silent too.
           const sched = takeSilent(row.content);
           const sendContent = pingSafe(sched.content, author.id, chNow.id);
@@ -2271,7 +2251,7 @@ module.exports = function register(socket, ctx) {
     // A protected message is kept as it was, as a record; editing it would
     // undo that as surely as deleting it.
     if (msg.is_archived) return socket.emit('error-msg', 'This message is protected. Unprotect it first.');
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'edit_own_messages', channel.id)) {
+    if (!socket.user.isAdmin && !ctx.mayEditOwn(socket.user.id, channel.id, !!(kept ? kept.threadId : msg.thread_id))) {
       return socket.emit('error-msg', 'You don\'t have permission to edit messages');
     }
     const editMute = channel.is_dm ? null : activeMuteNotice(socket.user.id);
@@ -2282,6 +2262,7 @@ module.exports = function register(socket, ctx) {
     // The channel's text and media switches hold for edits as for sends.
     if (channel.text_enabled === 0 && !channel.is_dm && !mediaGroup.isMediaOnly(newContent)) return socket.emit('error-msg', 'Text messages are disabled in this channel');
     if (channel.media_enabled === 0 && !channel.is_dm && !socket.user.isAdmin && mediaGroup.hasMedia(newContent)) return socket.emit('error-msg', 'Media uploads are disabled in this channel');
+    if (!channel.is_dm && filesRefused(channel.id, newContent, { was: messageText(db, msg.id) })) return socket.emit('error-msg', NO_UPLOADS);
 
     // Edits get the same link policy as sends. Without this the filter is
     // trivially bypassed: post something harmless, then edit the payload in.
@@ -2339,10 +2320,7 @@ module.exports = function register(socket, ctx) {
     // Deleting starts with being there. A DM belongs to its two people, so
     // only they can delete in it, whatever server-wide delete permission
     // someone else holds; anywhere else, a non-admin must be in the channel.
-    const _inChannel = !!messageChannelMember(db, channel.id, socket.user.id);
-    if (channel.is_dm ? !_inChannel : (!_inChannel && !socket.user.isAdmin)) return;
-    // A role-gated channel is out of reach for people its gate keeps out.
-    if (!channel.is_dm && !socket.user.isAdmin && !hasChannelAccess(channel.id)) return;
+    if (!canTouchChannel(channel.id)) return;
 
     const msg = messageForAction(db, channel.id, data.messageId);
     // Already gone (a scrub or another delete got there first, and this
@@ -2353,30 +2331,14 @@ module.exports = function register(socket, ctx) {
     if (kept) return socket.emit('error-msg', kept);
 
     if (msg.user_id === socket.user.id) {
-      if (!socket.user.isAdmin) {
-        try {
-          // (#5433) Channel-scoped override rows only apply in their channel.
-          const deny = ownDeleteOverride(db, socket.user.id, getChannelRoleChain(channel.id));
-          if (deny && deny.allowed === 0) {
-            return socket.emit('error-msg', 'You don\'t have permission to delete messages');
-          }
-        } catch (err) {
-          // Could not rule out a deny override, so fail closed.
-          console.error('delete-message: delete_own_messages check failed:', err.message);
-          return socket.emit('error-msg', 'Failed to delete message');
-        }
+      if (!userHasPermission(socket.user.id, 'delete_own_messages', channel.id)) {
+        return socket.emit('error-msg', 'You don\'t have permission to delete messages');
       }
     } else {
       // In a DM each person deletes only their own messages.
       if (channel.is_dm) return socket.emit('error-msg', 'You can only delete your own messages');
-      const canDeleteAny = socket.user.isAdmin || userHasPermission(socket.user.id, 'delete_message', channel.id);
-      let canDeleteLower = false;
-      if (!canDeleteAny && userHasPermission(socket.user.id, 'delete_lower_messages', channel.id)) {
-        const myLevel = getUserEffectiveLevel(socket.user.id, channel.id);
-        const targetLevel = getUserEffectiveLevel(msg.user_id, channel.id);
-        canDeleteLower = myLevel > targetLevel;
-      }
-      if (!canDeleteAny && !canDeleteLower) {
+      const canDeleteAny = userHasPermission(socket.user.id, 'delete_message', channel.id);
+      if (!canDeleteAny && !(userHasPermission(socket.user.id, 'delete_lower_messages', channel.id) && ctx.outranks(socket.user.id, msg.user_id))) {
         return socket.emit('error-msg', 'You can only delete your own messages');
       }
     }
@@ -2447,11 +2409,11 @@ module.exports = function register(socket, ctx) {
     if (!/^[a-f0-9]{8}$/i.test(fromCode) || !/^[a-f0-9]{8}$/i.test(toCode)) return cb({ error: 'Invalid channel codes' });
 
     const fromCh = db.prepare('SELECT id, name, is_dm, is_forum FROM channels WHERE code = ?').get(fromCode);
-    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled FROM channels WHERE code = ?').get(toCode);
+    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, text_enabled, media_enabled FROM channels WHERE code = ?').get(toCode);
     if (!fromCh || !toCh) return cb({ error: 'Channel not found' });
     if (fromCh.is_dm || toCh.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
 
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'move_messages', fromCh.id)) {
+    if (!userHasPermission(socket.user.id, 'move_messages', fromCh.id)) {
       return cb({ error: 'You need the Move Messages permission to move messages' });
     }
     // Moving is reading one channel and posting into another, so the mover
@@ -2460,12 +2422,12 @@ module.exports = function register(socket, ctx) {
     // the destination in moveMessages.js.
     if (!socket.user.isAdmin) {
       if (!hasChannelAccess(fromCh.id) || !hasChannelAccess(toCh.id)) return cb({ error: 'Channel not found' });
-      if (toCh.read_only === 1 && !userHasPermission(socket.user.id, 'read_only_override', toCh.id)) {
+      if (!userHasPermission(socket.user.id, 'send_messages', toCh.id)) {
         return cb({ error: 'That channel is read-only' });
       }
-      const muted = activeMuteNotice(socket.user.id);
-      if (muted) return cb({ error: muted });
     }
+    const muted = activeMuteNotice(socket.user.id);
+    if (muted) return cb({ error: muted });
 
     // A thread comes along with its message; the rules are in moveMessages.js.
     let result;
@@ -2511,7 +2473,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to pin messages');
     }
 
@@ -2558,7 +2520,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to unpin messages');
     }
 
@@ -2591,7 +2553,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to archive messages');
     }
 
@@ -2628,7 +2590,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to unarchive messages');
     }
 
@@ -2667,7 +2629,7 @@ module.exports = function register(socket, ctx) {
     const member = hasChannelAccess(channel.id);
     if (!member) return;
 
-    const pins = listPins(db, channel.id, groupHistoryFloor(db, channel, socket.user.id));
+    const pins = listPins(db, channel.id, ctx.historyStart(socket.user.id, channel.id));
     socket.emit('pinned-messages', { channelCode: code, pins: formatPins(pins) });
   });
 
@@ -2804,10 +2766,10 @@ module.exports = function register(socket, ctx) {
     const channel = { id: parent.channel_id };
 
     // Verify the user is a member of the channel (admins exempt).
-    const member = messageChannelMember(db, channel.id, socket.user.id);
-    if (!member && !socket.user.isAdmin) return;
     // A role gate on the channel covers its threads too (#5597).
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id))) return;
+    if (ctx.openRefusal(socket.user, channel.id)) return;
+    const start = ctx.historyStart(socket.user.id, channel.id);
+    if (isHidden(start, parent.created_at)) return socket.emit('error-msg', BEFORE_THEM);
 
     // Opening a thread marks every reply in it seen for this account, and the
     // person's other devices drop the unread dot too (#5641).
@@ -2820,7 +2782,7 @@ module.exports = function register(socket, ctx) {
       console.error('Thread read error:', err);
     }
 
-    const messages = threadMessages(db, parentId);
+    const messages = threadMessages(db, parentId, { start });
 
     // Enrich with reactions and reply context
     const msgIds = messages.map(m => m.id);
@@ -2905,10 +2867,10 @@ module.exports = function register(socket, ctx) {
     const channel = { id: parent.channel_id, is_dm: parent.is_dm };
 
     // Verify the user is a member of the channel (admins exempt).
-    const tMember = messageChannelMember(db, channel.id, socket.user.id);
-    if (!tMember && !socket.user.isAdmin) return;
     // A role gate on the channel covers its threads too (#5597).
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id))) return;
+    if (ctx.openRefusal(socket.user, channel.id)) return;
+    const start = ctx.historyStart(socket.user.id, channel.id);
+    if (isHidden(start, parent.created_at)) return socket.emit('error-msg', BEFORE_THEM);
 
     // A closed forum topic takes no more replies, except from moderators
     // (delete_message, the same people who may close it) and admins.
@@ -2935,11 +2897,9 @@ module.exports = function register(socket, ctx) {
     const tMute = muteNotice(getActiveMute(db, socket.user.id));
     if (tMute) return socket.emit('error-msg', tMute);
 
-    const tChannelRow = db.prepare('SELECT read_only, text_enabled, media_enabled FROM channels WHERE id = ?').get(channel.id);
-    if (tChannelRow && tChannelRow.read_only === 1 && !socket.user.isAdmin &&
-        !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
-      return socket.emit('error-msg', 'This channel is read-only');
-    }
+    const tChannelRow = db.prepare('SELECT text_enabled, media_enabled FROM channels WHERE id = ?').get(channel.id);
+    const tNeeds = threadPosting.threadPermission(db, parent);
+    if (!userHasPermission(socket.user.id, tNeeds, channel.id)) return socket.emit('error-msg', threadPosting.REFUSALS[tNeeds]);
     // The channel's text and media switches, as send-message applies them.
     if (tChannelRow && tChannelRow.text_enabled === 0 && (!mediaGroup.isMediaOnly(content) || tChannelRow.media_enabled === 0)) {
       return socket.emit('error-msg', 'Text messages are disabled in this channel');
@@ -2947,6 +2907,7 @@ module.exports = function register(socket, ctx) {
     if (tChannelRow && tChannelRow.media_enabled === 0 && mediaGroup.hasMedia(content) && !socket.user.isAdmin) {
       return socket.emit('error-msg', 'Media uploads are disabled in this channel');
     }
+    if (filesRefused(channel.id, content)) return socket.emit('error-msg', NO_UPLOADS);
 
     if (refuseYoungAccount(channel.id)) return;
     content = sanitizeText(content);
@@ -2962,8 +2923,8 @@ module.exports = function register(socket, ctx) {
     if (replyTo) {
       // A reply in the thread, or the topic's own opening post (a comment on
       // the first picture of a blog post, #5753).
-      const replyMsg = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(replyTo);
-      if (!replyMsg || (replyMsg.thread_id !== parentId && replyTo !== parentId)) replyTo = null;
+      const replyMsg = db.prepare('SELECT thread_id, created_at FROM messages WHERE id = ?').get(replyTo);
+      if (!replyMsg || (replyMsg.thread_id !== parentId && replyTo !== parentId) || isHidden(start, replyMsg.created_at)) replyTo = null;
       // Outside a blog, a reply to the thread's first message is just a
       // reply in the thread; some clients send it on every message.
       if (replyTo === parentId && !forumBlog.blogOn(db, channel.id)) replyTo = null;

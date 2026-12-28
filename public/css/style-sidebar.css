@@ -289,6 +289,31 @@
 
 .temp-channel-create-btn:hover { opacity: 0.8 !important; }
 
+/* Channels they may see but aren't in, and the window to go back to them
+   (app-left-channels.js). */
+.left-channels-bar {
+  width: 100%;
+  padding: 4px 12px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+}
+.left-channels-bar:hover { color: var(--text-primary); }
+.left-channels-modal { max-width: 28rem; }
+.left-channels-rows { max-height: 50vh; overflow-y: auto; }
+.left-channels-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.left-channels-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.left-channels-row small { display: block; color: var(--text-muted); }
+
 .channel-item.active::before {
   content: '';
   position: absolute;
@@ -822,51 +847,6 @@
 .channel-item.private-channel:hover .channel-hash { opacity: 1; }
 .channel-item.private-channel.active .channel-name,
 .channel-item.private-channel.active .channel-hash { opacity: 1; }
-
-/* ── Role channel access panel ─── */
-.role-channel-access-section {
-  margin-top: 1rem;
-  border-top: 1px solid var(--border);
-  padding-top: 0.75rem;
-}
-.role-channel-access-section h5 { margin: 0 0 0.5rem; }
-.role-channel-access-list {
-  max-height: 16.25rem;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-secondary);
-  padding: 0.25rem 0;
-}
-.rca-channel-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.375rem 0.75rem;
-  font-size: 0.8125rem;
-}
-.rca-channel-row:hover { background: var(--bg-hover); }
-.rca-channel-name {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-.rca-channel-name.rca-sub { padding-left: 1rem; opacity: 0.85; }
-.rca-channel-row label {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-size: 0.6875rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.rca-reapply-btn {
-  margin-top: 0.5rem;
-  font-size: 0.75rem;
-}
 
 /* ── Main Content ──────────────────────────────────────── */
 
@@ -1686,18 +1666,6 @@ select.cfn-select.cfn-input {
   text-overflow: ellipsis;
   font-family: var(--font-heading), var(--font-emoji);
 }
-
-.channel-code-tag {
-  font-size: 0.6875rem;
-  font-family: var(--font-mono);
-  color: var(--text-muted);
-  background: var(--bg-tertiary);
-  padding: 0.125rem 0.5rem;   /* 2px 8px, scales with the font like the tag text */
-  border-radius: 10px;
-  letter-spacing: 0.5px;
-}
-
-.channel-code-tag:empty { display: none; }
 
 /* ── Welcome Screen ────────────────────────────────────── */
 

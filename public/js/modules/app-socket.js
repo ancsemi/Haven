@@ -138,6 +138,13 @@ _updatePersistedChannelCode(channelId, code) {
   })));
 },
 
+// Their account is banned: the sign-in page shows why and until when. The token
+// stays, since it is how that page knows whose ban to show.
+_openBanPage() {
+  this._clearChannelCodeMap();
+  window.location.href = '/?banned=1';
+},
+
 _clearChannelCodeMap() {
   try {
     localStorage.removeItem('haven_channel_codes_by_id');
@@ -305,13 +312,12 @@ _listenSession() {
     // Update avatar preview in settings if present
     this._updateAvatarPreview();
     this._updateBorderPreview();
-    // Show admin/mod controls based on role level
-    const canModerate = this.user.isAdmin || this.user.effectiveLevel >= 25;
+    // Show admin/mod controls based on what they may do
     const canCreateChannel = this.user.isAdmin || this._hasGlobalPerm('create_channel');
     document.getElementById('admin-controls').style.display = canCreateChannel ? 'block' : 'none';
-    this._syncAddAllMembersRow();
-    document.getElementById('admin-mod-panel').style.display = (canModerate || this._hasAnyAdminSettingsAccess()) ? 'block' : 'none';
-    document.getElementById('sidebar-members-btn').style.display = (this.user.isAdmin || canModerate || this._hasPerm('view_all_members') || this._hasPerm('view_channel_members')) ? '' : 'none';
+    this._syncInviteButton();
+    document.getElementById('admin-mod-panel').style.display = this._hasAnyAdminSettingsAccess() ? 'block' : 'none';
+    document.getElementById('sidebar-members-btn').style.display = this._canListMembers() ? '' : 'none';
   });
 
   // Roles updated (from admin assigning/revoking, or editing a role we hold)
@@ -333,17 +339,31 @@ _listenSession() {
     this.user.effectiveLevel = data.effectiveLevel || 0;
     this.user.permissions = data.permissions || [];
     this.user.globalPermissions = data.globalPermissions || [];
-    localStorage.setItem('haven_user', JSON.stringify(this.user));
+    this.user.above = data.above || null;
+    // Administrator comes and goes with a role, so it can change while online.
+    this.user.isAdmin = !!data.isAdmin;
+    this.user.isOwner = !!data.isOwner;
+    const viewing = this._viewAsUpdate(data);
+    // Kept for the next start, which is always as themselves.
+    if (!data.viewAs) localStorage.setItem('haven_user', JSON.stringify(this.user));
     // Refresh UI to reflect new permissions
-    const canModerate = this.user.isAdmin || this.user.effectiveLevel >= 25;
     const canCreateChannel = this.user.isAdmin || this._hasGlobalPerm('create_channel');
-    const canCreateInvites = this.user.isAdmin || this._hasGlobalPerm('manage_server') || this._hasGlobalPerm('invite_users');
     document.getElementById('admin-controls').style.display = canCreateChannel ? 'block' : 'none';
-    document.getElementById('admin-mod-panel').style.display = (canModerate || this._hasAnyAdminSettingsAccess()) ? 'block' : 'none';
-    document.getElementById('sidebar-members-btn').style.display = (this.user.isAdmin || canModerate || this._hasPerm('view_all_members') || this._hasPerm('view_channel_members')) ? '' : 'none';
-    document.getElementById('sidebar-invite-panel').style.display = canCreateInvites ? 'block' : 'none';
-    this._syncAddAllMembersRow();
-    this._showToast(t('toasts.roles_updated'), 'info');
+    document.getElementById('admin-mod-panel').style.display = this._hasAnyAdminSettingsAccess() ? 'block' : 'none';
+    document.getElementById('sidebar-members-btn').style.display = this._canListMembers() ? '' : 'none';
+    this._syncInviteButton();
+    const open = this.channels?.find(c => c.code === this.currentChannel);
+    if (open) this._updateComposerVisibility(open);
+    if (this._lastOnlineUsers) this._renderOnlineUsers(this._lastOnlineUsers);
+    if (!viewing) this._showToast(t('toasts.roles_updated'), 'info');
+  });
+
+  // Someone else's place in the role order.
+  this.socket.on('rank-changed', ({ userId, rank }) => {
+    if (!this.user.above) return;
+    this.user.above = this.user.above.filter(id => id !== userId);
+    if (rank >= this.user.effectiveLevel) this.user.above.push(userId);
+    this._applyReactionLock();
   });
 
   // Avatar updated confirmation (from socket broadcast by other tabs/reconnect)
@@ -397,6 +417,7 @@ _listenSession() {
     this._syncPushScope?.();
     this.socket.emit('reply-ping', { on: this._replyPingOn?.() !== false });
     this.voice?.deferChannelGone?.(6000);
+    this._viewAsAgain?.();
     this.socket.emit('get-channels');
     this.socket.emit('get-server-settings');
     // Your own theme, effects and other synced settings. Startup asks once;
@@ -862,6 +883,7 @@ _listenSession() {
       window.location.href = '/';
       return;
     }
+    if (/^(You have|Your IP has) been banned/.test(err.message || '')) return this._openBanPage();
     this._setLed('connection-led', 'danger');
     this._setLed('status-server-led', 'danger');
     document.getElementById('status-server-text').textContent = t('app.status.error');
@@ -869,8 +891,8 @@ _listenSession() {
     // connections", "Server error, try again") is final to socket.io: it
     // does not retry those, so the app stayed offline until the page was
     // hidden and shown again or reloaded (#5875). Try again on a growing
-    // delay. A ban is final and is left alone.
-    if (this.socket && !this.socket.active && !/banned/i.test(err.message || '')) {
+    // delay.
+    if (this.socket && !this.socket.active) {
       this._refusedStreak = (this._refusedStreak || 0) + 1;
       const delay = Math.min(60000, 5000 * this._refusedStreak) + Math.random() * 2000;
       clearTimeout(this._refusedRetryTimer);

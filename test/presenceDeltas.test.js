@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3400;
 const BASE = `http://localhost:${PORT}`;
@@ -112,7 +113,7 @@ test('changes-only member lists match the full lists older clients get', async (
   const B = await client(bob.token, true);
   const C = await client(carol.token, true);
   const L = await client(dave.token, false);   // an older app
-  for (const s of [B, C, L]) { s.emit('join-channel', { code }); await wait(100); s.emit('enter-channel', { code }); }
+  for (const s of [B, C, L]) { joinChannel(A, s, code); await wait(100); s.emit('enter-channel', { code }); }
   await wait(1500);
 
   assert.deepStrictEqual(names(A, code), ['admin', 'bob', 'carol', 'dave'], 'everyone listed for a deltas client');

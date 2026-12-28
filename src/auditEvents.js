@@ -4,8 +4,9 @@
 // one channel as it happens, as a bot embed. The author line is whoever was
 // responsible, with their picture, the strip is the colour of their name,
 // the title says what happened, and the details follow as fields. Anyone
-// who can read the channel sees every entry, mod notes included, so channel
-// codes are hidden as they are from everyone but the admin in the log.
+// who can read the channel sees every entry, mod notes included, so codes are
+// hidden as they are from everyone but the admin in the log, and private
+// channels are not named, except the Events channel itself.
 //
 // Every embed links to its audit log entry, and one about deleting or
 // preserving messages links to them in the Message Logs while Haven keeps
@@ -17,6 +18,8 @@
 
 const botComponents = require('./botComponents');
 const { ROW_SELECT, hideChannelCodes } = require('./auditStream');
+const { nameChannels } = require('./auditChannels');
+const { runSync } = require('./db/transactionSteps');
 const { utcStamp } = require('./socketHandlers/helpers');
 const ACTIONS = require('../public/locales/en.json').modals.audit_log.actions;
 
@@ -28,9 +31,9 @@ const DEFAULT_AVATAR = '/icon-192.svg';
 // "message_delete" reads "Message deleted"; an action whose last word is no
 // verb here reads as its words, "User note".
 const PAST = {
-  add: 'added', approve: 'approved', assign: 'assigned', ban: 'banned', block: 'blocked', clear: 'cleared',
+  add: 'added', approve: 'approved', assign: 'assigned', ban: 'banned', block: 'blocked', change: 'changed', clear: 'cleared',
   create: 'created', delete: 'deleted', deny: 'denied', disable: 'disabled', dismiss: 'dismissed',
-  download: 'downloaded', edit: 'edited', enable: 'enabled', grant: 'granted', import: 'imported', kick: 'kicked',
+  download: 'downloaded', edit: 'edited', enable: 'enabled', end: 'ended', free: 'freed', grant: 'granted', import: 'imported',
   merge: 'merged', move: 'moved', mute: 'muted', pin: 'pinned', preserve: 'preserved', protect: 'protected',
   reconcile: 'reconciled', recover: 'recovered', regenerate: 'regenerated', register: 'registered',
   remove: 'removed', rename: 'renamed', restore: 'restored', revoke: 'revoked', run: 'run', scrub: 'scrubbed',
@@ -38,7 +41,10 @@ const PAST = {
   unpin: 'unpinned', unpreserve: 'unpreserved', unprotect: 'unprotected', update: 'updated', warn: 'warned',
   wipe: 'wiped',
 };
+// The two that keep the name of the permission they once went by.
+const TITLES = { user_kick: 'Removed from channel', voice_kick: 'Removed from voice' };
 function title(action) {
+  if (TITLES[action]) return TITLES[action];
   const words = String(action).split('_');
   const last = words[words.length - 1];
   if (PAST[last]) words[words.length - 1] = PAST[last];
@@ -151,7 +157,8 @@ function createAuditEvents({ db, io, getUserHighestRole }) {
     if (!channel || channel.is_dm) return;
     const row = db.prepare(`${ROW_SELECT} WHERE a.id = ?`).get(id);
     if (!row) return;
-    const parts = botComponents.clean({ embeds: [embedFor(hideChannelCodes(row))] });
+    const [named] = runSync(nameChannels(db, [row], ch => !ch.is_private || ch.id === channel.id));
+    const parts = botComponents.clean({ embeds: [embedFor(hideChannelCodes(named))] });
     if (parts.error) return console.warn('[audit-events] embed refused:', parts.error);
     const avatar = (setting.get('server_icon')?.value || '').trim() || DEFAULT_AVATAR;
     const messageId = db.transaction(() => {

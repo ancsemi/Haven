@@ -77,17 +77,19 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
     this.socket.emit('get-user-profile', { userId: targetUserId });
   });
 
-  // Only the admin can open this menu on themselves, and all it offers them
-  // besides their profile is their own roles. The rest targets other people.
+  // Only the Owner may change their own roles and badges. The rest targets
+  // other people.
   if (targetUserId === this.user?.id) {
-    addBtn(`👑 ${t('users.gear_menu.role_management')}`, () => {
-      this._hideUserContextMenu();
-      this._openRoleAssignCenter(targetUserId);
-    });
-    addBtn(`🏅 ${t('badges.menu')}`, () => {
-      this._hideUserContextMenu();
-      this._openMemberBadges(targetUserId, targetName);
-    });
+    if (this.user.isOwner) {
+      addBtn(`👑 ${t('roles_window.edit_roles')}`, () => {
+        this._hideUserContextMenu();
+        this._openRolePicker(targetUserId, this._getNickname(targetUserId, targetUser?.displayName || targetName));
+      });
+      addBtn(`🏅 ${t('badges.menu')}`, () => {
+        this._hideUserContextMenu();
+        this._openMemberBadges(targetUserId, targetName);
+      });
+    }
     this._placeUserContextMenu(menu, e);
     return;
   }
@@ -100,17 +102,11 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
   });
 
   // Invite to Channel (submenu)
-  // Private channels are excluded for non-admins: regular members can't bypass
-  // the code requirement by using the right-click invite menu.
-  // Both is_private=1 and code_visibility='private' count as private here.
-  // Private channels are offered to whoever the server would actually accept an
-  // invite from: an admin, the channel's creator, or a moderator in that
-  // channel. canInvitePrivate is decided per channel server-side. Previously
-  // only admins saw them, so creators and channel mods had the permission and
-  // no button. (#5466)
+  // Only the channels the server would accept an invite to: whoever decides
+  // who is in one, and Invite Users for those anyone can join. (#5466)
   const inviteChannels = (this.channels || []).filter(ch =>
     !ch.is_dm && ch.name &&
-    ((!ch.is_private && ch.code_visibility !== 'private') || this.user?.isAdmin || ch.canInvitePrivate)
+    (this._canAddChannelMembers(ch) || (!ch.is_private && this._hasPermHere('invite_users', ch.code)))
   );
   if (inviteChannels.length > 0) {
     addSubmenu(`📨 ${t('context.invite_to_channel')}`, inviteChannels.map(ch => [`# ${ch.name}`, ch.topic || ch.name, () => {
@@ -128,33 +124,30 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
     this._showNicknameDialog(targetUserId, targetName, targetName);
   });
 
-  // ── Moderation sections: same gating the old gear menu used ──
+  // ── Moderation sections ──
+  // What someone may do at all, then what of it to this person: nobody acts
+  // on people of equal or higher rank.
   const isAdmin = this.user.isAdmin;
-  const canMod = isAdmin || this._canModerate();
-  const canPromote = this._hasPerm('promote_user');
-  // The server has always accepted ban_user; a moderator who holds it should
-  // see Ban even when below the level-25 _canModerate() threshold. (v3.43.0)
-  const canBan = isAdmin || this._hasPerm('ban_user');
+  const mayMute = this._hasPerm('mute_user'), mayBan = this._hasPerm('ban_user');
+  const isStaff = mayMute || mayBan, outranks = this._outranks(targetUserId);
+  const canRemove = outranks && this._canRemoveFromChannel(this.channels?.find(c => c.code === this.currentChannel));
+  const canMute = outranks && mayMute, canPromote = outranks && this._hasPerm('promote_user'), canBan = outranks && mayBan;
 
-  // "Add to Channel" mirrors the invite filter but also skips sub-channels and
-  // never targets yourself. Its own picker validates membership server-side.
-  // It used to live inside the mod-only gear menu, so it stays gated on the same
-  // mod-ish powers; regular members use "Invite to Channel" above instead.
-  const addToChannelList = (this.channels || []).filter(ch =>
-    !ch.is_dm && ch.name && !ch.parent_channel_id &&
-    ((!ch.is_private && ch.code_visibility !== 'private') || isAdmin || ch.canInvitePrivate)
-  );
-  const canAddToChannel = (canMod || canPromote || canBan) && addToChannelList.length > 0 && targetUserId !== this.user?.id;
+  // "Add to Channel" is for whoever decides who is in a channel. It skips
+  // sub-channels and never targets yourself. Its own picker validates
+  // membership server-side.
+  const addToChannelList = (this.channels || []).filter(ch => ch.name && !ch.parent_channel_id && this._canAddChannelMembers(ch));
+  const canAddToChannel = addToChannelList.length > 0 && targetUserId !== this.user?.id;
 
-  // Hand-given badges (#5632); the server checks rank.
-  const canBadge = this._canManageBadges();
+  // Hand-given badges (#5632).
+  const canBadge = outranks && this._canManageBadges();
 
   // ── Section 2: role / channel management ──
   if (canPromote || canAddToChannel || canBadge) {
     addDivider();
-    if (canPromote) addBtn(`👑 ${t('users.gear_menu.role_management')}`, () => {
+    if (canPromote) addBtn(`👑 ${t('roles_window.edit_roles')}`, () => {
       this._hideUserContextMenu();
-      this._openRoleAssignCenter(targetUserId);
+      this._openRolePicker(targetUserId, this._getNickname(targetUserId, targetUser?.displayName || targetName));
     });
     if (canBadge) addBtn(`🏅 ${t('badges.menu')}`, () => {
       this._hideUserContextMenu();
@@ -175,40 +168,42 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
     });
   }
 
-  // ── Section 3: moderation (kick / mute / ban / delete / transfer) ──
+  // ── Section 3: moderation (remove / mute / ban / delete / transfer) ──
   // Admin password reset stays opt-in: hidden unless the server setting is on
   // and the target isn't yourself (#5300).
-  const canResetPassword = isAdmin && this.serverSettings?.admin_password_reset_enabled === 'true' && targetUserId !== this.user?.id;
-  if (canMod || canBan || isAdmin) {
+  const canResetPassword = isAdmin && outranks && this.serverSettings?.admin_password_reset_enabled === 'true';
+  // The history of someone ranked higher can be read, not added to.
+  const canReadLogs = this._hasPerm('view_audit_log');
+  if (isStaff || canRemove || canReadLogs) {
     addDivider();
-    if (canMod) addBtn(`👢 ${t('users.gear_menu.kick')}`, () => {
+    if (canRemove) addBtn(`🚪 ${t('users.gear_menu.remove_from_channel')}`, () => {
       this._hideUserContextMenu();
-      this._showAdminActionModal('kick', targetUserId, targetName);
+      this._showAdminActionModal('remove', targetUserId, targetName);
     });
-    if (canMod) addBtn(`⏳ ${t('users.gear_menu.mute')}`, () => {
+    if (canMute) addBtn(`⏳ ${t('users.gear_menu.mute')}`, () => {
       this._hideUserContextMenu();
       this._showAdminActionModal('mute', targetUserId, targetName);
     });
-    if (canMod) addBtn(`⌛ ${t('users.gear_menu.unmute')}`, () => {
+    if (canMute) addBtn(`⌛ ${t('users.gear_menu.unmute')}`, () => {
       this._hideUserContextMenu();
       this.socket.emit('unmute-user', { userId: targetUserId });
     });
     // Moderation history (#5759): a warning with a reason, notes, and the
     // record of everything done to this member.
-    if ((canMod || canBan) && targetUserId !== this.user?.id) addBtn(`⚠️ ${t('mod_cases.warn')}`, () => {
+    if (outranks && isStaff) addBtn(`⚠️ ${t('mod_cases.warn')}`, () => {
       this._hideUserContextMenu();
       this._openWarnDialog(targetUserId, targetName);
     });
-    if ((canMod || canBan || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addBtn(`📝 ${t('mod_cases.add_mod_note')}`, () => {
+    addBtn(`📝 ${t(outranks && isStaff ? 'mod_cases.add_mod_note' : 'mod_cases.history')}`, () => {
       this._hideUserContextMenu();
       this._openModHistory(targetUserId, targetName);
     });
     // Their entries in the audit log and the message logs.
-    if ((this.user?.isAdmin || this._hasPerm('view_audit_log')) && targetUserId !== this.user?.id) addSubmenu(`📜 ${t('mod_cases.logs')}`, [
+    if (canReadLogs) addSubmenu(`📜 ${t('mod_cases.logs')}`, [
       [t('settings.pages.audit'), '', () => { this._hideUserContextMenu(); this._openAuditLogFor(targetUserId); }],
       [t('message_logs.title'), '', () => { this._hideUserContextMenu(); this._openMessageLogsFor(targetUserId); }],
     ]);
-    if (canBan && targetUserId !== this.user?.id) addBtn(`🖥️ ${t('users.gear_menu.sessions')}`, () => {
+    if (canBan) addBtn(`🖥️ ${t('users.gear_menu.sessions')}`, () => {
       this._hideUserContextMenu();
       this._openMemberSessions(targetUserId, targetName);
     });
@@ -216,7 +211,7 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
       this._hideUserContextMenu();
       this._showAdminActionModal('ban', targetUserId, targetName);
     }, true);
-    if (isAdmin) addBtn(`🗑️ ${t('users.gear_menu.delete_user')}`, () => {
+    if (isAdmin && outranks) addBtn(`🗑️ ${t('users.gear_menu.delete_user')}`, () => {
       this._hideUserContextMenu();
       this._showAdminActionModal('delete-user', targetUserId, targetName);
     }, true);
@@ -1007,9 +1002,9 @@ async _openActivitiesModal() {
   if (hasFlashGames && !this._flashAllInstalled) {
     const banner = document.createElement('div');
     banner.className = 'flash-install-banner';
-    // Only an admin can install them, so everyone else gets a note instead
+    // Only the Owner can install them, so everyone else gets a note instead
     // of a button that always fails.
-    const canInstall = !!this.user?.isAdmin;
+    const canInstall = !!this.user?.isOwner;
     banner.innerHTML = `
       <span>🎮 ${t('context.flash_not_installed')}</span>
       ${canInstall

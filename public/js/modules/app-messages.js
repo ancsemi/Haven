@@ -1183,6 +1183,9 @@ _createMessageEl(msg, prevMsg) {
 
   const reactionsAllowed = isDmContext || this._channelAllowsReactions?.(this.currentChannel) !== false;
   const postBlocked = !isDmContext && !!this._channelBlocksPosting?.(this.currentChannel);
+  // Before the message is drawn, so its thread is looked up here.
+  const here = this.channels?.find(c => c.code === this.currentChannel);
+  const threadBlocked = !isDmContext && !this.user?.isAdmin && (here?.canReplyInThreads === false || (here?.canStartThreads === false && !here.is_forum && !msg.thread?.count));
   const toolbarActions = [
     ...(reactionsAllowed ? [{ key: 'react', html: `<button data-action="react" title="${t('msg_toolbar.react')}">${iReact}</button>` }] : []),
     // Always drawn, and hidden while posting is blocked, so they come back
@@ -1191,22 +1194,15 @@ _createMessageEl(msg, prevMsg) {
     // Threads are not available in DMs - omit the button entirely so there is
     // no entry point. Server-side `send-thread-message` and `get-thread-messages`
     // also reject DM channels as a defence in depth.
-    ...(isDmContext ? [] : [{ key: 'thread', html: `<button data-action="thread" title="${t('msg_toolbar.thread')}"${postBlocked ? ' hidden' : ''}>${iThread}</button>` }]),
+    ...(isDmContext ? [] : [{ key: 'thread', html: `<button data-action="thread" title="${t('msg_toolbar.thread')}"${threadBlocked ? ' hidden' : ''}>${iThread}</button>` }]),
     // Message links contain the DM channel code - never expose them in DM context.
     ...(canShareLink ? [{ key: 'copy-link', html: `<button data-action="copy-link" title="${t('msg_toolbar.copy_link')}">${iLink}</button>` }] : [])
   ];
   // Gate pin/unpin on the explicit `pin_message` permission so granting it via
   // a role (without making the user a moderator) actually shows the button.
-  // Previously gated on _canModerate() (level >= 25), which made the role
-  // toggle look broken because users with only `pin_message` saw nothing.
-  const canPin = this.user.isAdmin || this._hasPerm('pin_message');
-  const canArchive = this.user.isAdmin || this._hasPerm('archive_messages');
-  // _canModerate() is a level check (effectiveLevel >= 25), so on its own it
-  // ignored the delete_message permission entirely: someone granted "delete any
-  // message" through a channel role but sitting below level 25 got no delete
-  // button, even though the server would have allowed it. (#5461)
-  const canDelete = msg.user_id === this.user.id || this.user.isAdmin ||
-                    this._canModerate() || this._hasPerm('delete_message');
+  const canPin = this.user.isAdmin || this._hasPermHere('pin_message');
+  const canArchive = this.user.isAdmin || this._hasPermHere('archive_messages');
+  const own = msg.user_id === this.user.id;
   if (canPin) {
     toolbarActions.push({
       key: 'pin',
@@ -1223,15 +1219,14 @@ _createMessageEl(msg, prevMsg) {
         : `<button data-action="archive" title="${t('app.messages.protect_btn')}">${iArchive}</button>`
     });
   }
-  // NSFW mark (app-message-nsfw.js): your own message, or anyone's you could
-  // delete; in a DM only your own.
-  if (isDmContext ? msg.user_id === this.user.id : canDelete) {
+  // NSFW mark (app-message-nsfw.js).
+  if (this._canMarkMessage(own, viewCode)) {
     toolbarActions.push({ key: 'nsfw', html: this._messageNsfwToolbarHtml(!!msg.nsfw, iNsfw) });
   }
-  if (msg.user_id === this.user.id) {
+  if (this._canEditMessage(own, viewCode)) {
     toolbarActions.push({ key: 'edit', html: `<button data-action="edit" title="${t('msg_toolbar.edit')}">${iEdit}</button>` });
   }
-  if (canDelete) {
+  if (this._canDeleteMessage(msg.user_id, viewCode)) {
     toolbarActions.push({ key: 'delete', html: `<button data-action="delete" title="${t('msg_toolbar.delete')}">${iDelete}</button>` });
   }
 

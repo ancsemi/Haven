@@ -8,8 +8,7 @@ export default {
 
 // The modal's attach row: hidden where this channel takes no uploads.
 _scheduleFilesReset(carryComposer) {
-  const ch = this.channels?.find(c => c.code === this.currentChannel);
-  const allowed = !!ch && (ch.media_enabled !== 0 || !!this.user?.isAdmin);
+  const allowed = !!this.channels?.some(c => c.code === this.currentChannel) && (!!this.user?.isAdmin || !this._uploadRefusal());
   this._scheduleFiles = allowed && carryComposer ? (this._composerAttachments?.() || []).slice() : [];
   this._scheduleCarried = this._scheduleFiles.slice();
   const row = document.getElementById('schedule-attach-row');

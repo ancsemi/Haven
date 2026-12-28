@@ -2,25 +2,27 @@
 
 const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
 const { removeChannelMember } = require('../channelMemberRemoval');
-const { reachableChannel, closedChannel } = require('./channelAccess');
+const { reachableChannel, memberRules, stillInside } = require('./channelAccess');
+const accessLists = require('../accessLists');
+const channelMembership = require('../channelMembership');
+const createRoleRefresh = require('./roleRefresh');
 const channelTypes = require('../channelTypes');
 const registerChannelStructure = require('./channelStructure');
 const registerChannelSettings = require('./channelSettings');
 const directMessages = require('../db/directMessages');
 const { roomForSettings, updateRoomSettings } = require('../db/channelSettings');
+const { linkRefusal, giveLinkRole } = require('../inviteCodes');
+const { runSync } = require('../db/transactionSteps');
+const viewAs = require('../viewAs');
 
 module.exports = function register(socket, ctx) {
   const {
-    io, db, state, userHasPermission, getUserEffectiveLevel,
+    io, db, state, userHasPermission, isAdministrator,
     broadcastChannelLists, getEnrichedChannels, getEnrichedChannelsAsync, emitOnlineUsers, emitDmPresence, resetPresenceSync,
     handleVoiceLeave, broadcastVoiceUsers, generateUniqueSharedCode,
     logAudit, fireWebhookEvent, enforceAutomod,
-    rotateChannelCode, rotatePrivateCodesAfterRemoval, botAudioManager
+    botAudioManager
   } = ctx;
-  // roles.js puts this on ctx after this file has read it, so look it up at
-  // call time. Read once above, it was always undefined: the auto-role loops
-  // threw after the first role and the rest were never granted.
-  const applyRoleChannelAccess = (...args) => (typeof ctx.applyRoleChannelAccess === 'function' ? ctx.applyRoleChannelAccess(...args) : undefined);
   const { refuseYoungAccount } = require('./postingWait')(socket, ctx);
   // New one to one conversations per hour: NEW_DMS_PER_HOUR (helpers.js).
   // Existing conversations are not counted.
@@ -34,30 +36,13 @@ module.exports = function register(socket, ctx) {
       details: { setting, value } });
   };
 
-  // (#5389) Auto-grant a channel's default_role_id to a user when they join
-  // or are added to that channel. No-op if the channel has no default role.
-  // Safe to call repeatedly: INSERT OR IGNORE avoids duplicates.
-  const _applyChannelDefaultRole = (channelId, userId, grantedBy = null) => {
-    try {
-      const row = db.prepare('SELECT default_role_id FROM channels WHERE id = ?').get(channelId);
-      if (!row || !row.default_role_id) return;
-      db.prepare(
-        'INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)'
-      ).run(userId, row.default_role_id, channelId, grantedBy);
-      if (typeof applyRoleChannelAccess === 'function') {
-        try { applyRoleChannelAccess(row.default_role_id, userId, 'grant'); } catch (err) {
-          // The role landed but its linked channels did not.
-          console.warn('applyChannelDefaultRole channel access grant failed:', err.message);
-        }
-      }
-    } catch (e) {
-      console.warn('applyChannelDefaultRole failed:', e.message);
-    }
-  };
+  // Who may see a channel changed: the people it concerns get it or lose it,
+  // live (roleRefresh.js).
+  const { follow, pushChannelList, sendChannelList } = ctx.roleRefresh || createRoleRefresh(ctx);
 
   // (#5467) Editing an existing channel's configuration (feature toggles,
-  // slow mode, voice limits, notification type, AFK, self-destruct, code
-  // settings) is channel management, not server administration. It used to
+  // slow mode, voice limits, notification type, AFK, self-destruct)
+  // is channel management, not server administration. It used to
   // gate on the server-wide create_channel permission, so anyone trusted to
   // create a channel could also silence voice, arm a self-destruct timer, or
   // flip a channel read-only anywhere on the server. manage_channel_settings
@@ -72,10 +57,11 @@ module.exports = function register(socket, ctx) {
   const _canManageSettingsOf = (channelId) => {
     if (socket.user.isAdmin) return true;
     if (!userHasPermission(socket.user.id, 'manage_channel_settings', channelId)) return false;
-    const ch = db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channelId);
-    if (!ch || !db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, socket.user.id)) return false;
-    return ctx.roleGateAllows(socket.user.id, ch);
+    return !ctx.openRefusal(socket.user, channelId);
   };
+  // Who may see it is a permission of its own.
+  const _canManageAccessOf = (channelId) => socket.user.isAdmin
+    || (userHasPermission(socket.user.id, 'manage_access', channelId) && !ctx.openRefusal(socket.user, channelId));
 
   // ── Get user's channels ─────────────────────────────────
   socket.on('get-channels', async () => {
@@ -106,7 +92,7 @@ module.exports = function register(socket, ctx) {
   // ── Create temporary voice channel (#163) ───────────────
   socket.on('create-temp-channel', (data) => {
     if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'create_temp_channel')) {
+    if (!userHasPermission(socket.user.id, 'create_temp_channel')) {
       return socket.emit('error-msg', 'You don\'t have permission to create temporary channels');
     }
 
@@ -139,20 +125,17 @@ module.exports = function register(socket, ctx) {
       ).run(name.trim(), code, socket.user.id, expiresAt);
 
       const channelId = result.lastInsertRowid;
-      const allUsers = db.prepare('SELECT id FROM users').all();
-      const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-      for (const u of allUsers) insertMember.run(channelId, u.id);
+      // Whoever may see it, and the one who made it.
+      const members = [...channelMembership.sync(db, { channelId }), ...accessLists.addPerson(db, channelId, socket.user.id)];
 
       const channel = {
-        id: channelId, name: name.trim(), code, display_code: code,
+        id: channelId, name: name.trim(), code,
         created_by: socket.user.id, topic: '', is_dm: 0, is_private: 0,
         expires_at: expiresAt, voice_enabled: 1, is_temp_voice: 1
       };
 
-      for (const [, s] of io.sockets.sockets) {
-        if (s.user && !s.user.isBot) s.join(`channel:${code}`);
-      }
-      io.except('bot-sockets').emit('temp-channel-created', channel);
+      follow(members);
+      io.to(`channel:${code}`).except('bot-sockets').emit('temp-channel-created', channel);
       socket.emit('temp-channel-join-voice', { code });
     } catch (err) {
       console.error('Create temp channel error:', err);
@@ -160,289 +143,35 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Join channel by code ────────────────────────────────
+  // ── Accept an invite link ───────────────────────────────
+  // The only way in by code (invite_codes). A channel's own code just names
+  // it and opens nothing. New people came in with it already (auth.js), and
+  // whoever is on the server is in every channel they may see, so what is
+  // left for them is the link's role, once.
   socket.on('join-channel', (data) => {
     if (!data || typeof data !== 'object') return;
-    // (#5381) Guests can't widen their own access beyond the admin's
-    // guest_channels whitelist by entering an invite code.
-    if (socket.user.isGuest) {
-      return socket.emit('error-msg', 'Guests cannot join channels by code');
-    }
     const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code) return socket.emit('error-msg', 'Invalid channel code');
-
-    // (#5345) Helper: figure out which channels a server-code / vanity-code
-    // joiner should be added to. Always EXCLUDES private parents (private
-    // channels were never supposed to be unlocked by an invite code).
-    // If the admin has set `default_join_channels` to a non-empty JSON
-    // array of channel IDs, we restrict the auto-join to that intersection
-    // so admins can curate which public channels new arrivals land in.
-    // When `explicitChannelIds` is passed (a managed invite link's own channel
-    // grant), it overrides the global default_join_channels setting. An empty
-    // array means "all public", same as leaving the global default unset.
-    const _resolveAutoJoinChannels = (explicitChannelIds) => {
-      const allParents = db.prepare(
-        "SELECT id, code, parent_channel_id FROM channels WHERE parent_channel_id IS NULL AND is_dm = 0 AND is_private = 0 AND (code_visibility IS NULL OR code_visibility != 'private')"
-      ).all();
-      let allowSet = null;
-      if (Array.isArray(explicitChannelIds)) {
-        // Managed invite: the invite's channel list is authoritative.
-        // An empty array means no channels.
-        allowSet = new Set(explicitChannelIds.map(n => parseInt(n, 10)).filter(n => Number.isFinite(n)));
-      } else {
-        // Legacy server/vanity code: use the global default join-channel
-        // setting when configured. Empty/unset means all public.
-        try {
-          const djc = db.prepare("SELECT value FROM server_settings WHERE key = 'default_join_channels'").get();
-          if (djc && djc.value) {
-            const parsed = JSON.parse(djc.value);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              allowSet = new Set(parsed.map(n => parseInt(n, 10)).filter(n => Number.isFinite(n)));
-            }
-          }
-        } catch { /* malformed JSON falls through to "all public" */ }
-      }
-
-      const parents = allowSet ? allParents.filter(p => allowSet.has(p.id)) : allParents;
-      return { parents, allowSet };
-    };
-
-    const _doAutoJoin = (explicitChannelIds) => {
-      const { parents, allowSet } = _resolveAutoJoinChannels(explicitChannelIds);
-      const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-      const joinedChannelIds = [];
-      let joinedCount = 0;
-      const txn = db.transaction(() => {
-        // Rooms are joined by the channel list sent right after this, which
-        // leaves out any channel whose required roles the person lacks.
-        // Joining them here put the live feed of gated channels in front of
-        // people the gate is meant to keep out.
-        for (const parent of parents) {
-          insertMember.run(parent.id, socket.user.id);
-          joinedChannelIds.push(parent.id);
-          joinedCount++;
-          // Sub-channels: never grant private subs via invite. When a
-          // default-channels allowlist is set, only grant subs whose
-          // parent is on the list (matches admin intent).
-          const subs = db.prepare('SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(parent.id);
-          for (const sub of subs) {
-            insertMember.run(sub.id, socket.user.id);
-            joinedChannelIds.push(sub.id);
-            joinedCount++;
-          }
-        }
-      });
-      txn();
-      // (#5389) Apply each channel's default role after membership is settled.
-      for (const chId of joinedChannelIds) _applyChannelDefaultRole(chId, socket.user.id);
-      return joinedCount;
-    };
-
-    // ── Managed invite link (multi-code menu) ──────────
-    // Checked before the legacy vanity/server codes and before the hex-format
-    // gate, since a managed code can be a custom slug. Each carries its own
-    // channel grant, on/off switch, and optional expiry by time / distinct-user
-    // count. A user who already redeemed a code can re-enter it freely (e.g. to
-    // refresh) without burning another use against the limit.
-    const inviteRow = db.prepare(
-      "SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ?"
+    const invite = code && db.prepare(
+      'SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ?'
     ).get(code);
-    if (inviteRow) {
-      if (!inviteRow.enabled) {
-        return socket.emit('error-msg', 'This invite link has been disabled.');
-      }
-      if (inviteRow.is_expired) {
-        return socket.emit('error-msg', 'This invite link has expired.');
-      }
-      const alreadyUsed = db.prepare(
-        'SELECT 1 FROM invite_code_uses WHERE invite_code_id = ? AND user_id = ?'
-      ).get(inviteRow.id, socket.user.id);
-      if (!alreadyUsed && inviteRow.max_uses > 0) {
-        const used = db.prepare(
-          'SELECT spent AS n FROM invite_codes WHERE id = ?'
-        ).get(inviteRow.id).n;
-        if (used >= inviteRow.max_uses) {
-          return socket.emit('error-msg', 'This invite link has reached its use limit.');
-        }
-      }
-      // Links saved before 4.4.2 stored '' for "every public channel". Since
-      // #5583 a list is authoritative, an empty one included, so only a real
-      // list is passed along and the old blank keeps meaning what it meant.
-      let chList = null;
-      if (inviteRow.channels) {
-        try {
-          const parsed = JSON.parse(inviteRow.channels);
-          if (Array.isArray(parsed)) chList = parsed;
-        } catch { /* malformed: fall back to the legacy meaning */ }
-      }
-      const joinedCount = _doAutoJoin(chList);
-      const use = db.prepare(
-        'INSERT OR IGNORE INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)'
-      ).run(inviteRow.id, socket.user.id);
-      // A redemption counts on the link itself, so it survives the user (#5562).
-      if (use.changes) db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ?').run(inviteRow.id);
-      socket.emit('channels-list', getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => socket.join(room)));
-      socket.emit('toast', { message: `Invite accepted: joined ${joinedCount} channel${joinedCount !== 1 ? 's' : ''}`, type: 'success' });
-      return;
-    }
+    const { id } = socket.user;
+    const used = !!invite && !!db.prepare('SELECT 1 FROM invite_code_uses WHERE invite_code_id = ? AND user_id = ?').get(invite.id, id);
+    const refusal = runSync(linkRefusal(db, invite, { used }));
+    if (refusal) return socket.emit('error-msg', refusal);
 
-    // Check if this is a vanity invite code first
-    const vanityRow = db.prepare("SELECT value FROM server_settings WHERE key = 'vanity_code'").get();
-    const isVanity = vanityRow && vanityRow.value && vanityRow.value === code;
-
-    // For vanity codes, resolve to the actual server code
-    if (isVanity) {
-      const joinedCount = _doAutoJoin();
-      socket.emit('channels-list', getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => socket.join(room)));
-      socket.emit('toast', { message: `Invite accepted: joined ${joinedCount} channel${joinedCount !== 1 ? 's' : ''}`, type: 'success' });
-      return;
-    }
-
-    // Standard 8-char hex code
-    if (!/^[a-f0-9]{8}$/i.test(code)) {
-      return socket.emit('error-msg', 'Invalid channel code format');
-    }
-
-    // ── Check if this is a server-wide invite code ─────
-    const serverCodeRow = db.prepare("SELECT value FROM server_settings WHERE key = 'server_code'").get();
-    if (serverCodeRow && serverCodeRow.value && serverCodeRow.value === code) {
-      const joinedCount = _doAutoJoin();
-      socket.emit('channels-list', getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => socket.join(room)));
-      socket.emit('error-msg', `Server code accepted: joined ${joinedCount} channel${joinedCount !== 1 ? 's' : ''}`);
-      return;
-    }
-
-    const channel = db.prepare('SELECT * FROM channels WHERE code = ?').get(code);
-    if (!channel) {
-      return socket.emit('error-msg', 'Invalid channel code. Double-check it');
-    }
-
-    // (#5348) DMs are private one-to-one channels. Their codes must never be
-    // usable by a third party; even a read-only presence leaks metadata
-    // (who is talking to whom, timing, frequency). Reject silently with the
-    // same generic error so callers can't distinguish "no channel" from "is DM".
-    if (channel.is_dm) {
-      return socket.emit('error-msg', 'Invalid channel code. Double-check it');
-    }
-
-    const membership = db.prepare(
-      'SELECT * FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-
-    // (#5408) A channel code is not a skeleton key for sub-channels. Access to
-    // a sub-channel is inherited by joining its PARENT (which auto-adds the
-    // parent's public subs); you never join a sub-channel directly by entering
-    // or crafting its code. Without this, a non-member could paste a
-    // sub-channel's code (or open a ?channel=<sub> deep link) and the plain
-    // join below would hand them membership, unlocking its history and the
-    // ability to post. Only gate NEW joins; existing members re-emit
-    // join-channel to refresh (e.g. after a message move) and must still pass.
-    // A private channel is joined by being added to it, never by its code.
-    if (!membership && !socket.user.isAdmin && !channel.parent_channel_id && channel.is_private && channel.created_by !== socket.user.id) {
-      return socket.emit('error-msg', 'Invalid channel code. Double-check it');
-    }
-    if (!membership && !socket.user.isAdmin && channel.parent_channel_id) {
-      const isPrivateSub = channel.is_private || channel.code_visibility === 'private';
-      const parentMember = db.prepare(
-        'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-      ).get(channel.parent_channel_id, socket.user.id);
-      // Private subs are never granted by code (they need an explicit add,
-      // matching the public-only auto-join rule); public subs require parent
-      // membership. Reuse the generic error so the code's existence stays hidden.
-      if (isPrivateSub || !parentMember) {
-        return socket.emit('error-msg', 'Invalid channel code. Double-check it');
-      }
-    }
-
-    if (!membership) {
-      db.prepare(
-        'INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)'
-      ).run(channel.id, socket.user.id);
-
-      try {
-        const autoRoles = db.prepare('SELECT id FROM roles WHERE auto_assign = 1').all();
-        const insertAutoRole = db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, NULL)');
-        for (const ar of autoRoles) {
-          insertAutoRole.run(socket.user.id, ar.id);
-          applyRoleChannelAccess(ar.id, socket.user.id, 'grant');
-        }
-      } catch (err) {
-        // The join still stands, but the auto-assign roles may be missing.
-        console.warn('join-channel auto-role grant failed:', err.message);
-      }
-
-      // (#5389) Per-channel default role auto-grant.
-      _applyChannelDefaultRole(channel.id, socket.user.id);
-    }
-
-    // A role-gated channel's live feed is only for those its gate lets in,
-    // the same rule get-messages and the channel list apply. Joining its room
-    // here regardless let anyone listen in by entering a code.
-    const gateOk = (ch) => socket.user.isAdmin || ctx.roleGateAllows(socket.user.id, ch);
-    if (!channel.parent_channel_id) {
-      const subs = db.prepare(
-        'SELECT id, code, role_gate FROM channels WHERE parent_channel_id = ? AND is_private = 0'
-      ).all(channel.id);
-      const insertSub = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-      subs.forEach(sub => {
-        insertSub.run(sub.id, socket.user.id);
-        if (gateOk(sub)) socket.join(`channel:${sub.code}`);
-        _applyChannelDefaultRole(sub.id, socket.user.id);
-      });
-    }
-
-    if (!membership) {
-      if (channel.code_mode === 'dynamic' && channel.code_rotation_type === 'joins') {
-        const newCount = (channel.code_rotation_counter || 0) + 1;
-        const threshold = channel.code_rotation_interval || 5;
-        if (newCount >= threshold) {
-          try {
-            channel.code = rotateChannelCode(channel.id, code);
-          } catch (err) {
-            console.warn(`[ChannelRotation] Join-triggered rotation failed for channel ${channel.id}:`, err.message);
-          }
-        } else {
-          db.prepare('UPDATE channels SET code_rotation_counter = ? WHERE id = ?').run(newCount, channel.id);
-        }
-      }
-    }
-
-    const activeCode = channel.code;
-    if (gateOk(channel)) socket.join(`channel:${activeCode}`);
-
-    // Only a new member is announced. Entering the code of a channel you are
-    // already in runs this handler too, and used to post "joined the channel"
-    // for everyone again each time.
-    if (!membership) {
-      io.to(`channel:${activeCode}`).emit('user-joined', {
-        channelCode: activeCode,
-        user: { id: socket.user.id, username: socket.user.displayName }
-      });
-
-      // Webhook event: member-joined (3.13.0)
-      try {
-        fireWebhookEvent?.(channel.id, activeCode, 'member-joined', {
-          user: { id: socket.user.id, username: socket.user.displayName }
-        });
-      } catch { /* fireWebhookEvent catches and logs its own errors; this only guards the call */ }
-    }
-
-    const isPrivateCode = channel.code_visibility === 'private' || channel.is_private;
-    const joinerCanSeeCode = socket.user.isAdmin
-      || channel.created_by === socket.user.id
-      || userHasPermission(socket.user.id, 'kick_user', channel.id);
-    socket.emit('channel-joined', {
-      id: channel.id, name: channel.name, code: activeCode,
-      display_code: (isPrivateCode && !joinerCanSeeCode) ? '••••••••' : activeCode,
-      created_by: channel.created_by, topic: channel.topic || '', is_dm: channel.is_dm || 0
-    });
-
-    // Every app this person has open gets the channel and its rooms, not
-    // only this one: joined on a phone, the desktop app showed the channel
-    // later but never heard who was in its voice room (#5782).
-    const mine = [...io.sockets.sockets.values()].filter(s => s.connected && s.user && s.user.id === socket.user.id);
-    const list = getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => { for (const s of mine) s.join(room); });
-    for (const s of mine) s.emit('channels-list', list);
+    // A role taken from them again doesn't come back with the same link, and
+    // one they have already costs the link no use.
+    const role = !used && invite.role_id && !socket.user.botAccount && db.transaction(() => {
+      db.prepare('INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)').run(invite.id, id);
+      const given = runSync(giveLinkRole(db, invite, id));
+      if (given) db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ?').run(invite.id);
+      return given;
+    })();
+    if (!role) return socket.emit('toast', { message: used ? 'Invite accepted' : 'You are on this server already', type: 'success' });
+    ctx.permPanel.refreshUserRoles(id);
+    _audit({ actor: socket.user, action: 'role_from_link', target_type: 'user', target_id: id,
+      target_name: socket.user.displayName || socket.user.username, details: { roleId: role.id, roleName: role.name } });
+    socket.emit('toast', { message: `Invite accepted: you have the role ${role.name} now`, type: 'success' });
   });
 
   // ── Leave channel ───────────────────────────────────────
@@ -456,15 +185,10 @@ module.exports = function register(socket, ctx) {
     if (!channel) return cb({ error: 'Channel not found' });
     if (socket.user.isAdmin) return cb({ error: 'Admins cannot leave channels' });
     if (channel.is_dm) return cb({ error: 'Use Delete DM instead' });
+    if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) return cb({ error: 'Channel not found' });
 
-    db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channel.id, socket.user.id);
-
-    const leftCodes = [code];
-    if (!channel.parent_channel_id) {
-      const subs = db.prepare('SELECT id, code FROM channels WHERE parent_channel_id = ?').all(channel.id);
-      const delSub = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?');
-      subs.forEach(s => { delSub.run(s.id, socket.user.id); leftCodes.push(s.code); });
-    }
+    const leftCodes = [code, ...db.prepare('SELECT code FROM channels WHERE parent_channel_id = ?').all(channel.id).map(s => s.code)];
+    channelMembership.leave(db, channel.id, socket.user.id);
 
     // Every tab and device leaves, sub-channels included, not just this one.
     const wasHere = !!channelUsers.get(code)?.has(socket.user.id);
@@ -472,6 +196,34 @@ module.exports = function register(socket, ctx) {
     if (wasHere) emitOnlineUsers(code);
 
     socket.emit('channels-list', getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => socket.join(room)));
+    cb({ success: true });
+  });
+
+  // ── Channels they left, and going back ──────────────────
+  // What is under a channel they left comes back with it, so it isn't listed.
+  // Administrators have every channel in their list as it is.
+  const leftChannels = () => (viewAs.asThemselves(() => isAdministrator(socket.user.id)) ? [] : db.prepare(`SELECT c.id, c.code, c.name, c.category, p.name AS parent FROM channel_left l
+    JOIN channels c ON c.id = l.channel_id AND c.is_dm = 0 LEFT JOIN channels p ON p.id = c.parent_channel_id
+    WHERE l.user_id = ? AND NOT EXISTS (SELECT 1 FROM channel_left pl WHERE pl.user_id = l.user_id AND pl.channel_id = c.parent_channel_id)
+      AND NOT EXISTS (SELECT 1 FROM channel_members m WHERE m.user_id = l.user_id AND m.channel_id = c.id)
+    ORDER BY c.position, c.id`).all(socket.user.id).filter(ch => userHasPermission(socket.user.id, 'see_channel', ch.id)));
+
+  socket.on('get-left-channels', (_data, callback) => {
+    if (typeof callback === 'function') callback({ channels: leftChannels().map(({ code, name, category, parent }) => ({ code, name, category, parent })) });
+  });
+
+  socket.on('rejoin-channel', (data, callback) => {
+    const cb = typeof callback === 'function' ? callback : () => {};
+    const channel = leftChannels().find(ch => ch.code === data?.code);
+    if (!channel) return cb({ error: 'Channel not found' });
+    const changes = channelMembership.comeBack(db, socket.user.id, [channel.id]);
+    follow(changes);
+    const user = { id: socket.user.id, username: socket.user.displayName };
+    if (changes.some(c => c.joined && c.channelId === channel.id)) {
+      io.to(`channel:${channel.code}`).emit('user-joined', { channelCode: channel.code, user });
+      // Webhook event: member-joined (3.13.0)
+      try { fireWebhookEvent?.(channel.id, channel.code, 'member-joined', { user }); } catch { /* fireWebhookEvent logs its own errors; this only guards the call */ }
+    }
     cb({ success: true });
   });
 
@@ -483,20 +235,11 @@ module.exports = function register(socket, ctx) {
 
     const ch = db.prepare('SELECT id, is_dm FROM channels WHERE code = ?').get(code);
     if (!ch) return;
-    const isMember = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(ch.id, socket.user.id);
-    if (!isMember) {
-      if (socket.user.isAdmin && !ch.is_dm) {
-        db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, socket.user.id);
-      } else {
-        return socket.emit('error-msg', 'Not a member of this channel');
-      }
-    }
-    // Entering joins the channel's live room, which is reading it, so its
-    // required roles apply here as they do to its history.
-    if (!socket.user.isAdmin && !ch.is_dm && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(ch.id))) {
-      return socket.emit('error-msg', 'This channel needs a role you do not hold');
+    // Entering joins the channel's live room, which is reading it.
+    const refusal = ctx.openRefusal(socket.user, ch.id);
+    if (refusal) return socket.emit('error-msg', refusal);
+    if (socket.user.isAdmin && !ch.is_dm) {
+      db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, socket.user.id);
     }
 
     if (socket.currentChannel && socket.currentChannel !== code) {
@@ -546,12 +289,20 @@ module.exports = function register(socket, ctx) {
     const current = channel[colName];
     const newVal = current ? 0 : 1;
 
+    // Making a channel public lets everyone in, which is for whoever decides that.
+    if (permission === 'private' && !newVal && !_canManageAccessOf(channel.id)) {
+      return socket.emit('error-msg', 'You don\'t have permission to change who can see this channel');
+    }
+
     if ((permission === 'streams' || permission === 'music') && newVal === 1 && channel.voice_enabled === 0) {
       return socket.emit('error-msg', 'Enable voice first: streams and music require voice');
     }
 
     try {
-      updateRoomSettings(db, channel.id, { [colName]: newVal });
+      // Both are lines on the channel's access list (src/accessLists.js).
+      if (permission === 'private') follow(accessLists.setPrivate(db, channel.id, !!newVal, socket.user.id), 'This channel is private now');
+      else if (permission === 'read_only') accessLists.toggleReadOnly(db, channel.id, !!newVal);
+      else updateRoomSettings(db, channel.id, { [colName]: newVal });
       // A channel is a forum or a calendar, not both: turning one on turns
       // the other off.
       if (newVal === 1 && (permission === 'forum' || permission === 'calendar')) {
@@ -561,16 +312,6 @@ module.exports = function register(socket, ctx) {
       // (src/channelTypes.js), so the type's icon stops showing for it.
       if (channel.type_id && channelTypes.FUNCTIONS.includes(permission)) {
         db.prepare('UPDATE channels SET type_id = NULL WHERE id = ?').run(channel.id);
-      }
-      // Going private keeps everyone who is already in (#5563), but anyone
-      // else who still has the room open on a socket is shown the door now
-      // rather than on their next reconnect.
-      if (permission === 'private' && newVal === 1) {
-        const isMember = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?');
-        for (const [, s] of io.sockets.sockets) {
-          if (!s.user || s.user.isAdmin) continue;
-          if (!isMember.get(channel.id, s.user.id)) ctx.liveAccess?.cutOff(s.user.id, [channel.code], 'This channel is private now');
-        }
       }
       if (permission === 'voice' && newVal === 0) {
         botAudioManager?.stopChannel(code, 'voice-disabled');
@@ -597,90 +338,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('Toggle permission error:', err);
       socket.emit('error-msg', 'Failed to toggle permission');
-    }
-  });
-
-  // (#5389) Per-channel default role. Setting it auto-grants the role
-  // (channel-scoped) to every existing member and every future joiner.
-  // Clearing it (roleId = null/0) leaves existing grants alone; admins can
-  // revoke from the Roles UI if they want to strip them.
-  socket.on('set-channel-default-role', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_roles')) {
-      return socket.emit('error-msg', 'You don\'t have permission to set a default role');
-    }
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    const grantRefusal = (id) => (typeof ctx.roleGrantRefusal === 'function' ? ctx.roleGrantRefusal(id) : 'Roles are not ready yet');
-    // Clearing or replacing the role is held to the same line as setting it.
-    if (!socket.user.isAdmin) {
-      if (!reachableChannel(ctx, socket.user, channel.id)) return socket.emit('error-msg', 'Channel not found');
-      const current = db.prepare('SELECT r.id FROM channels c JOIN roles r ON r.id = c.default_role_id WHERE c.id = ?').get(channel.id);
-      const refusal = current && grantRefusal(current.id);
-      if (refusal) return socket.emit('error-msg', refusal);
-    }
-
-    let roleId = null;
-    if (data.roleId !== null && data.roleId !== undefined && data.roleId !== 0 && data.roleId !== '') {
-      const parsed = parseInt(data.roleId, 10);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        return socket.emit('error-msg', 'Invalid role');
-      }
-      const role = db.prepare('SELECT id, name, level FROM roles WHERE id = ?').get(parsed);
-      if (!role) return socket.emit('error-msg', 'Role not found');
-      // A default role is handed to every member of the channel, the person
-      // setting it included, so it follows the same line as assigning a role:
-      // only roles below your own level, and only in a channel you are in.
-      if (!socket.user.isAdmin) {
-        const myLevel = getUserEffectiveLevel(socket.user.id);
-        if (role.level >= myLevel) return socket.emit('error-msg', `You can only use roles below your level (${myLevel})`);
-        if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) {
-          return socket.emit('error-msg', 'Channel not found');
-        }
-        // Everyone in the channel gets it, the setter too, so it may carry
-        // nothing the setter could not hand out themselves.
-        const refusal = grantRefusal(role.id);
-        if (refusal) return socket.emit('error-msg', refusal);
-      }
-      roleId = role.id;
-    }
-
-    try {
-      db.prepare('UPDATE channels SET default_role_id = ? WHERE id = ?').run(roleId, channel.id);
-
-      if (roleId) {
-        // Backfill: grant the new default to every current member of this
-        // channel. INSERT OR IGNORE protects against duplicates if any
-        // member already holds the role channel-scoped.
-        const members = db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(channel.id);
-        const insertRole = db.prepare(
-          'INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)'
-        );
-        const txn = db.transaction(() => {
-          for (const m of members) insertRole.run(m.user_id, roleId, channel.id, socket.user.id);
-        });
-        txn();
-        if (typeof applyRoleChannelAccess === 'function') {
-          let accessErr = null;
-          for (const m of members) {
-            try { applyRoleChannelAccess(roleId, m.user_id, 'grant'); } catch (err) { accessErr = accessErr || err; }
-          }
-          // One line per backfill, not per member: the role landed but some
-          // members may be missing its linked channels.
-          if (accessErr) console.warn('default role channel access backfill failed:', accessErr.message);
-        }
-      }
-
-      broadcastChannelLists();
-      io.to(`channel:${code}`).emit('channel-default-role-updated', { code, roleId });
-      socket.emit('toast', { message: roleId ? 'Default role set' : 'Default role cleared', type: 'success' });
-      _audit({ actor: socket.user, action: 'channel_default_role_set',
-        target_type: 'channel', target_id: channel.id, details: { code, roleId } });
-    } catch (err) {
-      console.error('Set default role error:', err);
-      socket.emit('error-msg', 'Failed to set default role');
     }
   });
 
@@ -735,115 +392,6 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Role gate: who may open this channel, on top of membership ──
-  socket.on('set-channel-role-gate', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = db.prepare('SELECT id, code FROM channels WHERE code = ? AND is_dm = 0').get(code);
-    if (!channel) return cb({ error: 'Channel not found' });
-    if (!_canManageSettingsOf(channel.id)) return cb({ error: 'You don\'t have permission to change who can open this channel' });
-    // A gate makes everyone who passes it a member. On a private channel that
-    // is inviting people in, which is the admin's call. A hidden code or a
-    // private parent makes it as private, as invite-to-channel has it.
-    if (!socket.user.isAdmin && closedChannel(db, channel.id)) {
-      return cb({ error: 'Only the admin can change who can open a private channel' });
-    }
-    const gate = ctx.parseRoleGate({ mode: data.mode, roles: Array.isArray(data.roles) ? data.roles.slice(0, 50) : [] });
-    if (gate) {
-      const ph = gate.roles.map(() => '?').join(',');
-      const known = new Set(db.prepare(`SELECT id FROM roles WHERE id IN (${ph})`).all(...gate.roles).map(r => r.id));
-      gate.roles = gate.roles.filter(id => known.has(id));
-    }
-    const stored = gate && gate.roles.length ? JSON.stringify(gate) : null;
-    try {
-      db.prepare('UPDATE channels SET role_gate = ? WHERE id = ?').run(stored, channel.id);
-    } catch (err) {
-      console.error('Set role gate error:', err);
-      return cb({ error: 'Failed to save the role gate' });
-    }
-    // Holding the required roles is membership (#5649): everyone who passes
-    // the gate is put in the channel, and rows the gate added come out for
-    // anyone who no longer passes. Removing the gate keeps whoever it let in.
-    if (!stored) {
-      db.prepare('UPDATE channel_members SET via_role_gate = 0 WHERE channel_id = ?').run(channel.id);
-    }
-    let changes = [];
-    try { changes = ctx.syncRoleGateMemberships({ channelId: channel.id }); } catch (err) { console.error('role gate membership sync failed:', err.message); }
-    const joined = new Set(changes.filter(c => c.joined).map(c => c.userId));
-    // Anyone who no longer qualifies leaves the room now; broadcastChannelLists
-    // rebuilds every list, so their sidebar entry goes with it.
-    const fresh = db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id);
-    for (const [, s] of io.sockets.sockets) {
-      if (!s.user || s.user.isAdmin) continue;
-      if (joined.has(s.user.id)) s.join(`channel:${channel.code}`);
-      else if (stored && !ctx.roleGateAllows(s.user.id, fresh)) ctx.liveAccess?.cutOff(s.user.id, [channel.code], 'This channel needs a role you do not hold');
-    }
-    broadcastChannelLists();
-    // The member list follows the requirement too (#5703).
-    emitOnlineUsers(channel.code);
-    io.to(`channel:${code}`).emit('channel-role-gate-updated', { code, roleGate: stored ? JSON.parse(stored) : null });
-    cb({ success: true, roleGate: stored ? JSON.parse(stored) : null });
-    _audit({ actor: socket.user, action: 'channel_role_gate',
-      target_type: 'channel', target_id: channel.id, target_name: code,
-      details: { roleGate: stored ? JSON.parse(stored) : null } });
-  });
-
-  // ── Channel code settings ───────────────────────────────
-  socket.on('update-channel-code-settings', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const channelId = typeof data.channelId === 'number' ? data.channelId : null;
-    if (!channelId) return;
-    const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId);
-    if (!channel || channel.is_dm) return;
-    if (!_canManageSettingsOf(channel.id)) {
-      return socket.emit('error-msg', 'You don\'t have permission to change channel code settings');
-    }
-    const validVisibility = ['public', 'private'];
-    const validMode = ['static', 'dynamic'];
-    const validRotationType = ['time', 'joins'];
-    const updates = {};
-    if (data.code_visibility && validVisibility.includes(data.code_visibility)) updates.code_visibility = data.code_visibility;
-    if (data.code_mode && validMode.includes(data.code_mode)) updates.code_mode = data.code_mode;
-    if (data.code_rotation_type && validRotationType.includes(data.code_rotation_type)) updates.code_rotation_type = data.code_rotation_type;
-    if (data.code_rotation_interval !== undefined) {
-      const n = parseInt(data.code_rotation_interval);
-      if (!isNaN(n) && n >= 1 && n <= 10000) updates.code_rotation_interval = n;
-    }
-    if (Object.keys(updates).length === 0) return;
-    const setParts = [];
-    const values = [];
-    for (const [key, val] of Object.entries(updates)) { setParts.push(`${key} = ?`); values.push(val); }
-    if (updates.code_mode === 'dynamic') {
-      setParts.push('code_rotation_counter = 0');
-      setParts.push('code_last_rotated = CURRENT_TIMESTAMP');
-    }
-    values.push(channelId);
-    db.prepare(`UPDATE channels SET ${setParts.join(', ')} WHERE id = ?`).run(...values);
-    const updated = db.prepare('SELECT id, code_visibility, code_mode, code_rotation_type, code_rotation_interval FROM channels WHERE id = ?').get(channelId);
-    auditChannel(channelId, 'invite_code', `${updated.code_visibility}, ${updated.code_mode}`);
-    io.to(`channel:${channel.code}`).emit('channel-code-settings-updated', { channelId, channelCode: channel.code, settings: updated });
-    socket.emit('error-msg', 'Channel code settings updated');
-  });
-
-  socket.on('rotate-channel-code', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin) return socket.emit('error-msg', 'Only admins can rotate channel codes');
-    const channelId = typeof data.channelId === 'number' ? data.channelId : null;
-    if (!channelId) return;
-    const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND is_dm = 0').get(channelId);
-    if (!channel) return;
-    const oldCode = channel.code;
-    try {
-      rotateChannelCode(channelId, oldCode);
-      auditChannel(channelId, 'invite_code', 'new code');
-    } catch (err) {
-      console.warn(`[ChannelRotation] Manual rotation failed for channel ${channelId}:`, err.message);
-      socket.emit('error-msg', 'Channel code rotation failed. Please try again.');
-    }
-  });
-
   // ── Invite user to channel ──────────────────────────────
   socket.on('invite-to-channel', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -851,62 +399,26 @@ module.exports = function register(socket, ctx) {
     const channelId = isInt(data.channelId) ? data.channelId : null;
     if (!targetUserId || !channelId) return socket.emit('error-msg', 'Invalid invite data');
     if (targetUserId === socket.user.id) return;
-    const inviterMember = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, socket.user.id);
-    if (!inviterMember && !socket.user.isAdmin) return socket.emit('error-msg', 'You are not a member of that channel');
+    if (ctx.openRefusal(socket.user, channelId)) return socket.emit('error-msg', 'You are not a member of that channel');
     const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND is_dm = 0').get(channelId);
     if (!channel) return socket.emit('error-msg', 'Channel not found');
-    // A sub-channel is reached through its parent, so one under a private
-    // parent is as private as the parent.
-    const parentCh = channel.parent_channel_id
-      ? db.prepare('SELECT created_by, is_private, code_visibility FROM channels WHERE id = ?').get(channel.parent_channel_id)
-      : null;
-    const channelIsPrivate = channel.is_private || channel.code_visibility === 'private'
-      || !!(parentCh && (parentCh.is_private || parentCh.code_visibility === 'private'));
-    if (channelIsPrivate && !socket.user.isAdmin) {
-      const isCreator = channel.created_by === socket.user.id || !!(parentCh && parentCh.created_by === socket.user.id);
-      const isMod = userHasPermission(socket.user.id, 'kick_user', channelId);
-      if (!isCreator && !isMod) return socket.emit('error-msg', 'Only the channel creator or moderators can invite people to private channels');
-    }
     const targetUser = db.prepare(`
-      SELECT u.id, u.username, u.is_guest, (b.id IS NOT NULL) AS banned
-      FROM users u LEFT JOIN bans b ON b.user_id = u.id WHERE u.id = ?
+      SELECT u.id, u.username, (b.id IS NOT NULL) AS banned
+      FROM users u LEFT JOIN active_bans b ON b.user_id = u.id WHERE u.id = ?
     `).get(targetUserId);
     if (!targetUser || targetUser.banned) return socket.emit('error-msg', 'User not found');
-    // A guest sees only the channels the admin opened to guests (join-channel
-    // refuses them a code too), so an invite is no way past that list.
-    if (targetUser.is_guest && !socket.user.isAdmin) return socket.emit('error-msg', 'Guests can only use the channels the admin opened to them');
+    // Bringing back someone who only left takes no more than an invite link does.
+    const { canAdd } = memberRules(ctx, socket.user, channel);
+    if (!canAdd && !(userHasPermission(socket.user.id, 'invite_users', channelId) && userHasPermission(targetUserId, 'see_channel', channelId))) {
+      return socket.emit('error-msg', 'Only people who manage who is in this channel can let someone in who cannot see it');
+    }
     const alreadyMember = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, targetUserId);
     if (alreadyMember) return socket.emit('error-msg', `${targetUser.username} is already in #${channel.name}`);
-    db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(channelId, targetUserId);
-    if (!channel.parent_channel_id) {
-      const subs = db.prepare('SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(channel.id);
-      const insertSub = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-      subs.forEach(sub => insertSub.run(sub.id, targetUserId));
-    }
-    try {
-      const autoRoles = db.prepare('SELECT id FROM roles WHERE auto_assign = 1').all();
-      const insertAutoRole = db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, NULL)');
-      for (const ar of autoRoles) {
-        insertAutoRole.run(targetUserId, ar.id);
-        applyRoleChannelAccess(ar.id, targetUserId, 'grant');
-      }
-    } catch (err) {
-      // The invite still stands, but the auto-assign roles may be missing.
-      console.warn('invite-to-channel auto-role grant failed:', err.message);
-    }
-    const targetSockets = [...io.sockets.sockets.values()].filter(s => s.user && s.user.id === targetUserId);
-    // Only into the rooms the invited person's role gates allow.
-    const targetIsAdmin = !!db.prepare('SELECT is_admin FROM users WHERE id = ?').get(targetUserId)?.is_admin;
-    const gateFor = (ch) => targetIsAdmin || ctx.roleGateAllows(targetUserId, ch);
-    const gatedRow = db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id);
-    for (const ts of targetSockets) {
-      if (gateFor(gatedRow)) ts.join(`channel:${channel.code}`);
-      if (!channel.parent_channel_id) {
-        const subs = db.prepare('SELECT id, code, role_gate FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(channel.id);
-        subs.forEach(sub => { if (gateFor(sub)) ts.join(`channel:${sub.code}`); });
-      }
-      ts.emit('channels-list', getEnrichedChannels(targetUserId, ts.user.isAdmin, (room) => ts.join(room)));
-      ts.emit('toast', { message: `${socket.user.username} invited you to #${channel.name}`, type: 'info' });
+    if (canAdd) accessLists.addPerson(db, channelId, targetUserId);
+    else channelMembership.comeBack(db, targetUserId, [channel.parent_channel_id, channelId].filter(Boolean));
+    pushChannelList(targetUserId);
+    for (const ts of io.sockets.sockets.values()) {
+      if (ts.user?.id === targetUserId) ts.emit('toast', { message: `${socket.user.username} invited you to #${channel.name}`, type: 'info' });
     }
     socket.emit('toast', { message: `Invited ${targetUser.username} to #${channel.name}`, type: 'success' });
   });
@@ -923,14 +435,10 @@ module.exports = function register(socket, ctx) {
     // answer for one that does not exist, so ids cannot be walked for names.
     const reach = reachableChannel(ctx, socket.user, channelId);
     if (!reach || reach.is_dm) return cb({ error: 'Channel not found' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'kick_user', channelId)) {
+    if (!memberRules(ctx, socket.user, reach).canRemove) {
       return cb({ error: 'You don\'t have permission to remove users from channels' });
     }
-    if (!socket.user.isAdmin) {
-      const myLevel = getUserEffectiveLevel(socket.user.id, channelId);
-      const targetLevel = getUserEffectiveLevel(targetUserId, channelId);
-      if (targetLevel >= myLevel) return cb({ error: 'You can\'t remove a user with equal or higher rank' });
-    }
+    if (!ctx.outranks(socket.user.id, targetUserId)) return cb({ error: 'You can\'t remove a user with equal or higher rank' });
     const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND is_dm = 0').get(channelId);
     if (!channel) return cb({ error: 'Channel not found' });
     const targetUser = db.prepare('SELECT id, username, COALESCE(display_name, username) as displayName FROM users WHERE id = ?').get(targetUserId);
@@ -938,12 +446,10 @@ module.exports = function register(socket, ctx) {
     const membershipCheck = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, targetUserId);
     if (!membershipCheck) return cb({ error: `${targetUser.username} is not in #${channel.name}` });
     removeChannelMember(ctx, channel, targetUserId);
-    if (typeof rotatePrivateCodesAfterRemoval === 'function') rotatePrivateCodesAfterRemoval(channelId);
-    cb({ success: true });
+    cb({ success: true, stillIn: stillInside(ctx, socket.user, channelId, [targetUserId]) });
     _audit({ actor: socket.user, action: 'channel_member_remove',
       target_type: 'user', target_id: targetUserId, target_name: targetUser.displayName,
       details: { channel: channel.name } });
-    socket.emit('error-msg', `Removed ${targetUser.username} from #${channel.name}`);
   });
 
   // ── Direct Messages ─────────────────────────────────────

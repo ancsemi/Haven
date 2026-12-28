@@ -3,7 +3,7 @@
 const { isString, isInt } = require('./helpers');
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel, getUserHighestRole,
+  const { io, db, state, userHasPermission, getUserHighestRole,
           broadcastVoiceUsers, voiceCodesVisibleTo, emitOnlineUsers, handleVoiceLeave, touchVoiceActivity,
           pruneStaleVoiceUsers, mentionableMembersFor,
           getActiveMusicSyncState, getMusicQueuePayload, botAudioManager } = ctx;
@@ -121,27 +121,17 @@ module.exports = function register(socket, ctx) {
   }
 
   // ── Voice join ──────────────────────────────────────────
-  // (#5687) On unless an admin switched it off under Guest Access.
-  function guestsMayUseVoice() {
-    try {
-      const row = db.prepare("SELECT value FROM server_settings WHERE key = 'guests_allow_voice'").get();
-      return !(row && row.value === 'false');
-    } catch { return true; }
-  }
-
   // Rejoining after a reconnect and the server's own heal put someone back in
   // a voice room without going through voice-join, so they make the same
   // checks it makes. They used to check only membership, so someone refused
-  // voice (no use_voice, missing the channel's required roles, a guest on a
-  // text-only server) could get in that way, and past a full room.
+  // voice (no use_voice, no access to the channel) could get in that way, and
+  // past a full room.
   function voiceEntryRefusal(code, channelId) {
-    if (!socket.user.isAdmin && ctx.roleGateAllows && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channelId))) {
-      return 'This channel needs a role you do not hold';
-    }
-    if (!socket.user.isAdmin && !socket.user.isGuest && !userHasPermission(socket.user.id, 'use_voice', channelId)) {
+    const refusal = ctx.memberRefusal(socket.user, channelId);
+    if (refusal) return refusal;
+    if (!userHasPermission(socket.user.id, 'use_voice', channelId)) {
       return 'You don\'t have permission to use voice chat';
     }
-    if (socket.user.isGuest && !guestsMayUseVoice()) return 'Guests cannot join voice on this server';
     const lim = db.prepare('SELECT voice_user_limit FROM channels WHERE id = ?').get(channelId);
     const room = voiceUsers.get(code);
     if (lim && lim.voice_user_limit > 0 && !(room && room.has(socket.user.id)) && (room ? room.size : 0) >= lim.voice_user_limit) {
@@ -163,14 +153,9 @@ module.exports = function register(socket, ctx) {
 
     const vch = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
     if (!vch) return;
-    const vMember = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(vch.id, socket.user.id);
-    if (!vMember) return socket.emit('error-msg', 'Not a member of this channel');
     // A role gate on the channel covers its voice room too (#5597).
-    if (!socket.user.isAdmin && ctx.roleGateAllows && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(vch.id))) {
-      return socket.emit('error-msg', 'This channel needs a role you do not hold');
-    }
+    const refusal = ctx.memberRefusal(socket.user, vch.id);
+    if (refusal) return socket.emit('error-msg', refusal);
 
     const vchSettings = db.prepare('SELECT voice_enabled, voice_user_limit, voice_bitrate FROM channels WHERE code = ?').get(code);
     if (vchSettings && vchSettings.voice_enabled === 0) {
@@ -178,13 +163,8 @@ module.exports = function register(socket, ctx) {
       socket.emit('voice-channel-gone', { code });
       return;
     }
-    if (!socket.user.isAdmin && !socket.user.isGuest && !userHasPermission(socket.user.id, 'use_voice', vch.id)) {
+    if (!userHasPermission(socket.user.id, 'use_voice', vch.id)) {
       return socket.emit('error-msg', 'You don\'t have permission to use voice chat');
-    }
-    // Guests skip the role permission above, since they hold no roles. An
-    // admin can keep them to text with one switch instead (#5687).
-    if (socket.user.isGuest && !guestsMayUseVoice()) {
-      return socket.emit('error-msg', 'Guests cannot join voice on this server');
     }
     if (vchSettings && vchSettings.voice_user_limit > 0) {
       const currentCount = voiceUsers.has(code) ? voiceUsers.get(code).size : 0;
@@ -442,7 +422,9 @@ module.exports = function register(socket, ctx) {
     if (typeof callback === 'function') callback({ ok: true });
   });
 
-  // ── Voice kick ──────────────────────────────────────────
+  // ── Remove from voice ───────────────────────────────────
+  // From the call or from outside it, for whoever can open its channel. Calls
+  // in DMs go by the rule for the DM itself (kick-user in moderation.js).
   socket.on('voice-kick', (data) => {
     if (!data || typeof data !== 'object') return;
     if (!isString(data.code, 8, 8)) return;
@@ -450,21 +432,19 @@ module.exports = function register(socket, ctx) {
     if (data.userId === socket.user.id) return;
 
     const voiceRoom = voiceUsers.get(data.code);
-    if (!voiceRoom || !voiceRoom.has(socket.user.id)) return;
+    const kickCh = db.prepare('SELECT id, is_dm, is_group FROM channels WHERE code = ?').get(data.code);
+    if (!voiceRoom || !kickCh || ctx.openRefusal(socket.user, kickCh.id)) return socket.emit('error-msg', 'User is not in voice');
 
     const target = voiceRoom.get(data.userId);
     if (!target) return socket.emit('error-msg', 'User is not in voice');
 
-    const kickCh = db.prepare('SELECT id FROM channels WHERE code = ?').get(data.code);
-    const channelId = kickCh ? kickCh.id : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'kick_user', channelId)) {
-      return socket.emit('error-msg', 'You don\'t have permission to kick users from voice');
+    const channelId = kickCh.id;
+    if (kickCh.is_dm ? !(socket.user.isAdmin && kickCh.is_group) : !userHasPermission(socket.user.id, 'remove_from_voice', channelId)) {
+      return socket.emit('error-msg', 'You don\'t have permission to remove people from voice');
     }
 
-    const myLevel = getUserEffectiveLevel(socket.user.id, channelId);
-    const targetLevel = getUserEffectiveLevel(data.userId, channelId);
-    if (targetLevel >= myLevel) {
-      return socket.emit('error-msg', 'You can\'t kick a user with equal or higher rank');
+    if (!ctx.outranks(socket.user.id, data.userId)) {
+      return socket.emit('error-msg', 'You can\'t remove someone of equal or higher rank');
     }
 
     if (target.isBot) botAudioManager?.stopWebhook(-Number(data.userId));
@@ -510,7 +490,7 @@ module.exports = function register(socket, ctx) {
         target_type: 'user', target_id: data.userId, target_name: target.username,
         details: { channel: vch ? vch.name : null } });
     }
-    socket.emit('error-msg', `Kicked ${target.username} from voice`);
+    socket.emit('toast', { message: `Removed ${target.username} from voice`, type: 'success' });
   });
 
   // ── Screen sharing ──────────────────────────────────────
@@ -744,11 +724,10 @@ module.exports = function register(socket, ctx) {
       // so other clients also reconcile, not just the requester.
       broadcastVoiceUsers(code);
     }
-    const channel = db.prepare('SELECT id, role_gate FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
     const channelId = channel ? channel.id : null;
     // A voice roster is for the channel's own members, through its gate.
-    if (!channel || !db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) return;
-    if (!socket.user.isAdmin && ctx.roleGateAllows && !ctx.roleGateAllows(socket.user.id, channel)) return;
+    if (!channel || ctx.memberRefusal(socket.user, channel.id)) return;
     const room = voiceUsers.get(code);
     const users = room
       ? Array.from(room.values()).map(u => serializeVoiceRosterUser(u, channelId))
@@ -1204,22 +1183,13 @@ module.exports = function register(socket, ctx) {
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
 
-    const channel = db.prepare('SELECT id, role_gate, is_dm FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_dm FROM channels WHERE code = ?').get(code);
     if (!channel) return;
-    // Through the channel's gate, as reading it is.
-    if (!socket.user.isAdmin && ctx.roleGateAllows && !ctx.roleGateAllows(socket.user.id, channel)) return;
-
-    const member = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-    // enter-channel auto-joins admins to non-DM channels they aren't members
-    // of; mirror that here. Without it an admin who reached a channel that way
-    // gets no reply at all, the client keeps its stale member list, and
+    // Through the channel's gate, as reading it is. enter-channel auto-joins
+    // admins to non-DM channels they aren't members of, so they get an answer
+    // here too. Without it the client keeps its stale member list, and
     // @mention autocomplete comes up empty with nothing logged anywhere.
-    if (!member) {
-      const chRow = db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(channel.id);
-      if (!(socket.user.isAdmin && chRow && !chRow.is_dm)) return;
-    }
+    if (ctx.openRefusal(socket.user, channel.id)) return;
 
     // Only themselves for someone who may not see the members (#5931).
     const members = mentionableMembersFor(socket.user, channel);

@@ -18,7 +18,6 @@ export const RESIZABLE_WINDOWS = [
   '.dm-pip-panel',
   '.thread-panel.pip',
   '.mod-float',
-  '.role-assign-center-box',
   '.music-pip-overlay',
   '.sb-pip-overlay',
 ];

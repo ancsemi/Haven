@@ -13,6 +13,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3496;
 const h = createHarness(PORT, 'message-nsfw');
@@ -38,7 +39,7 @@ test('who may mark a message NSFW', async (t) => {
     if (!ch) await wait(100);
   }
   assert.ok(ch, 'channel created');
-  for (const s of [A, B, C]) { s.emit('join-channel', { code: ch.code }); await wait(100); }
+  for (const s of [A, B, C]) { joinChannel(A, s, ch.code); await wait(100); }
   for (const s of [A, B, C]) s.emit('enter-channel', { code: ch.code });
   await wait(200);
 

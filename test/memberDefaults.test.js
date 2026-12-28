@@ -172,7 +172,7 @@ test('a shared theme follows the Default Theme, and None takes it out', () => {
 });
 
 test('sharing a theme makes it the Default Theme when it can be one', () => {
-  const admin = fakeSocket({ id: 1, isAdmin: true });
+  const admin = fakeSocket({ id: 1, isAdmin: true }, () => true);
   admin.handlers.get('set-member-defaults')({ settings: { theme: 'dracula', density: 'compact' } });
   assert.equal(defaultTheme(admin.db), 'dracula');
   assert.deepEqual(admin.settingChanges.map(([k]) => k), ['member_defaults', 'default_theme']);

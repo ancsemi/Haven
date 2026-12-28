@@ -17,6 +17,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const Database = require('better-sqlite3');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3441;
 const BASE = `http://localhost:${PORT}`;
@@ -113,7 +114,7 @@ test('a birthday is set once, hiding keeps the date, and the year shows only whe
   const code = (await made).find((c) => c.name === 'party').code;
   const A = await connect(ann.token);
   const B = await connect(bob.token);
-  for (const s of [A, B]) { s.emit('join-channel', { code }); await wait(100); s.emit('enter-channel', { code }); }
+  for (const s of [A, B]) { joinChannel(M, s, code); await wait(100); s.emit('enter-channel', { code }); }
   await wait(1200);
   assert.ok(memberListOf(B, code, ann.user.id), 'ann is in the member list bob sees');
 

@@ -201,7 +201,7 @@ _bindMessageClicks() {
     const authorTrigger = e.target.closest('.message-author, .message-avatar, .message-avatar-img, .thread-msg-author, .thread-msg-avatar:not(.thread-msg-compact-spacer)');
     if (authorTrigger && !e.target.closest('.msg-toolbar, .thread-msg-toolbar')) {
       const userId = parseInt(msgEl.dataset.userId);
-      if (!isNaN(userId) && (userId !== this.user.id || this.user.isAdmin)) {
+      if (!isNaN(userId) && (userId !== this.user.id || this.user.isOwner)) {
         e.preventDefault();
         this._showUserContextMenu(e, userId, msgEl.dataset.username);
         return;
@@ -377,7 +377,7 @@ _bindMessageActions() {
 
     const msgId = parseInt(msgEl.dataset.msgId);
     if (!msgId) return;
-    if (['reply', 'quote', 'thread'].includes(action) && this._channelBlocksPosting?.()) return this._showToast?.(t('thread_runtime.read_only_no_replies'), 'info');
+    if (action === 'thread' ? this._threadBlocksPosting(msgId) : ['reply', 'quote'].includes(action) && this._channelBlocksPosting?.()) return this._showToast?.(t('thread_runtime.read_only_no_replies'), 'info');
 
     if (action === 'react') {
       this._showReactionPicker(msgEl, msgId);

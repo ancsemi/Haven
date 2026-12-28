@@ -16,6 +16,7 @@ const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
 const { sniffImage } = require('../src/routes/badges');
 const { earns, daysSince } = require('../src/badges');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3448;
 const h = createHarness(PORT, 'badges');
@@ -122,7 +123,7 @@ test('profile badges', async (t) => {
   const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'general'));
   A.emit('create-channel', { name: 'general' });
   const code = (await made).find((c) => c.name === 'general').code;
-  for (const s of [B, C]) { s.emit('join-channel', { code }); }
+  for (const s of [B, C]) { joinChannel(A, s, code); }
   await wait(200);
   for (const s of [A, B, C]) { s.emit('enter-channel', { code }); }
   await wait(200);

@@ -3,12 +3,14 @@
 const createPermissions = require('./asyncPermissions');
 const { messageChannel, messageChannelMember } = require('../db/messageManagement');
 const { reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
+const { threadPermissionAsync } = require('../threadPosting');
 const {
   threadParent, threadMessages, threadReplyContexts, threadReplyTarget, insertThreadReply,
   threadSummaries, channelThreads, formatChannelThreads, formatThreadParent, formatThreadMessage,
 } = require('../db/messageThreads');
 const { advanceThreadRead } = require('../db/readPositions');
 const threadNotify = require('../threadNotify');
+const { isHidden, BEFORE_THEM } = require('../messageHistory');
 const { takeSilent } = require('../silentMessages');
 const { sizeRefusal } = require('../messageLimits');
 const { toReplyContext, utcStamp } = require('./helpers');
@@ -21,10 +23,9 @@ function checkThreadChannel(channel) {
   if (channel.is_group) throw new Error('This channel type is not available on this server yet');
 }
 
-async function checkAccess(tx, user, channel, permissions) {
-  if (user.isAdmin) return;
-  if (!await messageChannelMember(tx, channel.id, user.id)) throw new Error('Not a member of this channel');
-  if (!await permissions.roleGateAllows(user.id, channel)) throw new Error('This channel needs a role you do not hold');
+async function checkAccess(user, channel, permissions) {
+  const refusal = await permissions.openRefusal(user, channel.id);
+  if (refusal) throw new Error(refusal);
 }
 
 function emitThreadRead(io, socket, channelCode, parentId) {
@@ -67,8 +68,9 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       const channel = await messageChannel(tx, code);
       if (!channel) throw new Error('Channel not found');
       checkThreadChannel(channel);
-      await checkAccess(tx, socket.user, channel, createPermissions(tx));
-      const rows = await channelThreads(tx, channel.id);
+      const permissions = createPermissions(tx);
+      await checkAccess(socket.user, channel, permissions);
+      const rows = await channelThreads(tx, channel.id, await permissions.historyStart(socket.user.id, channel.id));
       const unread = await threadNotify.newCounts(tx, socket.user.id, rows.map(row => ({ id: row.id, userId: row.user_id })), channel.id);
       return { channelCode: channel.code, threads: formatChannelThreads(rows, unread) };
     });
@@ -88,11 +90,14 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       const channel = await messageChannel(tx, null, { messageId: parentId });
       if (!channel) return;
       checkThreadChannel(channel);
-      await checkAccess(tx, socket.user, channel, createPermissions(tx));
+      const permissions = createPermissions(tx);
+      await checkAccess(socket.user, channel, permissions);
       const parent = await threadParent(tx, parentId, { channelId: channel.id });
       if (!parent) return;
+      const start = await permissions.historyStart(socket.user.id, channel.id);
+      if (isHidden(start, parent.created_at)) throw new Error(BEFORE_THEM);
 
-      const messages = await threadMessages(tx, parentId, channel.id);
+      const messages = await threadMessages(tx, parentId, { channelId: channel.id, start });
       const replyIds = [...new Set(messages.map(message => message.reply_to).filter(Boolean))];
       const contexts = await threadReplyContexts(tx, replyIds, parentId, channel.id);
       const replies = new Map(contexts.map(row => [row.id, row]));
@@ -140,6 +145,8 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         // thread take the same parent lock before any of them can insert.
         const parent = await threadParent(tx, parentId, { channelId: channel.id, sending: true });
         if (!parent) return;
+        const start = await permissions.historyStart(user.id, channel.id);
+        if (isHidden(start, parent.created_at)) throw new Error(BEFORE_THEM);
         // A closed forum topic takes no more replies, except from moderators
         // (delete_message, the same people who may close it) and admins.
         if (channel.is_forum && parent.closed && !user.isAdmin &&
@@ -151,9 +158,10 @@ function createPostgresThreads(io, db, posting, channelMembers) {
           maxChars: parseInt(saved.max_message_chars, 10) || 2000, maxAttachments: saved.max_attachments,
         });
         if (why) throw new Error(why);
-        const level = await posting.checkChannelPosting(tx, socket, channel, permissions, saved);
-        if (level === null) return;
-        const content = await posting.cleanRoomText(tx, data, picked.content, user, channel, permissions, saved, level, { thread: true });
+        const skips = await posting.checkChannelPosting(tx, socket, channel, permissions, saved,
+          await threadPermissionAsync(tx, { id: parentId, is_forum: channel.is_forum }));
+        if (skips === null) return;
+        const content = await posting.cleanRoomText(tx, data, picked.content, user, channel, permissions, saved, skips, { thread: true });
         if (!content) return;
 
         // Outside a blog, replying to the parent itself is a plain thread
@@ -162,14 +170,14 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         const blog = await blogMode(tx, channel);
         let reply;
         if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0) {
-          if (data.replyTo !== parentId) reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id);
+          if (data.replyTo !== parentId) reply = await threadReplyTarget(tx, data.replyTo, parentId, channel.id, start);
           else if (blog.on) [reply] = await threadReplyContexts(tx, [parentId], parentId, channel.id);
         }
         const replyTo = reply?.id ?? null;
         if (blog.picsOnly && !await blogCommentAllowed(tx, parent, user.id, replyTo)) {
           throw new Error('In this blog, comments go on a picture: open its comments and write there');
         }
-        const slowKey = posting.checkSlowMode(user, channel, level);
+        const slowKey = posting.checkSlowMode(user, channel, skips);
         const row = await insertThreadReply(tx, {
           channelId: channel.id, userId: user.id, parentId, content, replyTo, silent: picked.silent ? 1 : 0,
           blogComment: authorComment(parent, user.id, replyTo, data.asComment),
@@ -180,7 +188,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         // In a blog the server, not the sender, says whether this is part of
         // the post or a comment, and the topic card counts the comments.
         if (blog.on) thread.comments = await blogCommentCount(tx, parentId);
-        const members = await channelMembers(tx, channel, permissions);
+        const members = await channelMembers(tx, channel);
         const memberIds = new Set(members.map(member => member.id));
         const followers = (await threadNotify.followerIds(tx, parentId, channel.id)).filter(id => memberIds.has(id));
         const startedFor = threadNotify.firstReplyRecipient(thread.count, parent.user_id, user.id, followers);

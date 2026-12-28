@@ -34,7 +34,7 @@ _fillLoginBranding() {
   if (banner) banner.checked = s.login_show_banner === 'true';
   if (message && document.activeElement !== message) message.value = s.login_message || '';
   if (css && document.activeElement !== css) css.value = s.login_css || '';
-  if (cssRow) cssRow.style.display = this.user?.isAdmin ? '' : 'none';
+  if (cssRow) cssRow.style.display = this.user?.isOwner ? '' : 'none';
 },
 
 };

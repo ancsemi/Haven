@@ -11,14 +11,14 @@ const { verifyToken } = require('../auth');
 const serverTemplate = require('../serverTemplate');
 
 module.exports = function registerServerTemplate(deps) {
-  const { app, verifyAdminFromDb, uploadLimiter, uploadDiskGuard, THEMES_DIR, late } = deps;
+  const { app, verifyOwnerFromDb, uploadLimiter, uploadDiskGuard, THEMES_DIR, late } = deps;
   const pendingTemplates = new Map();
   const templateAdmin = (req, res) => {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
-    return user && verifyAdminFromDb(user) ? user : (res.status(403).json({ error: 'Admin only' }), null);
+    return user && verifyOwnerFromDb(user) ? user : (res.status(403).json({ error: 'Only the Owner can do this' }), null);
   };
-  const templateOptions = (body) => ({ mode: body.mode === 'replace' ? 'replace' : 'merge', posts: body.posts !== false, webhooks: body.webhooks !== false, joinMembers: body.joinMembers !== false });
+  const templateOptions = (body) => ({ mode: body.mode === 'replace' ? 'replace' : 'merge', posts: body.posts !== false, webhooks: body.webhooks !== false });
   const templateUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: serverTemplate.LIMITS.bytes, files: 1, fields: 4 } }).single('template');
   app.get('/api/admin/template/export', async (req, res) => {
     const user = templateAdmin(req, res);
@@ -59,8 +59,8 @@ module.exports = function registerServerTemplate(deps) {
     const entry = typeof req.body?.id === 'string' && pendingTemplates.get(req.body.id);
     return entry && entry.userId === user.id ? entry : (res.status(404).json({ error: 'That upload has expired. Choose the file again.' }), null);
   };
-  const runTemplate = (entry, user, body, dryRun) => serverTemplate.applyTemplate(require('../database').getDb(), entry.template, {
-    ...templateOptions(body), actorId: user.id, themesDir: THEMES_DIR, dryRun,
+  const runTemplate = (entry, user, body, dryRun, onMembers) => serverTemplate.applyTemplate(require('../database').getDb(), entry.template, {
+    ...templateOptions(body), onMembers, actorId: user.id, themesDir: THEMES_DIR, dryRun,
   });
   app.post('/api/admin/template/plan', express.json({ limit: '4kb' }), async (req, res) => {
     const user = templateAdmin(req, res);
@@ -75,8 +75,8 @@ module.exports = function registerServerTemplate(deps) {
     const user = templateAdmin(req, res);
     const entry = user && pendingTemplate(req, res, user);
     if (!entry) return;
-    let report;
-    try { report = await runTemplate(entry, user, req.body, false); } catch (err) {
+    let report, members = [];
+    try { report = await runTemplate(entry, user, req.body, false, (changes) => { members = changes; }); } catch (err) {
       if (err.code === 'TEMPLATE_DISK_FULL') return res.status(507).json({ error: err.message });
       console.error('Template apply failed:', err.message);
       return res.status(500).json({ error: 'Applying the template failed; nothing was changed' });
@@ -86,11 +86,13 @@ module.exports = function registerServerTemplate(deps) {
       const runtime = late.socketRuntime;
       const effects = runtime.settingEffects;
       require('../automod').invalidate();
-      runtime.syncRoleGateMemberships();
+      runtime.follow(members);
       runtime.broadcastChannelLists();
       // Holders of a role the template created or changed get their new
       // permissions now, as when a role is edited in Settings.
       runtime.refreshRoleHolders(Object.values(report.rolePermissions).map((x) => x.id));
+      if (report.everyone) runtime.refreshAllMembers();
+      runtime.refreshEveryone();
       late.io.except('bot-sockets').emit('roles-updated');
       // Each changed setting goes out live and sets off, and is logged, just
       // as if it had been saved on the settings screen.
@@ -116,6 +118,7 @@ module.exports = function registerServerTemplate(deps) {
       for (const [name, { id, ...role }] of Object.entries(report.rolePermissions)) {
         runtime.logAudit({ actor: user, action: report.created.roles.includes(name) ? 'role_create' : 'role_update', target_type: 'role', target_id: id, target_name: name, details: { ...role, via: 'server template' } });
       }
+      if (report.everyone) runtime.logAudit({ actor: user, action: 'role_update', target_type: 'role', target_name: 'Everyone', details: { permissions: report.everyone, via: 'server template' } });
     } catch (err) { console.error('Template follow-up failed:', err.message); }
     res.json(report);
   });

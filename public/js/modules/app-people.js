@@ -185,7 +185,7 @@ _bindPeople() {
     const userItem = e.target.closest('.user-item');
     if (!userItem) return;
     const userId = parseInt(userItem.dataset.userId);
-    if (isNaN(userId) || (userId === this.user.id && !this.user.isAdmin)) return;
+    if (isNaN(userId) || (userId === this.user.id && !this.user.isOwner)) return;
     e.preventDefault();
     this._showUserContextMenu(e, userId);
   });
@@ -542,8 +542,6 @@ _loadGroupChannelAccess(roleIds, callback) {
     const channelMap = new Map((res.channels || []).map(ch => [ch.id, ch]));
     const accessMap = {};
     (res.access || []).forEach(a => {
-      if (!a.grant_on_promote) return;
-
       const channel = channelMap.get(a.channel_id);
       if (!channel) return;
       if (!accessMap[a.role_id]) accessMap[a.role_id] = [];

@@ -10,8 +10,15 @@ export default {
   _canAddChannelMembers(ch) {
     if (!ch || ch.is_dm) return false;
     if (this.user?.isAdmin) return true;
-    if (ch.is_private || ch.code_visibility === 'private') return !!ch.canInvitePrivate;
-    return !!(this._hasGlobalPerm?.('invite_users') || this._hasGlobalPerm?.('manage_server') || this._hasGlobalPerm?.('kick_user'));
+    if (ch.is_private) return !!ch.canInvitePrivate;
+    return !!(ch.canManageAccess || ch.canManageSettings || this._hasGlobalPerm('manage_server'));
+  },
+
+  // Taking someone out (memberRules in src/socketHandlers/channelAccess.js).
+  // In a group chat that is for administrators.
+  _canRemoveFromChannel(ch) {
+    if (!ch || (ch.is_dm && !ch.is_group)) return false;
+    return !!(this.user?.isAdmin || ch.canManageAccess || (!ch.is_dm && !ch.is_private && this._hasGlobalPerm('manage_server')));
   },
 
   _openAddChannelMembers(code) {
@@ -69,6 +76,7 @@ export default {
             const said = { added: r.added, removed: r.removed, name: channel.name };
             this._showToast(r.added && r.removed ? t('channels.manage_members_done_both', said)
               : r.removed ? t('channels.manage_members_done_removed', said) : t('channels.manage_members_done_added', said), 'success');
+            this._warnStillIn(r.stillIn);
             resolve(true);
           });
         });

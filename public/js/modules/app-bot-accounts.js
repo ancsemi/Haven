@@ -88,7 +88,7 @@ _showBotAccount(botId) {
   if (!bot || !panel) return;
   const esc = (s) => this._escapeHtml(s || '');
   const shown = this._botTokenShown?.id === bot.id ? this._botTokenShown.token : null;
-  const canRoles = this.user?.isAdmin || this._hasPerm('promote_user');
+  const canRoles = this._hasPerm('promote_user') && this._outranks(bot.id);
   const creators = bot.creators.length
     ? bot.creators.map(c => `<div class="bot-account-row"><span>${esc(c.name)}</span>${bot.editCreators ? `<button class="btn-xs" data-remove-creator="${c.id}">${t('bot_accounts.remove')}</button>` : ''}</div>`).join('')
     : `<p class="muted-text">${t('bot_accounts.no_creators')}</p>`;
@@ -191,7 +191,7 @@ _showBotAccount(botId) {
     const username = $('ba-creator-name').value.trim();
     if (username) emit('add-bot-creator', { username });
   });
-  $('ba-roles')?.addEventListener('click', () => this._openRoleAssignCenter(bot.id));
+  $('ba-roles')?.addEventListener('click', (e) => this._openRolePicker(bot.id, bot.name, e.currentTarget));
   $('ba-delete')?.addEventListener('click', async () => {
     const msg = bot.hasMessages ? 'bot_accounts.delete_confirm_posts' : 'bot_accounts.delete_confirm';
     if (!await this._confirm(t(msg, { name: bot.name }), { danger: true })) return;

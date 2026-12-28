@@ -617,12 +617,11 @@ async _pasteFromClipboard(el) {
 },
 
 // ═══════════════════════════════════════════════════════
-// COLLAPSIBLE SIDEBAR SECTIONS (Join / Create)
+// COLLAPSIBLE SIDEBAR SECTIONS
 // ═══════════════════════════════════════════════════════
 
 _setupCollapsibleSections() {
   const sections = [
-    { toggle: 'join-section-toggle', arrow: 'join-section-arrow', body: 'join-section-body', key: 'haven_join_collapsed' },
     { toggle: 'create-section-toggle', arrow: 'create-section-arrow', body: 'create-section-body', key: 'haven_create_collapsed' },
   ];
   sections.forEach(({ toggle, arrow, body, key }) => {
@@ -671,6 +670,7 @@ _uploadWithProgress(url, formData) {
     // Lets the server's "upload-processing" events find this bar.
     const uploadId = Math.random().toString(36).slice(2) + Date.now().toString(36);
     xhr.setRequestHeader('X-Upload-Id', uploadId);
+    this._viewAsHeader(xhr);
     if (!this._uploadProcessing) this._uploadProcessing = new Map();
 
     const settle = () => {
@@ -891,11 +891,8 @@ _handleFileUpload(input) {
 _uploadGeneralFile(file, targetCode, { prefix = '', ferryDiscordUserId = null } = {}) {
   const code = targetCode || this.currentChannel;
   if (!code) return this._showToast(t('media.select_channel_first'), 'error');
-  // Block media uploads if disabled in this channel
-  const _ugCh = this.channels.find(c => c.code === code);
-  if (_ugCh && _ugCh.media_enabled === 0) {
-    return this._showToast(t('media.uploads_disabled'), 'error');
-  }
+  const refusal = this._uploadRefusal(code);
+  if (refusal) return this._showToast(refusal, 'error');
   const maxMb = this._uploadCapMb();
   if (file.size > maxMb * 1024 * 1024) {
     this._showToast(t('media.file_too_large', { maxMb }), 'error');

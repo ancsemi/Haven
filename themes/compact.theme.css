@@ -154,7 +154,6 @@ html[data-haven-theme-api="1"] body[data-haven-page="auth"] [data-haven-region="
     background: var(--bg-tertiary);
   }
 
-  html[data-haven-theme-api="1"] body[data-haven-page="app"] [data-haven-region="join-channel"],
   html[data-haven-theme-api="1"] body[data-haven-page="app"] [data-haven-region="create-channel"] {
     padding: 0.5rem 0.75rem;
   }

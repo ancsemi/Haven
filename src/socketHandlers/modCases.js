@@ -5,24 +5,11 @@ const modCases = require('../modCases');
 const { isInt } = require('./helpers');
 const createModerationEvents = require('./moderationEvents');
 
-const MODERATE = ['kick_user', 'mute_user', 'ban_user'];
+const MODERATE = ['mute_user', 'ban_user'];
 
 module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const { event, audit, notify } = createModerationEvents(socket, ctx, on);
   const failure = error => done => done({ ok: false, error });
-
-  function* outranks(access, target) {
-    if (!target || target.is_admin) return false;
-    if (access.isAdmin) return true;
-    try {
-      const myLevel = yield access.level(socket.user.id);
-      return myLevel > (yield access.level(target.id));
-    } catch (err) {
-      if (ctx.db.kind === 'postgres') throw err;
-      console.warn('[mod-cases] rank check failed:', err.message);
-      return false;
-    }
-  }
 
   function* add(tx, access, data, reply, warning) {
     const refuse = error => reply({ ok: false, error });
@@ -33,9 +20,9 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!isInt(userId) || !userId || userId === socket.user.id) return refuse('Member not found');
     // Warnings for one member each return their new points total. Make a
     // competing writer wait for the first commit before it needs to retry.
-    const target = yield tx.prepare('SELECT id, username, is_admin FROM users WHERE id = ?' + tx.sql.lock('noKeyUpdate')).get(userId);
+    const target = yield tx.prepare('SELECT id, username FROM users WHERE id = ?' + tx.sql.lock('noKeyUpdate')).get(userId);
     if (!target) return refuse('Member not found');
-    if (!(yield* outranks(access, target))) {
+    if (!(yield access.outranks(userId))) {
       return refuse(warning ? "You can't warn someone at or above your own rank" : "You can't add notes on someone at or above your own rank");
     }
     const input = warning ? data.reason : data.text;
@@ -67,13 +54,14 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!self && !(yield* access.can(...MODERATE, 'view_audit_log'))) {
       return reply({ ok: false, error: "You don't have permission to see this" });
     }
+    const acts = !self && !!(yield tx.prepare('SELECT 1 AS yes FROM users WHERE id = ?').get(userId)) && (yield access.outranks(userId));
     return reply({
       ok: true,
       cases: yield modCases.list(tx, userId, { forSelf: self }),
       points: yield modCases.points(tx, userId),
       pointsDays: modCases.POINTS_DAYS,
-      canAdd: !self && (yield* access.can(...MODERATE)),
-      canRevoke: !self && (yield* access.can('ban_user')),
+      canAdd: acts && (yield* access.can(...MODERATE)),
+      canRevoke: acts && (yield* access.can('ban_user')),
     });
   }, { readOnly: true, onError: failure('Could not load the history') });
 
@@ -83,14 +71,8 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const row = isInt(data?.id) && data.id ? yield modCases.get(tx, data.id) : null;
     if (!row) return refuse('Record not found');
     if (row.user_id === socket.user.id) return refuse("You can't revoke your own record");
-    const target = yield tx.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(row.user_id);
-    if (!(yield* outranks(access, target))) return refuse("You can't revoke records of someone at or above your own rank");
-    if (!access.isAdmin && row.actor_id && row.actor_id !== socket.user.id) {
-      const placer = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(row.actor_id);
-      if (placer && (placer.is_admin || (yield access.level(row.actor_id)) >= (yield access.level(socket.user.id)))) {
-        return refuse("You can't revoke a record placed by someone of equal or higher rank");
-      }
-    }
+    if (!(yield access.outranks(row.user_id))) return refuse("You can't revoke records of someone at or above your own rank");
+    if (!(yield access.mayUndo(row.actor_id))) return refuse("You can't revoke a record placed by someone of equal or higher rank");
     yield modCases.revoke(tx, row.id, socket.user.displayName || socket.user.username);
     yield audit(tx, { action: 'mod_case_revoke', target_id: row.user_id, details: { caseId: row.id, type: row.type } });
     return reply({ ok: true });

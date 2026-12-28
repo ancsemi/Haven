@@ -15,6 +15,7 @@ const test = require('node:test');
 const Database = require('better-sqlite3');
 const { takeSilent } = require('../src/silentMessages');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 test('the @silent prefix is taken off and marks the message', () => {
   assert.deepEqual(takeSilent('@silent hi there'), { silent: true, content: 'hi there' });
@@ -91,7 +92,7 @@ test('silent messages reach everyone, marked, and push nobody', async () => {
   const list = h.next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'quiet'));
   A.emit('create-channel', { name: 'quiet' });
   const code = (await list).find((c) => c.name === 'quiet').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   A.emit('enter-channel', { code });
   B.emit('enter-channel', { code });

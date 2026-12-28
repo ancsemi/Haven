@@ -18,6 +18,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3478;
 const h = createHarness(PORT, 'scrub-messages');
@@ -52,7 +53,7 @@ test('scrubbing a spammer', async (t) => {
   const M = await h.connect(mod.token);
   const S = await h.connect(spammer.token);
   const R = await h.connect(bystander.token);
-  for (const ch of [general, other]) for (const s of [M, S, R]) { s.emit('join-channel', { code: ch.code }); await wait(80); }
+  for (const ch of [general, other]) for (const s of [M, S, R]) { joinChannel(A, s, ch.code); await wait(80); }
   const post = (channelId, content, extra = {}) => Number(db.prepare(
     'INSERT INTO messages (channel_id, user_id, content, is_archived, thread_id) VALUES (?, ?, ?, ?, ?)'
   ).run(channelId, extra.userId || spammer.id, content, extra.archived ? 1 : 0, extra.threadId || null).lastInsertRowid);

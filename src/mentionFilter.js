@@ -23,9 +23,10 @@ function unreadMentionsQuery(userId, loginName, cap = 99) {
   if (!Number.isInteger(userId) || userId <= 0 || !/^[a-z0-9_]+$/.test(name)) return null;
   const word = new RegExp(`(^|[^a-z0-9_@])@${name}([^a-z0-9_]|$)`);
   const toMe = 'EXISTS (SELECT 1 FROM messages p WHERE p.id = m.reply_to AND p.user_id = ?)';
+  // read limits it to what they may read (since in messageHistory.js).
   return {
-    sql: `SELECT m.id, m.content, ${toMe} AS to_me FROM (SELECT id, content, reply_to FROM messages WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id != ?) AND thread_id IS NULL AND COALESCE(type, 'user') != 'notice' ORDER BY id DESC LIMIT 1000) m WHERE lower(m.content) LIKE ? OR ${toMe}`,
-    params: (channelId, afterId) => [userId, channelId, afterId, userId, `%@${name}%`, userId],
+    sql: (read) => `SELECT m.id, m.content, ${toMe} AS to_me FROM (SELECT id, content, reply_to FROM messages m WHERE channel_id = ? AND id > ? AND (user_id IS NULL OR user_id != ?) AND thread_id IS NULL AND COALESCE(type, 'user') != 'notice'${read.sql} ORDER BY id DESC LIMIT 1000) m WHERE lower(m.content) LIKE ? OR ${toMe}`,
+    params: (channelId, afterId, read) => [userId, channelId, afterId, userId, ...read.params, `%@${name}%`, userId],
     pick: rows => rows.filter(r => r.to_me || word.test(String(r.content || '').toLowerCase())).map(r => Number(r.id)).sort((a, b) => a - b).slice(-cap),
   };
 }

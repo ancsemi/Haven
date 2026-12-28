@@ -186,7 +186,7 @@ _showMentionDropdown() {
 
   // Offer @everyone / @here as mention options when the query matches and
   // the user has the mention_everyone permission (admins implicitly have it).
-  const canMentionEveryone = this.user && (this.user.isAdmin || this._hasPerm?.('mention_everyone'));
+  const canMentionEveryone = this.user && this._hasPermHere('mention_everyone');
   const everyoneOptions = [];
   if (canMentionEveryone) {
     if ('everyone'.startsWith(query)) everyoneOptions.push({ name: 'everyone', label: '@everyone', desc: t('settings.admin.mention_everyone_desc') });
@@ -624,7 +624,7 @@ _showSlashDropdown(query) {
   const q = String(query || '').toLowerCase();
   // Bot commands carry the channel their bot is set up in and are only
   // offered there. Built-in commands have no channel and show everywhere (#5635).
-  const offered = this.slashCommands.filter(c => !c.channelCodes || c.channelCodes.includes(this.currentChannel));
+  const offered = this.slashCommands.filter(c => (!c.channelCodes || c.channelCodes.includes(this.currentChannel)) && (c.cmd !== 'tts' || this._hasGlobalPerm('use_tts')));
   const filtered = offered
     .filter(c => String(c.cmd || '').toLowerCase().startsWith(q))
     // For base queries like "rss", show "/rss add" before plain "/rss" so

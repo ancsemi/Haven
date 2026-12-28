@@ -13,6 +13,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
 const Database = require('better-sqlite3');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3797;
 const BASE = `http://localhost:${PORT}`;
@@ -86,7 +87,7 @@ const channel = async (name) => {
   const list = next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === name));
   A.emit('create-channel', { name });
   const ch = (await list).find((c) => c.name === name);
-  for (const s of [M, B, C]) s.emit('join-channel', { code: ch.code });
+  for (const s of [M, B, C]) joinChannel(A, s, ch.code);
   await wait(300);
   for (const s of [A, M, B, C]) s.emit('enter-channel', { code: ch.code });
   await wait(300);
@@ -99,7 +100,7 @@ test('setup', async () => {
   admin = await register('admin'); mod = await register('mod'); bob = await register('bob'); carol = await register('carol');
   [A, M, B, C] = await Promise.all([admin, mod, bob, carol].map((u) => connect(u.token)));
   await wait(300);
-  const made = await ack(A, 'create-role', { name: 'Warden', level: 60, permissions: ['kick_user', 'ban_user', 'manage_roles', 'promote_user', 'ban_ip'] });
+  const made = await ack(A, 'create-role', { name: 'Warden', level: 60, permissions: ['manage_access', 'ban_user', 'manage_roles', 'promote_user', 'ban_ip'] });
   assert.ok(made && !made.error, JSON.stringify(made));
   await ack(A, 'create-role', { name: 'Fan', level: 5, permissions: [] });
   assert.ok((await ack(A, 'assign-role', { userId: mod.user.id, roleId: roleId('Warden') })).success);
@@ -146,20 +147,33 @@ test('the read marker stops at the newest message', async () => {
   assert.equal(one('SELECT last_read_message_id AS n FROM read_positions WHERE user_id = ? AND channel_id = ?', carol.user.id, ch.id).n, sent.id);
 });
 
-test('a kick through the web takes the channel roles with it, from a channel the moderator is in', async () => {
+test('a kick through the web takes what they were given there with it, from a channel the moderator is in', async () => {
   const ch = await channel('kicking');
-  const given = await ack(A, 'assign-role', { userId: bob.user.id, roleId: roleId('Fan'), channelId: ch.id });
-  assert.ok(given.success, JSON.stringify(given));
   M.emit('leave-channel', { code: ch.code });
   await wait(300);
   const db = new Database(path.join(DATA, 'haven.db'));
+  db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'pin_message', 1)").run(ch.id, bob.user.id);
   db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(ch.id, mod.user.id);
   db.close();
   const outside = await call('POST', '/api/moderation/kick', mod.token, { userId: bob.user.id, channelCode: ch.code });
   assert.equal(outside.status, 403, JSON.stringify(outside.body));
-  const done = await call('POST', '/api/moderation/kick', admin.token, { userId: bob.user.id, channelCode: ch.code });
+  // Once they are in it, for as long as they decide who is in there.
+  const here = new Database(path.join(DATA, 'haven.db'));
+  here.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, mod.user.id);
+  here.prepare('DELETE FROM channel_left WHERE channel_id = ? AND user_id = ?').run(ch.id, mod.user.id);
+  const may = here.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'manage_access', 0)").run(ch.id, mod.user.id).lastInsertRowid;
+  assert.equal((await call('POST', '/api/moderation/kick', mod.token, { userId: bob.user.id, channelCode: ch.code })).status, 403, 'without Manage Access there');
+  const token = 'c'.repeat(64);
+  here.prepare('INSERT INTO webhooks (channel_id, name, token, created_by, is_active, can_moderate) VALUES (?, ?, ?, ?, 1, 1)').run(ch.id, 'Doorman', token, mod.user.id);
+  const bot = () => call('POST', `/api/webhooks/${token}/moderation/kick`, null, { userId: bob.user.id, channelCode: ch.code });
+  assert.equal((await bot()).status, 403, 'a bot does no more than its maker');
+  here.prepare('DELETE FROM channel_access WHERE id = ?').run(may);
+  assert.equal((await bot()).status, 200);
+  here.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, bob.user.id);
+  here.close();
+  const done = await call('POST', '/api/moderation/kick', mod.token, { userId: bob.user.id, channelCode: ch.code });
   assert.equal(done.status, 200, JSON.stringify(done.body));
-  assert.equal(one('SELECT COUNT(*) AS n FROM user_roles WHERE user_id = ? AND channel_id = ?', bob.user.id, ch.id).n, 0);
+  assert.equal(one('SELECT COUNT(*) AS n FROM channel_access WHERE user_id = ? AND channel_id = ? AND allowed = 1', bob.user.id, ch.id).n, 0);
   assert.equal(one('SELECT COUNT(*) AS n FROM channel_members WHERE user_id = ? AND channel_id = ?', bob.user.id, ch.id).n, 0);
 });
 
@@ -167,7 +181,7 @@ test('roles: a revoke needs the role, and a role a channel requires is not delet
   const none = await ack(M, 'revoke-role', { userId: carol.user.id, roleId: roleId('Fan') });
   assert.match(none.error || '', /do not have that role/);
   const ch = await channel('gated');
-  const gate = await ack(A, 'set-channel-role-gate', { code: ch.code, mode: 'any', roles: [roleId('Fan')] });
+  const gate = await ack(A, 'set-channel-permissions', { channelId: ch.id, changes: [{ permission: 'see_channel', allowed: false }, { roleId: roleId('Fan'), permission: 'see_channel', allowed: true }] });
   assert.ok(!gate.error, JSON.stringify(gate));
   const refused = await ack(M, 'delete-role', { roleId: roleId('Fan') });
   assert.match(refused.error || '', /requires this role|opens channels/);
@@ -200,7 +214,7 @@ test('a password change ends the old connection but lets it lock the key backup 
   const fay = await register('fay');
   const F = await connect(fay.token);
   const ch = one("SELECT id, code FROM channels WHERE name = 'talk'");
-  F.emit('join-channel', { code: ch.code });
+  joinChannel(A, F, ch.code);
   F.emit('enter-channel', { code: ch.code });
   await wait(300);
   const gone = next(F, 'force-logout');

@@ -32,8 +32,8 @@ const voteView = row => (row ? { likes: row.likes, dislikes: row.dislikes, mine:
 // A page of topics, newest first (oldest first after a cursor). The first
 // page leads with the pinned topics; a later page may hand one back again,
 // and the client skips repeats.
-async function forumTopics(db, channel, user, list) {
-  const viewer = { all: user.isAdmin && !channel.is_dm, userId: user.id };
+async function forumTopics(db, channel, user, list, start) {
+  const viewer = { all: user.isAdmin && !channel.is_dm, userId: user.id, start };
   const page = await topicPage(db, channel.id, viewer, list);
   if (list.before || list.after) return page;
   const pinned = await pinnedTopics(db, channel.id, viewer, list);

@@ -143,6 +143,9 @@ const { initFerry, stopFerry } = require('./src/ferry');
 const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
 const { canAccessVoiceChannel, getAccessibleVoiceChannels } = require('./src/botVoice');
 const { CREATOR_NOT_BANNED_SQL, tokenStillReaches } = require('./src/botAccess');
+const viewAs = require('./src/viewAs');
+const bans = require('./src/bans');
+const { transactionSteps } = require('./src/db/transactionSteps');
 const { applyWebhookRules } = require('./src/webhookRules');
 const { activityTextAllowed } = require('./src/activityText');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('./src/webhookFields');
@@ -423,37 +426,34 @@ app.set('trust proxy', trustProxySetting());
 // path, which sees "::ffff:1.2.3.4" on a dual-stack listener. Before v3.42.0
 // those two never compared equal and bans silently only half-applied.
 const _clientIp = require('./src/clientIp');
-let _ipBanCache = { set: new Set(), cidrs: [], expires: 0 };
+let _ipBanCache = { set: new Set(), accounts: new Set(), cidrs: [], expires: 0 };
+// Only an address banned along with an account is in accounts. Its owner may
+// still open the page about their ban.
+function _ipBanSets(rows) {
+  const set = new Set(), accounts = new Set(), cidrs = [];
+  for (const { ip, user_id: userId } of rows) {
+    if (!ip) continue;
+    if (ip.includes('/')) { cidrs.push(ip); continue; }
+    set.add(_clientIp.normalizeIp(ip));
+    if (userId) accounts.add(_clientIp.normalizeIp(ip));
+  }
+  return { set, accounts, cidrs, expires: Date.now() + 30000 };
+}
+// Keep the bans already known rather than dropping them all: an empty list
+// here would let every banned address back in until the next read. Try again
+// in a few seconds.
+function _keepIpBans(err) {
+  console.warn('[ip-bans] Could not read the ban list, keeping the last one:', err.code || err.message);
+  _ipBanCache = { ..._ipBanCache, expires: Date.now() + 5000 };
+}
 function _refreshIpBanCache() {
-  const current = require('./src/database').getDb();
-  if (current?.kind === 'postgres') return current.prepare('SELECT ip FROM ip_bans').all().then(rows => {
-    const set = new Set(), cidrs = [];
-    for (const row of rows) {
-      if (!row.ip) continue;
-      if (row.ip.includes('/')) cidrs.push(row.ip);
-      else set.add(_clientIp.normalizeIp(row.ip));
-    }
-    _ipBanCache = { set, cidrs, expires: Date.now() + 30000 };
-  }).catch(err => {
-    console.warn('[ip-bans] Could not read the ban list, keeping the last one:', err.code || err.message);
-    _ipBanCache = { ..._ipBanCache, expires: Date.now() + 5000 };
-  });
+  const sql = 'SELECT ip, user_id FROM active_ip_bans';
   try {
-    const { getDb } = require('./src/database');
-    const rows = getDb().prepare('SELECT ip FROM ip_bans').all();
-    const set = new Set(), cidrs = [];
-    for (const r of rows) {
-      if (!r.ip) continue;
-      if (r.ip.includes('/')) cidrs.push(r.ip);
-      else set.add(_clientIp.normalizeIp(r.ip));
-    }
-    _ipBanCache = { set, cidrs, expires: Date.now() + 30000 };
+    const current = require('./src/database').getDb();
+    if (current?.kind === 'postgres') return current.prepare(sql).all().then(rows => { _ipBanCache = _ipBanSets(rows); }).catch(_keepIpBans);
+    _ipBanCache = _ipBanSets(current.prepare(sql).all());
   } catch (err) {
-    // Keep the bans already known rather than dropping them all: an empty
-    // list here would let every banned address back in until the next read.
-    // Try again in a few seconds.
-    console.warn('[ip-bans] Could not read the ban list, keeping the last one:', err.message);
-    _ipBanCache = { ..._ipBanCache, expires: Date.now() + 5000 };
+    _keepIpBans(err);
   }
 }
 function invalidateIpBanCache() { _ipBanCache.expires = 0; }
@@ -468,11 +468,24 @@ function isIpBanned(ip) {
   if (_ipBanCache.set.has(norm)) return true;
   return _ipBanCache.cidrs.some(c => _clientIp.ipMatches(norm, c));
 }
+// What the page about a ban needs (src/banPage.js), signing in included. The
+// routes there turn away anyone who isn't banned themselves (req.ipBanned).
+const BAN_PAGE = /^\/(?:|index\.html|manifest\.webmanifest|(?:css|js|fonts|locales|themes)\/.+|api\/(?:public-config|version|themes)|api\/auth\/(?:login|ban|ban-appeal|ban\/delete|oidc\/(?:start|callback)))$/i;
+function _ownersOnly(ip) {
+  const norm = _clientIp.normalizeIp(ip);
+  return _ipBanCache.accounts.has(norm) && !_ipBanCache.cidrs.some(c => _clientIp.ipMatches(norm, c));
+}
 app.use((req, res, next) => {
-  if (isIpBanned(req.ip)) {
-    return res.status(403).type('text/plain').send('Your IP has been banned from this server.');
+  if (!isIpBanned(req.ip)) return next();
+  if (_ownersOnly(req.ip)) {
+    if (BAN_PAGE.test(req.path)) {
+      req.ipBanned = true;
+      return next();
+    }
+    if (req.method === 'GET' && req.path === '/app') return res.redirect('/?banned=1');
+    if (req.path.startsWith('/api/')) return res.status(403).json({ error: 'Your IP has been banned from this server' });
   }
-  next();
+  res.status(403).type('text/plain').send('Your IP has been banned from this server.');
 });
 // Expose the invalidator on the app so socket handlers can poke it.
 app.set('invalidateIpBanCache', invalidateIpBanCache);
@@ -481,28 +494,19 @@ app.set('isIpBanned', isIpBanned);
 // ── Helper: verify admin from DB (don't trust JWT claims alone) ─────
 // JWT isAdmin may be stale if admin was demoted since token was issued.
 // Upload cap for one user: the server setting, or a higher one from a role
-// they hold (roles.max_upload_mb). Admins are checked against the setting.
-function uploadCapMb(user) {
-  const db = require('./src/database').getDb();
-  const base = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get()?.value, 10) || 25;
-  // The admin too: a server owner who lowers the setting for everyone and
-  // gives their own role a higher cap was held to the setting.
-  try {
-    const row = db.prepare(`
-      SELECT MAX(r.max_upload_mb) AS cap FROM roles r JOIN user_roles ur ON ur.role_id = r.id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL AND r.max_upload_mb IS NOT NULL
-    `).get(user.id);
-    return Math.max(base, parseInt(row?.cap, 10) || 0);
-  } catch { return base; }
-}
+// they hold (roles.max_upload_mb), admins included.
+const uploadCapMb = (user) => permissionsModule().getUserUploadMb(user.id);
 
 function verifyAdminFromDb(user) {
   if (!user) return false;
-  try {
-    const { getDb } = require('./src/database');
-    const row = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(user.id);
-    return !!(row && row.is_admin);
-  } catch { return false; }
+  try { return permissionsModule().isAdministrator(user.id); } catch { return false; }
+}
+
+// What reaches past the app itself (backups, which hold everyone's sign-in
+// data, and restarting or replacing the server) is the Owner's alone.
+function verifyOwnerFromDb(user) {
+  if (!user) return false;
+  try { return permissionsModule().isOwner(user.id); } catch { return false; }
 }
 
 // The permission check the rest of Haven uses (roles, the level thresholds
@@ -513,38 +517,16 @@ function permissionsModule() {
   return _permissions;
 }
 
-// For the HTTP routes. It used to look only at roles, so someone given a
-// permission through the level thresholds or on their own (which the app shows
-// as granted) was refused here, uploads included, and someone denied one on
-// their own was still let through by a role.
+// For the HTTP routes. They aren't tied to one channel, so what counts is what
+// someone may do server-wide.
 function userHasPermission(userId, permission) {
   if (!userId) return false;
-  try {
-    const { getDb } = require('./src/database');
-    const db = getDb();
-    const isAdmin = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if (isAdmin && isAdmin.is_admin) return true;
-    // A server-wide setting on the person decides first, allow or deny. The
-    // table is created at startup; if this read fails, the outer catch denies
-    // rather than skipping a personal deny and letting a role allow it.
-    const own = db.prepare(`
-      SELECT allowed FROM user_role_perms
-      WHERE user_id = ? AND permission = ? AND channel_id IS NULL
-      ORDER BY allowed ASC LIMIT 1
-    `).get(userId, permission);
-    if (own) return own.allowed === 1;
-    if (permissionsModule().userHasPermission(userId, permission)) return true;
-    // These routes aren't tied to one channel, so a role held in any channel
-    // still counts, as it always has here.
-    const row = db.prepare(`
-      SELECT 1 FROM role_permissions rp
-      JOIN roles r ON rp.role_id = r.id
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND rp.permission = ? AND rp.allowed = 1
-      LIMIT 1
-    `).get(userId, permission);
-    return !!row;
-  } catch { return false; }
+  try { return permissionsModule().userHasPermission(userId, permission); } catch { return false; }
+}
+// Allowed server-wide or in some channel. Where a file may go is asked when it
+// is posted (socketHandlers/messages.js).
+function mayUploadSomewhere(userId) {
+  try { return permissionsModule().getUserPermissions(userId).includes('upload_files'); } catch { return false; }
 }
 
 // ── Referrer-Policy (admin-configurable) ─────────────────
@@ -664,6 +646,7 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '128kb' }));
 app.use(express.urlencoded({ extended: false, limit: '128kb' }));
 require('./src/db/postgres/http').installPostgresPreviewHttp(app);
+app.use(viewAs.forRequests(() => app.get('io'), (req) => (req.postgresUser || verifyToken(req.headers.authorization?.split(' ')[1]))?.id));
 
 // ── Self-hosted fonts (long-lived cache) ─────────────────
 // Fonts never change for a given filename, so let clients cache them for a
@@ -823,10 +806,10 @@ function cappedUpload(options) {
       const capMb = uploadCapMbFor(req);
       // Text fields are held in memory, and busboy allows any number of them
       // by default; a handful of short ones is all any upload form sends.
-      multer({ ...options, limits: { fileSize: capMb * 1024 * 1024 + 1, fields: 20, fieldSize: 16 * 1024 } }).single(field)(req, res, (err) => {
+      multer({ ...options, limits: { fileSize: capMb * 1024 * 1024 + 1, fields: 20, fieldSize: 16 * 1024 } }).single(field)(req, res, viewAs.keep((err) => {
         if (err && err.code === 'LIMIT_FILE_SIZE') err.message = `File too large (max ${capMb} MB)`;
         next(err);
-      });
+      }));
     }
   };
 }
@@ -878,7 +861,7 @@ const { createConnectRoutes, baseUrl } = require('./src/connectRoutes');
 app.use('/connect', createConnectRoutes(() => activityRef.engine));
 
 // ── Plugin & theme update endpoints (src/routes/extensionUpdates.js) ──
-require('./src/routes/extensionUpdates')({ app, verifyToken, verifyAdminFromDb, extensionUpdater, late });
+require('./src/routes/extensionUpdates')({ app, verifyToken, verifyOwnerFromDb, extensionUpdater, late });
 
 // ── Push notification VAPID public key endpoint ──────────
 app.get('/api/push/vapid-key', (req, res) => {
@@ -893,7 +876,7 @@ app.post('/api/push/subscribe', express.json(), async (req, res) => {
   // A banned account gets no new place to be notified. If the ban cannot be
   // checked, refuse rather than sign the device up.
   try {
-    if (require('./src/database').getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id)) return res.status(403).json({ error: 'Not allowed' });
+    if (require('./src/database').getDb().prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id)) return res.status(403).json({ error: 'Not allowed' });
   } catch (err) {
     console.warn('[push] could not check the ban list, refusing the subscription:', err.message);
     return res.status(500).json({ error: 'Could not save the subscription' });
@@ -976,7 +959,7 @@ app.get('/api/ice-servers', (req, res) => {
   // TURN credentials relay traffic through the admin's server; a banned
   // account gets none.
   try {
-    if (require('./src/database').getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id)) {
+    if (require('./src/database').getDb().prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
   } catch (err) {
@@ -1366,7 +1349,7 @@ function uploadLimiter(req, res, next) {
 setInterval(() => { const now = Date.now(); for (const [ip, t] of uploadLimitStore) { const f = t.filter(x => now - x < 60000); if (!f.length) uploadLimitStore.delete(ip); else uploadLimitStore.set(ip, f); } }, 5 * 60 * 1000);
 
 // ── Image and file uploads, and Flash ROMs: src/routes/uploads.js ──
-require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, userHasPermission, upload, fileUpload, uploadLimiter });
+require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, verifyOwnerFromDb, userHasPermission, mayUploadSomewhere, upload, fileUpload, uploadLimiter });
 
 // (duplicate avatar handler removed; handled above at /api/upload-avatar)
 
@@ -1512,7 +1495,7 @@ app.post('/api/upload-role-icon', uploadLimiter, uploadDiskGuard, (req, res) => 
 });
 
 // ── Backup download and restore (admin only): src/routes/backup.js ──
-const { buildBackupFile } = require('./src/routes/backup')({ app, verifyAdminFromDb, late });
+const { buildBackupFile } = require('./src/routes/backup')({ app, verifyOwnerFromDb, late });
 
 // ── Server banner upload (admin only, image only, max 4 MB) ──
 app.post('/api/upload-server-banner', uploadLimiter, uploadDiskGuard, (req, res) => {
@@ -1642,7 +1625,7 @@ function findWebhook(token) {
   if (!token || typeof token !== 'string' || token.length !== 64) return null;
   const db = require('./src/database').getDb();
   const row = db.prepare(
-    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
+    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
   ).get(token) || null;
   // The token stops working once its maker can no longer open the channel
   // (src/botAccess.js).
@@ -2367,47 +2350,75 @@ const modLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, message: { error: '
 // must be held server-wide (a role held in one channel does not count; the
 // helper above counts it), the caller must not be banned, and the target must
 // rank below the caller. These routes skipped the rank checks, so a Mod, or
-// anyone who had created a channel, could mute or kick an admin.
+// anyone who had created a channel, could mute or remove an admin.
 function getModUser(req, permission) {
   const token = req.headers.authorization?.split(' ')[1];
   const user = token ? verifyToken(token) : null;
   if (!user) return { error: 'Unauthorized', status: 401 };
   const { getDb } = require('./src/database');
-  if (getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id)) {
+  if (getDb().prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id)) {
     return { error: 'Insufficient permissions', status: 403 };
   }
   const isAdmin = verifyAdminFromDb(user);
-  if (!isAdmin && !(socketRuntime && socketRuntime.userHasPermission(user.id, permission))) {
+  if (permission && !isAdmin && !socketRuntime?.userHasPermission(user.id, permission)) {
     return { error: 'Insufficient permissions', status: 403 };
   }
-  return { user, isAdmin };
+  return { user, isAdmin, isOwner: verifyOwnerFromDb(user) };
 }
 
-function modOutranks(auth, targetId) {
-  if (!auth || !auth.user || targetId === auth.user.id) return false;
+const modOutranks = (auth, targetId) => !!auth?.user && targetId !== auth.user.id && !!socketRuntime?.outranks(auth.user.id, targetId);
+// Undoing a ban or mute: one placed by someone of equal or higher rank stands.
+const modMayUndo = (auth, placedBy) => !!auth?.user && !!socketRuntime?.mayUndo(auth.user.id, placedBy);
+
+// Bans over HTTP, for these routes and for bots. How long is `duration` in
+// minutes or `endsAt` as an ISO date; without either the ban has no end.
+function httpBan(auth, body, res) {
+  const { userId, reason } = body;
+  if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
   const { getDb } = require('./src/database');
-  const target = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(targetId);
-  if (target && target.is_admin) return false;
-  if (auth.isAdmin) return true;
-  if (!socketRuntime) return false;
-  return socketRuntime.getUserEffectiveLevel(targetId) < socketRuntime.getUserEffectiveLevel(auth.user.id);
+  const db = getDb();
+  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  if (socketRuntime?.isOwner(userId)) return res.status(403).json({ error: 'Cannot ban the Owner' });
+  if (!modOutranks(auth, userId)) {
+    return res.status(403).json({ error: auth.bot ? BOT_RANK_DENIED : 'You can only ban people ranked below you' });
+  }
+  // Banning again takes over the ban, and with it who may lift it.
+  const priorBan = bans.banOf(db, userId);
+  if (priorBan && !modMayUndo(auth, priorBan.banned_by)) return res.status(403).json({ error: 'That ban was placed by someone of equal or higher rank' });
+  const end = bans.readEnd(body);
+  if (end.error) return res.status(400).json({ error: end.error });
+  if (!socketRuntime) return res.status(503).json({ error: 'The server is still starting' });
+
+  const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
+  try {
+    socketRuntime.banMember({ userId, by: auth.user.id, reason: safeReason, endsAt: end.endsAt });
+  } catch (err) {
+    console.error('HTTP ban failed:', err.message);
+    return res.status(500).json({ error: 'Failed to ban user' });
+  }
+  const endsAt = end.endsAt && end.endsAt.replace(' ', 'T') + 'Z';
+  httpModAudit(auth, 'user_ban', userId, target.username, { reason: safeReason, endsAt, durationMinutes: end.minutes });
+  res.json({ success: true, message: `Banned ${target.username}`, endsAt });
 }
 
-// Undoing a ban or mute: an admin's stands, as does one placed by someone of
-// equal or higher rank.
-function modMayUndo(auth, placedBy) {
-  if (!auth || !auth.user) return false;
-  if (auth.isAdmin || !placedBy || placedBy === auth.user.id) return true;
+function httpUnban(auth, { userId }, res) {
+  if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
   const { getDb } = require('./src/database');
-  const placer = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(placedBy);
-  if (placer && placer.is_admin) return false;
-  if (!socketRuntime) return false;
-  return socketRuntime.getUserEffectiveLevel(placedBy) < socketRuntime.getUserEffectiveLevel(auth.user.id);
+  const db = getDb();
+  const existingBan = bans.banOf(db, userId);
+  if (existingBan && !modMayUndo(auth, existingBan.banned_by)) {
+    return res.status(403).json({ error: 'You can\'t undo a ban placed by someone of equal or higher rank' });
+  }
+  if (transactionSteps(db, tx => bans.lift(tx, userId))) invalidateIpBanCache();
+  const target = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
+  if (existingBan) httpModAudit(auth, 'user_unban', userId, target ? target.username : null, null);
+  res.json({ success: true, message: `Unbanned ${target ? target.username : 'user'}` });
 }
 
-// POST /api/moderation/kick
+// POST /api/moderation/kick: takes someone out of a channel
 app.post('/api/moderation/kick', modLimiter, express.json({ limit: '16kb' }), (req, res) => {
-  const auth = getModUser(req, 'kick_user');
+  const auth = getModUser(req);
   if (auth.error) return res.status(auth.status).json({ error: auth.error });
 
   const { getDb } = require('./src/database');
@@ -2416,23 +2427,22 @@ app.post('/api/moderation/kick', modLimiter, express.json({ limit: '16kb' }), (r
   if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
   if (!channelCode || typeof channelCode !== 'string') return res.status(400).json({ error: 'channelCode required' });
 
-  const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
+  const channel = db.prepare('SELECT id, name FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
   if (!channel) return res.status(404).json({ error: 'Channel not found' });
 
+  if (!socketRuntime) return res.status(503).json({ error: 'The server is still starting' });
+  // As in the app: whoever may remove people there, from a channel they can open.
+  if (!socketRuntime.mayRemoveFrom({ id: auth.user.id, isAdmin: auth.isAdmin }, channel)) {
+    return res.status(403).json({ error: 'You do not have permission to remove people from this channel' });
+  }
   const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  if (!modOutranks(auth, userId)) return res.status(403).json({ error: 'You can only kick people ranked below you' });
-  // As in the app: a moderator kicks only from a channel they are in.
-  if (!socketRuntime) return res.status(503).json({ error: 'The server is still starting' });
-  if (!auth.isAdmin && (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, auth.user.id)
-      || !socketRuntime.roleGateAllows(auth.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id)))) {
-    return res.status(403).json({ error: 'You can only kick from a channel you are in' });
-  }
-  httpModAudit(auth, 'user_kick', userId, target.username, { channel: channelCode });
+  if (!modOutranks(auth, userId)) return res.status(403).json({ error: 'You can only remove people ranked below you' });
+  httpModAudit(auth, 'user_kick', userId, target.username, { channel: channel.name, channelId: channel.id });
 
   socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
 
-  res.json({ success: true, message: `Kicked ${target.username}` });
+  res.json({ success: true, message: `Removed ${target.username}` });
 });
 
 // POST /api/moderation/ban
@@ -2440,58 +2450,14 @@ app.post('/api/moderation/ban', modLimiter, express.json({ limit: '16kb' }), (re
   const auth = getModUser(req, 'ban_user');
   if (auth.error) return res.status(auth.status).json({ error: auth.error });
 
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const { userId, reason } = req.body;
-  if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
-
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
-  if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot ban an admin' });
-  if (!modOutranks(auth, userId)) return res.status(403).json({ error: 'You can only ban people ranked below you' });
-  // Banning again takes over the ban, and with it who may lift it.
-  const priorBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(userId);
-  if (priorBan && !modMayUndo(auth, priorBan.banned_by)) return res.status(403).json({ error: 'That ban was placed by an admin or by someone of equal or higher rank' });
-
-  const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
-  httpModAudit(auth, 'user_ban', userId, target.username, { reason: safeReason });
-
-  try {
-    db.prepare('INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)').run(userId, auth.user.id, safeReason);
-  } catch (err) {
-    return res.status(500).json({ error: 'Failed to ban user' });
-  }
-
-  if (io) {
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        s.emit('banned', { reason: safeReason });
-        s.disconnect(true);
-      }
-    }
-  }
-
-  res.json({ success: true, message: `Banned ${target.username}` });
+  httpBan(auth, req.body, res);
 });
 
 // POST /api/moderation/unban
 app.post('/api/moderation/unban', modLimiter, express.json({ limit: '16kb' }), (req, res) => {
   const auth = getModUser(req, 'ban_user');
   if (auth.error) return res.status(auth.status).json({ error: auth.error });
-
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const { userId } = req.body;
-  if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
-  const existingBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(userId);
-  if (existingBan && !modMayUndo(auth, existingBan.banned_by)) {
-    return res.status(403).json({ error: 'You can\'t undo a ban placed by an admin or by someone of equal or higher rank' });
-  }
-
-  db.prepare('DELETE FROM bans WHERE user_id = ?').run(userId);
-  const target = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
-  if (existingBan) httpModAudit(auth, 'user_unban', userId, target ? target.username : null, null);
-  res.json({ success: true, message: `Unbanned ${target ? target.username : 'user'}` });
+  httpUnban(auth, req.body, res);
 });
 
 // POST /api/moderation/mute
@@ -2509,7 +2475,7 @@ app.post('/api/moderation/mute', modLimiter, express.json({ limit: '16kb' }), (r
   if (!modOutranks(auth, userId)) return res.status(403).json({ error: 'You can only mute people ranked below you' });
   // A new timeout replaces the old one, and with it who may lift it.
   for (const { muted_by: by } of db.prepare("SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > datetime('now')").all(userId)) {
-    if (!modMayUndo(auth, by)) return res.status(403).json({ error: 'That timeout was given by an admin or by someone of equal or higher rank' });
+    if (!modMayUndo(auth, by)) return res.status(403).json({ error: 'That timeout was given by someone of equal or higher rank' });
   }
   httpModAudit(auth, 'user_mute', userId, target.username, { duration });
 
@@ -2542,9 +2508,9 @@ app.post('/api/moderation/unmute', modLimiter, express.json({ limit: '16kb' }), 
   const db = getDb();
   const { userId } = req.body;
   if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
-  if (!auth.isAdmin && userId === auth.user.id) return res.status(403).json({ error: 'You can\'t unmute yourself' });
+  if (!auth.isOwner && userId === auth.user.id) return res.status(403).json({ error: 'You can\'t unmute yourself' });
   for (const { muted_by: by } of db.prepare("SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > datetime('now')").all(userId)) {
-    if (!modMayUndo(auth, by)) return res.status(403).json({ error: 'You can\'t undo a mute placed by an admin or by someone of equal or higher rank' });
+    if (!modMayUndo(auth, by)) return res.status(403).json({ error: 'You can\'t undo a mute placed by someone of equal or higher rank' });
   }
 
   db.prepare('DELETE FROM mutes WHERE user_id = ?').run(userId);
@@ -2559,11 +2525,11 @@ app.get('/api/moderation/bans', modLimiter, (req, res) => {
   if (auth.error) return res.status(auth.status).json({ error: auth.error });
 
   const { getDb } = require('./src/database');
-  const bans = getDb().prepare(`
-    SELECT b.id, b.user_id, COALESCE(u.display_name, u.username) as username, b.reason, b.created_at
-    FROM bans b JOIN users u ON b.user_id = u.id ORDER BY b.created_at DESC
+  const list = getDb().prepare(`
+    SELECT b.id, b.user_id, COALESCE(u.display_name, u.username) as username, b.reason, b.created_at, b.ends_at
+    FROM active_bans b JOIN users u ON b.user_id = u.id ORDER BY b.created_at DESC
   `).all();
-  res.json({ bans });
+  res.json({ bans: list });
 });
 
 // GET /api/moderation/mutes: list active mutes
@@ -2580,7 +2546,7 @@ app.get('/api/moderation/mutes', modLimiter, (req, res) => {
 });
 const automod = require('./src/routes/automodRelay')({
   app, getModUser, verifyToken, rateLimit,
-  isBanned: (userId) => !!require('./src/database').getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(userId),
+  isBanned: (userId) => bans.isBanned(require('./src/database').getDb(), userId),
 });
 
 
@@ -2594,7 +2560,7 @@ function getWebhookByToken(token) {
   const { getDb } = require('./src/database');
   const row = getDb().prepare(`
     SELECT w.id, w.name, w.channel_id, w.callback_url, w.can_moderate,
-           w.can_use_voice, w.created_by, c.code AS channel_code, c.role_gate
+           w.can_use_voice, w.created_by, c.code AS channel_code
     FROM webhooks w
     LEFT JOIN channels c ON c.id = w.channel_id
     WHERE w.token = ? AND w.is_active = 1 AND COALESCE(c.is_dm, 0) = 0
@@ -2666,13 +2632,14 @@ function requireModBot(req, res) {
 // It also needs the creator to hold, today, the permission the route uses:
 // a bot keeps no power its maker has since lost.
 const BOT_MOD_DENIED = 'The person who made this bot no longer has this moderation permission';
-function botModAuth(webhook, permission, channelId = null) {
-  if (!webhook || !webhook.created_by || !permission) return null;
+const BOT_RANK_DENIED = 'This bot can only act on people ranked below the person who made it';
+function botModAuth(webhook, permission = null, channelId = null) {
+  if (!webhook || !webhook.created_by) return null;
   const { getDb } = require('./src/database');
-  const creator = getDb().prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(webhook.created_by);
+  const creator = getDb().prepare('SELECT id, username, display_name FROM users WHERE id = ?').get(webhook.created_by);
   if (!creator) return null;
-  if (!creator.is_admin && !(socketRuntime && socketRuntime.userHasPermission(creator.id, permission, channelId))) return null;
-  return { user: { id: creator.id, username: creator.username, displayName: creator.display_name || creator.username }, isAdmin: !!creator.is_admin, bot: webhook };
+  if (permission && !socketRuntime?.userHasPermission(creator.id, permission, channelId)) return null;
+  return { user: { id: creator.id, username: creator.username, displayName: creator.display_name || creator.username }, isOwner: socketRuntime.isOwner(creator.id), bot: webhook };
 }
 function httpModAudit(auth, action, targetId, targetName, details) {
   try {
@@ -2684,7 +2651,8 @@ function httpModAudit(auth, action, targetId, targetName, details) {
   } catch (err) { console.warn('[audit] HTTP moderation entry failed:', err.message); }
 }
 
-// POST /api/webhooks/:token/moderation/kick
+// POST /api/webhooks/:token/moderation/kick: out of the bot's channel, as long
+// as whoever made the bot may remove people there
 app.post('/api/webhooks/:token/moderation/kick', webhookLimiter, express.json({ limit: '16kb' }), (req, res) => {
   const webhook = requireModBot(req, res); if (!webhook) return;
   const { getDb } = require('./src/database');
@@ -2694,71 +2662,37 @@ app.post('/api/webhooks/:token/moderation/kick', webhookLimiter, express.json({ 
   if (!channelCode || typeof channelCode !== 'string') return res.status(400).json({ error: 'channelCode required' });
 
   // Only from the bot's own channel.
-  const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND id = ? AND is_dm = 0').get(channelCode, webhook.channel_id);
+  const channel = db.prepare('SELECT id, name FROM channels WHERE code = ? AND id = ? AND is_dm = 0').get(channelCode, webhook.channel_id);
   if (!channel) return res.status(404).json({ error: 'Channel not found' });
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
+  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot kick an admin' });
-  const botAuth = botModAuth(webhook, 'kick_user', channel.id);
-  if (!botAuth) return res.status(403).json({ error: BOT_MOD_DENIED });
-  if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: 'This bot can only act on people ranked below the person who made it' });
-  httpModAudit(botAuth, 'user_kick', userId, target.username, { channel: channelCode });
+  if (socketRuntime?.isOwner(userId)) return res.status(403).json({ error: 'Cannot remove the Owner' });
+  const botAuth = botModAuth(webhook);
+  if (!botAuth || !socketRuntime?.mayRemoveFrom({ id: botAuth.user.id, isAdmin: socketRuntime.isAdministrator(botAuth.user.id) }, channel)) {
+    return res.status(403).json({ error: BOT_MOD_DENIED });
+  }
+  if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: BOT_RANK_DENIED });
+  if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, userId)) return res.status(404).json({ error: 'User is not in this channel' });
+  httpModAudit(botAuth, 'user_kick', userId, target.username, { channel: channel.name, channelId: channel.id });
 
   socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
-  res.json({ success: true, message: `Kicked ${target.username}` });
+  res.json({ success: true, message: `Removed ${target.username}` });
 });
 
 // POST /api/webhooks/:token/moderation/ban
 app.post('/api/webhooks/:token/moderation/ban', webhookLimiter, express.json({ limit: '16kb' }), (req, res) => {
   const webhook = requireModBot(req, res); if (!webhook) return;
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const { userId, reason } = req.body || {};
-  if (!Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
-
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
-  if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot ban an admin' });
   const botAuth = botModAuth(webhook, 'ban_user');
   if (!botAuth) return res.status(403).json({ error: BOT_MOD_DENIED });
-  if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: 'This bot can only act on people ranked below the person who made it' });
-  const priorBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(userId);
-  if (priorBan && !modMayUndo(botAuth, priorBan.banned_by)) return res.status(403).json({ error: 'That ban was placed by someone of equal or higher rank' });
-
-  const safeReason = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
-  httpModAudit(botAuth, 'user_ban', userId, target.username, { reason: safeReason });
-  try {
-    db.prepare('INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)').run(userId, webhook.created_by || null, safeReason);
-  } catch {
-    return res.status(500).json({ error: 'Failed to ban user' });
-  }
-
-  if (io) {
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) { s.emit('banned', { reason: safeReason }); s.disconnect(true); }
-    }
-  }
-  res.json({ success: true, message: `Banned ${target.username}` });
+  httpBan(botAuth, req.body || {}, res);
 });
 
 // POST /api/webhooks/:token/moderation/unban
 app.post('/api/webhooks/:token/moderation/unban', webhookLimiter, express.json({ limit: '16kb' }), (req, res) => {
   const webhook = requireModBot(req, res); if (!webhook) return;
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const { userId } = req.body || {};
-  if (!Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
   const botAuth = botModAuth(webhook, 'ban_user');
   if (!botAuth) return res.status(403).json({ error: BOT_MOD_DENIED });
-  const existingBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(userId);
-  if (existingBan && !modMayUndo(botAuth, existingBan.banned_by)) {
-    return res.status(403).json({ error: 'You can\'t undo a ban placed by an admin or by someone of equal or higher rank' });
-  }
-  if (existingBan) httpModAudit(botAuth, 'user_unban', userId, null, null);
-
-  db.prepare('DELETE FROM bans WHERE user_id = ?').run(userId);
-  const target = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
-  res.json({ success: true, message: `Unbanned ${target ? target.username : 'user'}` });
+  httpUnban(botAuth, req.body || {}, res);
 });
 
 // POST /api/webhooks/:token/moderation/mute, body: { userId, duration (minutes), reason }
@@ -2769,12 +2703,12 @@ app.post('/api/webhooks/:token/moderation/mute', webhookLimiter, express.json({ 
   const { userId, duration, reason } = req.body || {};
   if (!Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
 
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
+  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot mute an admin' });
+  if (socketRuntime?.isOwner(userId)) return res.status(403).json({ error: 'Cannot mute the Owner' });
   const botAuth = botModAuth(webhook, 'mute_user');
   if (!botAuth) return res.status(403).json({ error: BOT_MOD_DENIED });
-  if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: 'This bot can only act on people ranked below the person who made it' });
+  if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: BOT_RANK_DENIED });
   for (const { muted_by: by } of db.prepare("SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > datetime('now')").all(userId)) {
     if (!modMayUndo(botAuth, by)) return res.status(403).json({ error: 'That timeout was given by someone of equal or higher rank' });
   }
@@ -2807,7 +2741,7 @@ app.post('/api/webhooks/:token/moderation/unmute', webhookLimiter, express.json(
   const botAuth = botModAuth(webhook, 'mute_user');
   if (!botAuth) return res.status(403).json({ error: BOT_MOD_DENIED });
   for (const { muted_by: by } of db.prepare("SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > datetime('now')").all(userId)) {
-    if (!modMayUndo(botAuth, by)) return res.status(403).json({ error: 'You can\'t undo a timeout given by an admin or by someone of equal or higher rank' });
+    if (!modMayUndo(botAuth, by)) return res.status(403).json({ error: 'You can\'t undo a timeout given by someone of equal or higher rank' });
   }
   httpModAudit(botAuth, 'user_unmute', userId, null, null);
 
@@ -2912,15 +2846,15 @@ app.get('/api/bot-commands', (req, res) => {
   const user = token ? verifyToken(token) : null;
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   const { getDb } = require('./src/database');
-  const isAdmin = verifyAdminFromDb(user);
+  const open = socketRuntime?.openChannels(user.id) || new Set();
   const rows = getDb().prepare(`
-    SELECT bc.command, bc.description, bc.subcommands_json, w.name as bot_name, c.code as channel_code, c.id AS channel_id, c.role_gate
+    SELECT bc.command, bc.description, bc.subcommands_json, w.name as bot_name, c.code as channel_code, c.id AS channel_id
     FROM bot_commands bc
     JOIN webhooks w ON bc.webhook_id = w.id
     JOIN channels c ON c.id = w.channel_id
     JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
     WHERE w.is_active = 1 AND ${CREATOR_NOT_BANNED_SQL}
-  `).all(user.id).filter(r => isAdmin || !socketRuntime || socketRuntime.roleGateAllows(user.id, { id: r.channel_id, role_gate: r.role_gate }));
+  `).all(user.id).filter(r => open.has(r.channel_id));
   const commands = [];
   for (const row of rows) {
     let subcommands = [];
@@ -2978,10 +2912,10 @@ const importUpload = multer({
 });
 
 // ── Discord import: src/routes/import.js ──
-require('./src/routes/import')({ uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload });
+require('./src/routes/import')({ uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload, late });
 
 // ── Server templates: src/routes/serverTemplate.js ──
-require('./src/routes/serverTemplate')({ app, verifyAdminFromDb, uploadLimiter, uploadDiskGuard, THEMES_DIR, late });
+require('./src/routes/serverTemplate')({ app, verifyOwnerFromDb, uploadLimiter, uploadDiskGuard, THEMES_DIR, late });
 
 // Create HTTP or HTTPS server
 let server;
@@ -3110,7 +3044,7 @@ if (process.env.ADMIN_RESET_PASSWORD) {
     const newHash = bcryptSync.hashSync(process.env.ADMIN_RESET_PASSWORD, 12);
     const newPwv = (db.prepare('SELECT password_version FROM users WHERE id = ?').get(adminUser.id)?.password_version || 1) + 1;
     db.prepare('UPDATE users SET password_hash = ?, password_version = ?, is_admin = 1 WHERE id = ?').run(newHash, newPwv, adminUser.id);
-    db.prepare('DELETE FROM bans WHERE user_id = ?').run(adminUser.id);
+    transactionSteps(db, tx => bans.lift(tx, adminUser.id));
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(adminUser.id);
     console.log(`🔑 Admin password reset for "${adminUser.username}" via ADMIN_RESET_PASSWORD`);
     // Remove the variable from .env so it doesn't re-run on next restart
@@ -3172,6 +3106,7 @@ socketRuntime = setupSocketHandlers(io, db, {
   // Keep the Referrer-Policy cache in sync when an admin changes it.
   onReferrerPolicyChange: (v) => { if (VALID_REFERRER_POLICIES.includes(v)) currentReferrerPolicy = v; }
 });
+app.set('accountDeletion', socketRuntime.accountDeletion);   // the page about a ban deletes accounts too
 activityRef.engine = socketRuntime.activity;
 automod.attachSweep(io);
 require('./src/httpAudit').setAuditSink(socketRuntime.logAudit);
@@ -3383,7 +3318,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 }
 
 // ── Auto-cleanup, auto-backup, dynamic DNS and updates: src/routes/maintenance.js ──
-if (!postgresPreview) require('./src/routes/maintenance')({ app, UPLOAD_PATH_RE, isSafeUploadRelPath, moveUploadToDeleted: storage.softDelete, verifyAdminFromDb, buildBackupFile, db, late });
+if (!postgresPreview) require('./src/routes/maintenance')({ app, UPLOAD_PATH_RE, isSafeUploadRelPath, moveUploadToDeleted: storage.softDelete, verifyAdminFromDb, verifyOwnerFromDb, buildBackupFile, db, late });
 // Files of deleted and edited messages for the Message Logs viewer.
 if (!postgresPreview) require('./src/routes/messageLogFiles')({ app, db, storage, userHasPermission });
 

@@ -289,22 +289,6 @@ _initServerBranding() {
       this._showToast(t('settings.admin.banner_default_saved'), 'success');
     });
   }
-
-  // Vanity code
-  document.getElementById('vanity-code-save-btn')?.addEventListener('click', () => {
-    const val = document.getElementById('vanity-code-input')?.value.trim() || '';
-    if (val && (val.length < 3 || val.length > 32 || !/^[a-zA-Z0-9_-]+$/.test(val))) {
-      return this._showToast(t('settings.admin.vanity_invalid'), 'error');
-    }
-    this.socket.emit('update-server-setting', { key: 'vanity_code', value: val });
-    this._showToast(t(val ? 'settings.admin.vanity_saved' : 'settings.admin.vanity_cleared'), 'success');
-  });
-
-  document.getElementById('vanity-code-clear-btn')?.addEventListener('click', () => {
-    document.getElementById('vanity-code-input').value = '';
-    this.socket.emit('update-server-setting', { key: 'vanity_code', value: '' });
-    this._showToast(t('settings.admin.vanity_cleared'), 'success');
-  });
 },
 
 };

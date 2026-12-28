@@ -1,43 +1,23 @@
 'use strict';
 
-// Exceptions for one person on the Permissions > Users tab. A box changed
-// there saves only that one permission: an override is kept only while it
-// says something the person's roles and level would not, so a permission
-// they get from another role is never frozen into an exception. "Reset to
-// roles" removes every server-wide exception for them.
-//
-// The older set-user-server-perms (roles.js) saved every box at once, which
-// turned whatever the person had from other roles into exceptions; it stays
-// for clients that still send it.
+// Exceptions for one person: a permission allowed or denied to them whatever
+// their roles say. Each stands on its own and belongs to the person, so it is
+// kept exactly as set and does not move when their roles change.
 
 const { isInt, VALID_ROLE_PERMS } = require('./helpers');
 
-const ADMIN_ONLY_PERMS = ['transfer_admin', 'manage_roles', 'manage_server', 'delete_channel', 'view_all_channels'];
-
 module.exports = function register(socket, ctx) {
-  const { db, userHasPermission, getUserGlobalPermissions, getUserEffectiveLevel, logAudit, permPanel } = ctx;
+  const { db, getUserGlobalPermissions, isOwner, outranks, logAudit, permPanel } = ctx;
   const audit = typeof logAudit === 'function' ? logAudit : () => {};
 
-  // Who may edit whom, the same rules as the rest of the panel. Returns an
-  // error string, or null when allowed.
+  // Who may edit whom: only people ranked below, whatever permissions either
+  // holds. Returns an error string, or null when allowed.
   const refuse = (userId) => {
-    if (!permPanel || !permPanel.canManagePermPanel(socket)) return 'Only admins can manage permissions';
+    if (!permPanel || !permPanel.canManagePermPanel(socket)) return 'You lack permission to manage roles';
     if (userId === socket.user.id) return 'You cannot change your own permissions here';
-    const target = db.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(userId);
-    if (!target) return 'User not found';
-    if (target.is_admin) return 'The host already has every permission';
-    if (!socket.user.isAdmin) {
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      if (getUserEffectiveLevel(userId) >= myLevel) return `You can only edit people below your level (${myLevel})`;
-    }
-    return null;
-  };
-
-  const canTouch = (perm) => {
-    if (socket.user.isAdmin) return true;
-    if (ADMIN_ONLY_PERMS.includes(perm)) return false;
-    const mine = new Set(getUserGlobalPermissions(socket.user.id));
-    return mine.has('*') || mine.has(perm);
+    if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return 'User not found';
+    if (isOwner(userId)) return 'The Owner already has every permission';
+    return outranks(socket.user.id, userId) ? null : 'You can only change people ranked below you';
   };
 
   const nameOf = (userId) => db.prepare('SELECT COALESCE(display_name, username) AS u FROM users WHERE id = ?').get(userId)?.u || null;
@@ -47,38 +27,30 @@ module.exports = function register(socket, ctx) {
     if (!socket.user || !data || typeof data !== 'object') return cb({ error: 'Invalid request' });
     const userId = isInt(data.userId) ? data.userId : null;
     const perm = typeof data.permission === 'string' ? data.permission : '';
-    if (!userId || !VALID_ROLE_PERMS.includes(perm) || typeof data.allowed !== 'boolean') return cb({ error: 'Invalid request' });
+    if (!userId || !VALID_ROLE_PERMS.includes(perm) || ![true, false, null].includes(data.allowed)) return cb({ error: 'Invalid request' });
     const why = refuse(userId);
     if (why) return cb({ error: why });
-    if (!canTouch(perm)) return cb({ error: 'You can only hand out permissions you have yourself' });
-
-    let role = permPanel.primaryServerRole(userId);
-    if (!role) {
-      const auto = db.prepare("SELECT * FROM roles WHERE auto_assign = 1 AND scope = 'server' LIMIT 1").get();
-      if (!auto) return cb({ error: 'This user has no role to attach permissions to' });
-      db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, ?)')
-        .run(userId, auto.id, socket.user.id);
-      role = auto;
+    if (!permPanel.mayHandOut()(perm)) return cb({ error: 'You can only hand out permissions you have yourself' });
+    const clash = data.allowed && permPanel.exceptionRefusal(userId, perm);
+    if (clash) return cb({ error: clash });
+    if (perm === 'administrator' && data.allowed) {
+      const who = db.prepare('SELECT is_bot, is_guest FROM users WHERE id = ?').get(userId);
+      if (who.is_bot || who.is_guest) return cb({ error: 'A bot or a guest cannot be an administrator' });
     }
 
     try {
-      const apply = db.transaction(() => {
-        // Clear any server-wide exception for this permission, see what the
-        // roles and level give without one, and keep an exception only if
-        // the wanted answer is different.
+      // null is neutral: back to what their roles say.
+      db.transaction(() => {
         db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND permission = ? AND channel_id IS NULL').run(userId, perm);
-        const fromRoles = userHasPermission(userId, perm);
-        if (fromRoles !== data.allowed) {
-          db.prepare('INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, ?, NULL, ?, ?)')
-            .run(userId, role.id, perm, data.allowed ? 1 : 0);
+        if (data.allowed !== null) {
+          db.prepare('INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, NULL, NULL, ?, ?)')
+            .run(userId, perm, data.allowed ? 1 : 0);
         }
-        return fromRoles !== data.allowed;
-      });
-      const isException = apply();
+      })();
       permPanel.refreshUserRoles(userId);
-      cb({ success: true, permissions: getUserGlobalPermissions(userId), exception: isException });
+      cb({ success: true, permissions: getUserGlobalPermissions(userId), exception: data.allowed !== null });
       audit({ actor: socket.user, action: 'user_perms_update', target_type: 'user', target_id: userId,
-        target_name: nameOf(userId), details: { permission: perm, allowed: data.allowed, exception: isException } });
+        target_name: nameOf(userId), details: { permission: perm, allowed: data.allowed, exception: data.allowed !== null } });
     } catch (err) {
       console.error('set-user-server-perm error:', err);
       cb({ error: 'Failed to update permissions' });
@@ -93,13 +65,14 @@ module.exports = function register(socket, ctx) {
     const why = refuse(userId);
     if (why) return cb({ error: why });
     try {
-      // Someone below the host only clears exceptions they could have set.
+      // Only exceptions they could have set themselves.
+      const mayGive = permPanel.mayHandOut();
       const rows = db.prepare('SELECT id, permission FROM user_role_perms WHERE user_id = ? AND channel_id IS NULL').all(userId);
       const del = db.prepare('DELETE FROM user_role_perms WHERE id = ?');
       let cleared = 0;
       db.transaction(() => {
         for (const r of rows) {
-          if (!canTouch(r.permission)) continue;
+          if (!mayGive(r.permission)) continue;
           del.run(r.id);
           cleared++;
         }

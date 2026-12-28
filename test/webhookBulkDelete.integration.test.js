@@ -66,13 +66,13 @@ function connectChannelSocket(baseUrl, token, channelCode) {
         return;
       }
       if (packet.startsWith('40')) {
-        ws.send(`42${JSON.stringify(['join-channel', { code: channelCode }])}`);
+        ws.send(`42${JSON.stringify(['enter-channel', { code: channelCode }])}`);
         return;
       }
       if (!packet.startsWith('42')) return;
       const [event, payload] = JSON.parse(packet.slice(2));
       pushEvent(event, payload);
-      if (event === 'channel-joined' && payload?.code === channelCode) {
+      if (event === 'online-users' && payload?.channelCode === channelCode) {
         clearTimeout(timer);
         resolve();
       }

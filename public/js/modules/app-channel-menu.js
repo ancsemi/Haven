@@ -1,31 +1,17 @@
-// Channel controls in the sidebar: join and create, the "..." context menu,
+// Channel controls in the sidebar: create, the "..." context menu,
 // the Channel Functions panel, the Organize modals,
 // sub-channels, renaming, and copying a channel link.
 
 export default {
 
-// "Add all members" shows for whoever the server lets use it: inviting
-// people, or managing the server (socketHandlers/channels.js).
-_syncAddAllMembersRow() {
-  const row = document.getElementById('new-channel-add-all-row');
-  if (!row) return;
+// The Invite button under the member list.
+_syncInviteButton() {
   const can = !!this.user?.isAdmin || this._hasGlobalPerm?.('invite_users') || this._hasGlobalPerm?.('manage_server');
-  row.style.display = can ? 'flex' : 'none';
-  if (!can) { const box = document.getElementById('new-channel-add-all'); if (box) box.checked = false; }
+  document.getElementById('sidebar-invite-panel').style.display = can ? 'block' : 'none';
 },
 
 _bindChannelMenu() {
-  // Join channel
-  const joinBtn = document.getElementById('join-channel-btn');
-  const codeInput = document.getElementById('channel-code-input');
-  joinBtn.addEventListener('click', () => {
-    const code = codeInput.value.trim();
-    if (code) { this.socket.emit('join-channel', { code }); codeInput.value = ''; }
-  });
-  codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') joinBtn.click(); });
-
   // Create channel (admin)
-  this._syncAddAllMembersRow();
   const createBtn = document.getElementById('create-channel-btn');
   const nameInput = document.getElementById('new-channel-name');
   if (createBtn) {
@@ -34,19 +20,16 @@ _bindChannelMenu() {
       const isPrivate = document.getElementById('new-channel-private')?.checked || false;
       const temporary = document.getElementById('new-channel-temporary')?.checked || false;
       const duration = parseInt(document.getElementById('new-channel-duration')?.value, 10) || 24;
-      const addAllMembers = document.getElementById('new-channel-add-all')?.checked || false;
       const isForum = document.getElementById('new-channel-forum')?.checked || false;
       const isCalendar = document.getElementById('new-channel-calendar')?.checked || false;
       if (name) {
-        this.socket.emit('create-channel', { name, isPrivate, temporary, duration, addAllMembers, isForum, isCalendar, ...this._channelTemplateExtras() });
+        this.socket.emit('create-channel', { name, isPrivate, temporary, duration, isForum, isCalendar, ...this._channelTemplateExtras() });
         this._resetChannelTemplate();
         nameInput.value = '';
         const pvt = document.getElementById('new-channel-private');
         if (pvt) pvt.checked = false;
         const tmp = document.getElementById('new-channel-temporary');
         if (tmp) tmp.checked = false;
-        const all = document.getElementById('new-channel-add-all');
-        if (all) all.checked = false;
         const cal = document.getElementById('new-channel-calendar');
         if (cal) cal.checked = false;
         const durRow = document.getElementById('temp-channel-duration-row');
@@ -70,29 +53,6 @@ _bindChannelMenu() {
       if (durRow) durRow.style.display = tempCheckbox.checked ? '' : 'none';
     });
   }
-
-  // Copy code
-  document.getElementById('copy-code-btn').addEventListener('click', () => {
-    if (this.currentChannel) {
-      const ch = this.channels.find(c => c.code === this.currentChannel);
-      const codeToCopy = ch && ch.display_code !== '••••••••' ? this.currentChannel : null;
-      if (codeToCopy) {
-        const onCopied = () => this._showToast(t('toasts.channel_code_copied'), 'success');
-        navigator.clipboard.writeText(codeToCopy).then(onCopied).catch(() => {
-          try {
-            const ta = document.createElement('textarea');
-            ta.value = codeToCopy;
-            ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-            document.body.appendChild(ta);
-            ta.focus(); ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            onCopied();
-          } catch { /* could not copy */ }
-        });
-      }
-    }
-  });
 
   // Delete channel
   // ── Channel context menu ("..." on hover) ──────────
@@ -386,57 +346,8 @@ _bindChannelMenu() {
       const newType = isAnnouncement ? 'default' : 'announcement';
       optimistic({ notification_type: newType });
       this.socket.emit('set-notification-type', { code, type: newType });
-    } else if (fn === 'role-gate') {
-      this._openRoleGateModal(code);
     } else if (fn === 'save-template') {
       this._saveChannelAsTemplate(code);
-    } else if (fn === 'default-role') {
-      // (#5389) Dropdown of available server roles. Selecting one fires
-      // set-channel-default-role; selecting "None" clears the default.
-      if (row.querySelector('.cfn-select')) return;
-      const badge = row.querySelector('.cfn-badge');
-      if (!badge) return;
-      // Lazy-fetch roles if we haven't yet (e.g. admin opened the panel
-      // before visiting the Roles page).
-      const _open = () => {
-        const roles = Array.isArray(this._allRoles) ? this._allRoles : [];
-        const select = document.createElement('select');
-        select.className = 'cfn-select cfn-input';
-        select.onclick = e2 => e2.stopPropagation();
-        const noneOpt = document.createElement('option');
-        noneOpt.value = ''; noneOpt.textContent = t('channel_functions.none');
-        select.appendChild(noneOpt);
-        for (const r of roles) {
-          const opt = document.createElement('option');
-          opt.value = String(r.id);
-          opt.textContent = r.name;
-          if (ch && r.id === ch.default_role_id) opt.selected = true;
-          select.appendChild(opt);
-        }
-        badge.replaceWith(select);
-        select.focus();
-        let committed = false;
-        const commit = () => {
-          if (committed) return;
-          committed = true;
-          const raw = select.value;
-          const roleId = raw ? parseInt(raw, 10) : null;
-          optimistic({ default_role_id: roleId });
-          this.socket.emit('set-channel-default-role', { code, roleId });
-        };
-        select.addEventListener('change', () => { commit(); select.blur(); });
-        select.addEventListener('blur', () => {
-          if (!committed) this._updateChannelFunctionsPanel(ch);
-        });
-      };
-      if (Array.isArray(this._allRoles) && this._allRoles.length) {
-        _open();
-      } else {
-        this.socket.emit('get-roles', {}, (res) => {
-          if (res && Array.isArray(res.roles)) this._allRoles = res.roles;
-          _open();
-        });
-      }
     } else if (fn === 'user-limit') {
       // If an input is already showing, don't open another
       if (row.querySelector('.cfn-input')) return;
@@ -800,26 +711,11 @@ _bindChannelMenu() {
     this._closeChannelCtxMenu();
     this._openWebhookModal(code);
   });
-  // Channel Roles management
-  document.querySelector('[data-action="channel-roles"]')?.addEventListener('click', () => {
+  document.querySelector('[data-action="channel-permissions"]')?.addEventListener('click', () => {
     const code = this._ctxMenuChannel;
     if (!code) return;
     this._closeChannelCtxMenu();
-    this._openChannelRolesModal(code);
-  });
-  document.getElementById('channel-roles-done-btn')?.addEventListener('click', () => {
-    document.getElementById('channel-roles-modal').style.display = 'none';
-  });
-  document.getElementById('channel-roles-modal')?.addEventListener('click', (e) => {
-    if (e.target.id === 'channel-roles-modal') {
-      document.getElementById('channel-roles-modal').style.display = 'none';
-    }
-  });
-  document.getElementById('channel-roles-assign-btn')?.addEventListener('click', () => {
-    this._assignChannelRole();
-  });
-  document.getElementById('channel-roles-create-btn')?.addEventListener('click', () => {
-    this._createChannelRole();
+    this._openChannelPermissions(code);
   });
   document.getElementById('webhook-create-btn')?.addEventListener('click', () => {
     const name = document.getElementById('webhook-name-input').value.trim();
@@ -929,7 +825,7 @@ _canShareChannelLink(code) {
   const ch = (this.channels || []).find(c => c.code === code);
   if (!ch) return false;
   if (ch.is_dm) return false;
-  return !(ch.is_private || ch.code_visibility === 'private');
+  return !ch.is_private;
 },
 
 /** Copy a Haven-style deep link to a channel (and optionally a message) to the clipboard. */

@@ -15,6 +15,7 @@ const test = require('node:test');
 const Database = require('better-sqlite3');
 const parts = require('../src/botComponents');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const button = (custom_id, extra = {}) => ({ type: 2, style: 1, label: custom_id, custom_id, ...extra });
 const row = (...components) => ({ type: 1, components });
@@ -273,7 +274,7 @@ test('a click reaches the bot, signed, and the bot can change the message', asyn
   const list = h.next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'bots'));
   A.emit('create-channel', { name: 'bots' });
   const code = (await list).find((c) => c.name === 'bots').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   B.emit('enter-channel', { code });
   await wait(200);
@@ -382,7 +383,7 @@ test('a click reaches the bot, signed, and the bot can change the message', asyn
   // are not already near the limit like Bob's.
   const carol = await h.register('carol');
   const C = await h.connect(carol.token);
-  C.emit('join-channel', { code });
+  joinChannel(A, C, code);
   await wait(300);
   const seen = [];
   const spy = (d) => seen.push(d);

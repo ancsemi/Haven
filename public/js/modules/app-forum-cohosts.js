@@ -26,6 +26,9 @@ _forumIsCohost(msg) {
   return !!(this.user && msg && Array.isArray(msg.cohosts) && msg.cohosts.some(h => h.id === this.user.id));
 },
 
+// A co-host edits as the author does, so it takes the same permission.
+_forumMayCohost(msg) { return this._forumIsCohost(msg) && this._canEditMessage(true); },
+
 // " with Ann, Bob" after the author's name.
 _forumCohostsHtml(msg) {
   const names = (msg.cohosts || []).filter(h => h.credited).map(h => h.name);

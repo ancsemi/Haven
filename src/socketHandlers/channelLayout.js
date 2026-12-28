@@ -9,14 +9,17 @@
 // transaction. If any single change is not allowed, nothing is written.
 
 const { normalizeCategory } = require('../db/channelSettings');
+const { ownList } = require('../accessLists');
+const { syncSteps } = require('../channelMembership');
+const { runSync } = require('../db/transactionSteps');
 
 const CODE_RE = /^[a-f0-9]{8}$/i;
 const MAX_CHANGES = 500;
 
 module.exports = function register(socket, ctx) {
-  const { db, userHasPermission, broadcastChannelLists, logAudit } = ctx;
+  const { db, userHasPermission, broadcastChannelLists, logAudit, follow } = ctx;
   const user = socket.user;
-  const has = (perm, channelId = null) => user.isAdmin || userHasPermission(user.id, perm, channelId);
+  const has = (perm, channelId = null) => userHasPermission(user.id, perm, channelId);
 
   // canOrganize means the same as in channelSettings.js.
   const canOrganize = (parentId) =>
@@ -24,7 +27,7 @@ module.exports = function register(socket, ctx) {
     (!!parentId && userHasPermission(user.id, 'manage_sub_channels', parentId)) ||
     userHasPermission(user.id, 'create_channel', parentId || null);
   const canManageSubsScoped = (parentId) =>
-    !parentId || user.isAdmin || userHasPermission(user.id, 'manage_sub_channels', parentId);
+    !parentId || userHasPermission(user.id, 'manage_sub_channels', parentId);
   const isMember = (channelId) =>
     user.isAdmin || !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, user.id);
 
@@ -48,12 +51,13 @@ module.exports = function register(socket, ctx) {
         if (!CODE_RE.test(code) || seen.has(code)) return reply({ error: 'Invalid change' });
         seen.add(code);
         const row = byCode.get(code);
-        if (!row) return reply({ error: 'Channel not found' });
+        // One they are not in is answered like one that does not exist.
+        if (!row || !isMember(row.id)) return reply({ error: 'Channel not found' });
         let parentId = row.parent_channel_id || null;
         if (c.parentCode === null) parentId = null;
         else if (typeof c.parentCode === 'string') {
           const parent = byCode.get(c.parentCode.trim());
-          if (!parent) return reply({ error: 'Parent channel not found' });
+          if (!parent || !isMember(parent.id)) return reply({ error: 'Parent channel not found' });
           parentId = parent.id;
         }
         const position = c.position === undefined ? null : c.position;
@@ -68,7 +72,6 @@ module.exports = function register(socket, ctx) {
       const refuse = (row, why) => reply({ error: `"${row.name}": ${why}` });
       for (const p of planned) {
         const { row, parentId } = p;
-        if (!isMember(row.id)) return refuse(row, "you don't have access to this channel");
         const moving = parentId !== (row.parent_channel_id || null);
         if (moving) {
           if (parentId !== null) {
@@ -78,7 +81,6 @@ module.exports = function register(socket, ctx) {
             if ([...finalParent].some(([id, pid]) => pid === row.id && id !== row.id)) {
               return refuse(row, 'it has sub-channels, so it cannot become one');
             }
-            if (!isMember(parentId)) return refuse(row, `you don't have access to "${parent.name}"`);
           }
           // Promoting, or taking a top-level channel under a parent, changes
           // the server's structure (create_channel). Both parents involved
@@ -100,6 +102,7 @@ module.exports = function register(socket, ctx) {
         }
       }
 
+      const members = [];
       const apply = db.transaction(() => {
         const update = db.prepare('UPDATE channels SET parent_channel_id = ?, position = ?, category = ? WHERE id = ?');
         for (const p of planned) {
@@ -119,10 +122,14 @@ module.exports = function register(socket, ctx) {
           let category = row.category;
           if (p.hasCategory) category = normalizeCategory(db, p.category, row.id);
           else if (moving) category = null;
+          // It keeps the permissions it had, so moving it opens it to nobody.
+          if (moving) runSync(ownList(db, row.id));
           update.run(parentId, position, category, row.id);
+          if (moving) members.push(...runSync(syncSteps(db, { channelId: row.id })));
         }
       });
       apply();
+      follow(members);
 
       if (typeof logAudit === 'function') {
         logAudit({

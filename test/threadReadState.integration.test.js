@@ -12,6 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3509, 'thread-read-state');
 
@@ -26,9 +27,9 @@ test('read state answers how far a thread was read, and other devices hear about
   const B = await h.connect(bob.token);
 
   const made = h.next(desk, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'talk'));
-  desk.emit('create-channel', { name: 'talk' });
+  desk.emit('create-channel', { name: 'talk', isPrivate: true });
   const talk = (await made).find((c) => c.name === 'talk');
-  B.emit('join-channel', { code: talk.code });
+  joinChannel(desk, B, talk.code);
   await wait(300);
   for (const s of [desk, B]) s.emit('enter-channel', { code: talk.code });
   await wait(200);

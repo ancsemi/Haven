@@ -77,7 +77,7 @@ _initChannelManager() {
 // Who gets the window: anyone who may change the layout of at least part of
 // the server. The server still checks every change on Save.
 _canUseChannelManager() {
-  if (this.user?.isAdmin || this._hasPerm('create_channel')) return true;
+  if (this._hasGlobalPerm('create_channel')) return true;
   return (this.channels || []).some(c => !c.is_dm && c.canManageSubs);
 },
 
@@ -96,7 +96,7 @@ _closeChannelSettingsGroup(menu) {
 
 _openChannelManager(focusCode) {
   const isAdmin = !!this.user?.isAdmin;
-  const canTop = isAdmin || this._hasPerm('create_channel');
+  const canTop = this._hasGlobalPerm('create_channel');
   const list = (this.channels || []).filter(c => !c.is_dm);
   const codeOf = new Map(list.map(c => [c.id, c.code]));
   const rows = new Map();
@@ -165,7 +165,7 @@ _cmRender() {
   // Destinations: top level, and each top-level channel this person may add
   // sub-channels to.
   const move = document.getElementById('cm-move');
-  const canTop = this.user?.isAdmin || this._hasPerm('create_channel');
+  const canTop = this._hasGlobalPerm('create_channel');
   const targets = [...cm.rows.values()].filter(r => !r.parentCode && r.canTakeSubs)
     .sort((a, b) => (a.pos - b.pos) || a.name.localeCompare(b.name));
   move.innerHTML = `<option value="">${esc(t('channel_manager.move_to'))}</option>`

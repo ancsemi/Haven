@@ -12,7 +12,7 @@
 //   reorder-channels       { order: [{ code, position }] }
 //
 // Changing a channel takes more than a server-wide permission: anyone but an
-// admin must also be in it, through its role gate.
+// admin must also be able to open it.
 
 const { CHANNEL_NAME_RE } = require('./helpers');
 const { canReach } = require('./channelAccess');
@@ -34,9 +34,9 @@ function* canOrganize(user, perms, parentId) {
     (yield perms.userHasPermission(user.id, 'create_channel', parentId || null));
 }
 
-function* canChangeSettings(tx, user, perms, room) {
+function* canChangeSettings(user, perms, room) {
   return user.isAdmin || ((yield perms.userHasPermission(user.id, 'manage_channel_settings', room.id)) &&
-    (yield* canReach(tx, user, perms, room)));
+    (yield* canReach(user, perms, room)));
 }
 
 // Returns changeRoom(code, failure, update), which runs `update` on a locked
@@ -96,9 +96,9 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!CHANNEL_NAME_RE.test(name)) return tell('Channel name contains invalid characters');
     return changeRoom(code, 'Failed to rename channel', function* (tx, room, perms) {
       const user = socket.user;
-      if (!(yield* canReach(tx, user, perms, room))) return refuse('Channel not found');
+      if (!(yield* canReach(user, perms, room))) return refuse('Channel not found');
       const permission = room.parent_channel_id ? 'rename_sub_channel' : 'rename_channel';
-      if (!user.isAdmin && !(yield perms.userHasPermission(user.id, permission, room.parent_channel_id || room.id))) {
+      if (!(yield perms.userHasPermission(user.id, permission, room.parent_channel_id || room.id))) {
         return refuse('You don\'t have permission to rename channels');
       }
       yield renameRoom(tx, room, name);
@@ -114,8 +114,8 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!code) return;
     return changeRoom(code, 'Failed to update topic', function* (tx, room, perms) {
       const user = socket.user;
-      if (!(yield* canReach(tx, user, perms, room))) return refuse('Channel not found');
-      if (!user.isAdmin && !(yield perms.userHasPermission(user.id, 'set_channel_topic', room.id))) {
+      if (!(yield* canReach(user, perms, room))) return refuse('Channel not found');
+      if (!(yield perms.userHasPermission(user.id, 'set_channel_topic', room.id))) {
         return refuse('You don\'t have permission to set channel topics');
       }
       // A topic sits above the message list for everyone in the channel, so
@@ -134,7 +134,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!code) return;
     return changeRoom(code, 'Failed to set category', function* (tx, room, perms) {
       const user = socket.user;
-      if (!(yield* canReach(tx, user, perms, room)) || !(yield* canOrganize(user, perms, room.parent_channel_id))) {
+      if (!(yield* canReach(user, perms, room)) || !(yield* canOrganize(user, perms, room.parent_channel_id))) {
         return refuse('You don\'t have permission to set categories');
       }
       // On PostgreSQL the serializable transaction also makes this see a
@@ -151,7 +151,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const interval = parseInt(data.interval, 10);
     if (Number.isNaN(interval) || interval < 0 || interval > 3600) return tell('Slow mode interval must be 0-3600 seconds');
     return changeRoom(code, 'Failed to set slow mode', function* (tx, room, perms) {
-      if (!(yield* canChangeSettings(tx, socket.user, perms, room))) return refuse('You don\'t have permission to set slow mode');
+      if (!(yield* canChangeSettings(socket.user, perms, room))) return refuse('You don\'t have permission to set slow mode');
       yield updateRoomSettings(tx, room.id, { slow_mode_interval: interval });
       return {
         audit: settingAudit('slow_mode_seconds', interval),
@@ -167,7 +167,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const { type } = data;
     if (!['default', 'announcement'].includes(type)) return tell('Invalid notification type');
     return changeRoom(code, 'Failed to set notification type', function* (tx, room, perms) {
-      if (!(yield* canChangeSettings(tx, socket.user, perms, room))) {
+      if (!(yield* canChangeSettings(socket.user, perms, room))) {
         return refuse('You don\'t have permission to change channel notification type');
       }
       yield updateRoomSettings(tx, room.id, { notification_type: type });
@@ -182,7 +182,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const code = roomCode(data?.code);
     if (!code) return;
     return changeRoom(code, 'Failed to update sort setting', function* (tx, room, perms) {
-      if (!(yield* canChangeSettings(tx, socket.user, perms, room))) return refuse('You don\'t have permission to change sort settings');
+      if (!(yield* canChangeSettings(socket.user, perms, room))) return refuse('You don\'t have permission to change sort settings');
       yield updateRoomSettings(tx, room.id, { sort_alphabetical: subchannelSortMode(data) });
       return {};
     });
@@ -222,7 +222,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       const denied = refuse('You don\'t have permission to reorder channels');
       if (!(yield* canOrganize(user, perms, parents.size === 1 ? rooms[0].parent_channel_id : null))) return denied;
       for (const room of rooms) {
-        if (!(yield* canReach(tx, user, perms, room))) return denied;
+        if (!(yield* canReach(user, perms, room))) return denied;
       }
       const update = roomPositionUpdate(tx);
       for (const room of rooms) yield update.run(positions.get(room.code), room.id);

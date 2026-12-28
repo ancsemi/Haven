@@ -43,9 +43,7 @@ db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('guests_
 for (const used of [0, 0, 1]) db.prepare('INSERT INTO totp_backup_codes (user_id, code_hash, used) VALUES (?, ?, ?)').run(alice, 'fixture', used);
 for (const used of [0, 1]) db.prepare('INSERT INTO account_recovery_codes (user_id, code_hash, used) VALUES (?, ?, ?)').run(alice, 'fixture', used);
 const registrationSettings = {
-  registration_token_enabled: 'true',
-  invites_bypass_registration_token: 'true',
-  registration_token: 'private-registration-token',
+  who_can_join: 'link',
   registration_captcha_enabled: 'true',
   turnstile_site_key: '  public-site-key  ',
   max_avatar_mb: '5',
@@ -55,9 +53,9 @@ for (const [key, value] of Object.entries(registrationSettings)) setSetting.run(
 // The Postgres preview takes no uploads, so it offers no profile picture.
 const avatarMb = (mb) => (db.async.kind === 'postgres' ? null : mb);
 const registrationInfo = () => ({
-  requiresToken: true, invitesBypassToken: true, captchaEnabled: true, turnstileSiteKey: 'public-site-key', maxAvatarMb: avatarMb(5),
+  whoCanJoin: 'link', captchaEnabled: true, turnstileSiteKey: 'public-site-key', maxAvatarMb: avatarMb(5),
 });
-const registrationFallback = { requiresToken: false, captchaEnabled: false, turnstileSiteKey: '' };
+const registrationFallback = { whoCanJoin: 'anyone', captchaEnabled: false, turnstileSiteKey: '' };
 const token = jwt.sign({ id: alice, username: 'alice', pwv: 1 }, process.env.JWT_SECRET);
 
 // Only these process-lifetime auth cleanup timers belong to this import.
@@ -73,13 +71,12 @@ try { ({ router } = require('../src/auth')); }
 finally { importTimerMock.mock.restore(); }
 
 const SQL = {
-  registrationFlags: "SELECT key, value FROM server_settings WHERE key IN ('registration_token_enabled', 'invites_bypass_registration_token')",
-  registrationToken: "SELECT value FROM server_settings WHERE key = 'registration_token'",
+  whoCanJoin: "SELECT value FROM server_settings WHERE key = 'who_can_join'",
   registrationCaptcha: "SELECT value FROM server_settings WHERE key = 'registration_captcha_enabled'",
   registrationSiteKey: "SELECT value FROM server_settings WHERE key = 'turnstile_site_key'",
   registrationAvatar: "SELECT value FROM server_settings WHERE key = 'max_avatar_mb'",
   login: 'SELECT * FROM users WHERE LOWER(username) = LOWER(?)',
-  ban: 'SELECT reason FROM bans WHERE user_id = ?',
+  ban: 'SELECT banned_by, reason, created_at, ends_at FROM active_bans WHERE user_id = ?',
   admin: 'SELECT id FROM users WHERE is_admin = 1 LIMIT 1',
   duration: "SELECT value FROM server_settings WHERE key = 'session_duration_days'",
   eula: 'INSERT INTO eula_acceptances (user_id, version, ip_address, age_verified) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, version) DO NOTHING',
@@ -130,7 +127,6 @@ const login = (username = 'aLiCe', password = PASSWORD, eulaVersion = '2.0') => 
 async function flows() {
   const registration = await call('GET', '/registration-info', null, '');
   assert.deepEqual(registration, { status: 200, body: registrationInfo() });
-  assert.ok(!JSON.stringify(registration).includes(registrationSettings.registration_token), 'the registration token stays private');
   const signedIn = await login();
   assert.equal(signedIn.status, 200);
   assert.equal(signedIn.body.user.id, alice);
@@ -155,9 +151,10 @@ for (const backend of ['sqlite', 'postgres']) {
     if (fixture) await driver.prepare('CREATE UNIQUE INDEX eula_user_version ON eula_acceptances (user_id, version)').run();
     db.async = driver;
     SQL.login = `SELECT * FROM users WHERE ${driver.sql.caseInsensitiveEqual('username')}`;
-    const versionSql = 'SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?';
+    const versionSql = 'SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?';
     const expectedQueries = Object.values(SQL).flatMap(sql =>
-      [SQL.validate, SQL.password, SQL.totp, SQL.recovery, SQL.servers].includes(sql) ? [versionSql, sql] : [sql]);
+      [SQL.validate, SQL.password, SQL.totp, SQL.recovery, SQL.servers].includes(sql) ? [versionSql, sql]
+        : sql === SQL.guest ? [sql, SQL.whoCanJoin] : [sql]);
     t.after(async () => { db.async = sqliteAsync; if (fixture) await fixture.close(); });
 
     await t.test('the real backend preserves every entry-point query result', flows);
@@ -191,26 +188,22 @@ for (const backend of ['sqlite', 'postgres']) {
       const remove = driver.prepare('DELETE FROM server_settings WHERE key = ?');
       const insert = driver.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?)');
       try {
-        for (const key of ['registration_token_enabled', 'invites_bypass_registration_token', 'registration_captcha_enabled']) {
-          await update.run('false', key);
-        }
+        await update.run('anyone', 'who_can_join');
+        await update.run('false', 'registration_captcha_enabled');
         await update.run('99', 'max_avatar_mb');
         assert.deepEqual(await call('GET', '/registration-info', null, ''), { status: 200, body: {
-          requiresToken: false, invitesBypassToken: false, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
+          whoCanJoin: 'anyone', captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
         } });
 
-        await update.run('true', 'registration_token_enabled');
-        await update.run('true', 'invites_bypass_registration_token');
-        await update.run('', 'registration_token');
         await update.run('true', 'registration_captcha_enabled');
         await update.run('   ', 'turnstile_site_key');
         assert.deepEqual(await call('GET', '/registration-info', null, ''), { status: 200, body: {
-          requiresToken: false, invitesBypassToken: true, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
+          whoCanJoin: 'anyone', captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
         } });
 
         for (const key of Object.keys(registrationSettings)) await remove.run(key);
         assert.deepEqual(await call('GET', '/registration-info', null, ''), { status: 200, body: {
-          requiresToken: false, invitesBypassToken: false, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
+          whoCanJoin: 'anyone', captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
         } });
       } finally {
         for (const [key, value] of Object.entries(registrationSettings)) {
@@ -230,9 +223,13 @@ for (const backend of ['sqlite', 'postgres']) {
       assert.deepEqual(await login('missing'), { status: 401, body: { error: 'Invalid credentials' } });
       assert.deepEqual(await login('banned', 'wrong'), { status: 401, body: { error: 'Invalid credentials' } });
       assert.ok(!calls.includes(SQL.ban), 'ban reasons are not read before a correct password');
-      assert.deepEqual(await login('banned'), { status: 403, body: {
-        error: 'You have been banned from this server', banned: true, reason: 'Test ban', canAppeal: true,
-      } });
+      const refused = await login('banned');
+      const { ticket, ...about } = refused.body;
+      assert.equal(refused.status, 403);
+      assert.ok(ticket);
+      const sqlite = driver.kind !== 'postgres';
+      assert.deepEqual(about, { error: 'You have been banned from this server', banned: true, name: 'banned', reason: 'Test ban', endsAt: null,
+        canAppeal: sqlite, appealed: false, canDelete: sqlite, keptDays: 0, confirm: 'password', confirmed: false });
       const external = await login('sso');
       assert.equal(external.status, 401);
       assert.match(external.body.error, /signs in through SSO/);
@@ -259,7 +256,7 @@ for (const backend of ['sqlite', 'postgres']) {
 
     await t.test('a rejected query fails closed in every route', async (t) => {
       const cases = [
-        ...[SQL.registrationFlags, SQL.registrationToken, SQL.registrationCaptcha, SQL.registrationSiteKey, SQL.registrationAvatar].map(sql =>
+        ...[SQL.whoCanJoin, SQL.registrationCaptcha, SQL.registrationSiteKey, SQL.registrationAvatar].map(sql =>
           [sql, () => call('GET', '/registration-info', null, ''), 200, registrationFallback]),
         [SQL.login, () => login(), 500, { error: 'Server error' }],
         [SQL.ban, () => login(), 500, { error: 'Server error' }],

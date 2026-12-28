@@ -18,6 +18,7 @@ const os = require('node:os');
 const vm = require('node:vm');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const ROOT = path.join(__dirname, '..');
 const PORT = 3417;
@@ -100,7 +101,7 @@ test('gradient roles: saved, validated and carried to clients', async (t) => {
   A.emit('enter-channel', { code });
   const B = await client(bob.token, true);
   const L = await client(dave.token, false);   // an older app, full lists only
-  for (const s of [B, L]) { s.emit('join-channel', { code }); await wait(100); s.emit('enter-channel', { code }); }
+  for (const s of [B, L]) { joinChannel(A, s, code); await wait(100); s.emit('enter-channel', { code }); }
   await wait(800);
 
   const rare = await ask(A, 'create-role', { name: 'Rare', level: 5, color: '#ff0000', color2: '#0000ff', shimmer: true });
@@ -157,11 +158,10 @@ test('gradient roles: saved, validated and carried to clients', async (t) => {
   });
 
   await t.test('duplicate carries the gradient', async () => {
-    // Duplicate in the role editor re-creates the role from its row; this is
-    // the payload it sends (app-roles.js).
-    const src = fs.readFileSync(path.join(ROOT, 'public/js/modules/app-roles.js'), 'utf8');
-    const dup = src.slice(src.indexOf("getElementById('duplicate-role-btn')?.addEventListener"));
-    assert.match(dup.slice(0, 1500), /color2: role\.color2 \|\| null,\s*shimmer: !!role\.color_shimmer,/);
+    // Duplicate in the role menu makes a new role from the copied one; this
+    // is the look it sends (app-role-menu.js).
+    const src = fs.readFileSync(path.join(ROOT, 'public/js/modules/app-role-menu.js'), 'utf8');
+    assert.match(src, /const look = \(r\) => \(\{[^}]*color2: r\.color2, shimmer: r\.shimmer,/);
 
     const orig = await roleById(A, rare.roleId);
     const copy = await ask(A, 'create-role', {

@@ -14,6 +14,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
 const Database = require('better-sqlite3');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3407;
 const BASE = `http://localhost:${PORT}`;
@@ -107,7 +108,7 @@ test('deleting a topic moves its replies\' files out of uploads', async () => {
   const list = next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'gallery'));
   A.emit('create-channel', { name: 'gallery' });
   const code = (await list).find((c) => c.name === 'gallery').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   A.emit('enter-channel', { code }); B.emit('enter-channel', { code });
   await wait(200);
@@ -169,7 +170,7 @@ async function blogForum(A, B, adminToken, bobToken, name, extra = {}) {
     A.emit('toggle-channel-permission', { code, permission });
     await wait(150);
   }
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   A.emit('enter-channel', { code }); B.emit('enter-channel', { code });
   await wait(200);
@@ -208,7 +209,7 @@ test('deleting a blog forum that is a sub-channel moves its pictures out of uplo
   const list = next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'hobbies'));
   A.emit('create-channel', { name: 'hobbies' });
   const parentCode = (await list).find((c) => c.name === 'hobbies').code;
-  B.emit('join-channel', { code: parentCode });
+  joinChannel(A, B, parentCode);
   await wait(300);
 
   const viaParent = await blogForum(A, B, adminLogin.token, bobLogin.token, 'cats', { parentCode });

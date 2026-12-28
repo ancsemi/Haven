@@ -80,6 +80,7 @@ test('channel codes are hidden from all but the admin', async () => {
   const bot = fakeSocket(7);
   const adminBot = fakeSocket(8, { isAdmin: true });
   allowed.add(7);
+  allowed.add(8);
   stream.subscribe(bot, null);
   stream.subscribe(adminBot, null);
   insert('invite_code_create', { target_name: 'lobby', details: JSON.stringify({ code: 'a1b2c3d4' }) });
@@ -115,6 +116,7 @@ test('only a bot that can read the log and has its switch on may follow it', () 
   addBot(db, 7);
   addBot(db, 9, { stream: false });
   addBot(db, 1, { isAdmin: true });
+  allowed.add(1);
   allowed.add(5);
   allowed.add(7);
   allowed.add(9);

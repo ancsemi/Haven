@@ -16,7 +16,7 @@ const upload = (token, obj) => { const fd = new FormData(); fd.append('template'
 const register = (username) => post('/api/auth/register', null, { username, password: 'templatetest123', eulaVersion: '2.0', ageVerified: true }).then((r) => r.body);
 const template = {
   format: 'haven-server-template', version: 1, meta: { name: 'Book Club' },
-  server: { settings: { server_name: 'Book Club', channel_sort_mode: 'manual', welcome_message: 'Welcome {user}' }, defaultJoinChannels: ['lobby'] },
+  server: { settings: { server_name: 'Book Club', channel_sort_mode: 'manual', welcome_message: 'Welcome {user}' } },
   roles: [{ ref: 'host', name: 'Host', level: 40, color: '#aa3366', permissions: ['pin_message', 'set_channel_topic'] }],
   channels: [
     { ref: 'lobby', name: 'lobby', category: 'Club', topic: 'Say hi', welcome: true },
@@ -92,12 +92,12 @@ test('server templates over HTTP: admin only, preview, apply, live update', asyn
   assert.ok(audit.some((a) => a.action === 'server_setting_update' && a.target_name === 'server_name'), 'each changed setting is logged');
   const host = audit.find((a) => a.action === 'role_create' && a.target_name === 'Host');
   assert.deepEqual(JSON.parse(host.details).permissions, ['pin_message', 'set_channel_topic'], 'the new role is logged with its permissions');
-  // Replacing a role a member holds pushes them their new permissions at once.
+  // Replacing what everyone may do pushes them their new permissions at once.
   const trimmed = new Promise((r) => sock.on('roles-updated', (d) => { if (d && Array.isArray(d.permissions) && !d.permissions.includes('upload_files')) r(d.permissions); }));
-  const up2 = await upload(admin.token, { format: 'haven-server-template', version: 1, meta: { name: 'Quiet' }, roles: [{ ref: 'member', name: 'Member', level: 1, permissions: ['use_voice', 'view_history'] }] });
+  const up2 = await upload(admin.token, { format: 'haven-server-template', version: 1, meta: { name: 'Quiet' }, everyone: ['use_voice', 'view_history'], roles: [{ ref: 'member', name: 'Member', level: 1, permissions: [] }] });
   assert.equal(up2.status, 200, JSON.stringify(up2.body));
   const applied2 = await post('/api/admin/template/apply', admin.token, { id: up2.body.id, mode: 'replace' });
-  assert.deepEqual(applied2.body.updated.roles, ['Member'], JSON.stringify(applied2.body));
+  assert.deepEqual(applied2.body.updated.roles, ['Member', 'Everyone'], JSON.stringify(applied2.body));
   const pushed = await Promise.race([trimmed, new Promise((r) => setTimeout(() => r(null), 5000))]);
   assert.ok(pushed && pushed.includes('use_voice'), 'the member gets their new permissions without reconnecting');
   sock.close();

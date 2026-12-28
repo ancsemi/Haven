@@ -88,7 +88,6 @@ const APP_REGIONS = [
   'navigation-sidebar',
   'account',
   'sidebar-content',
-  'join-channel',
   'create-channel',
   'channels',
   'direct-messages',
@@ -225,7 +224,6 @@ test('application regions are present exactly once', () => {
   }
   assert.match(appHtml, /<aside\b[^>]*class="sidebar"[^>]*data-haven-region="navigation-sidebar"/);
   assert.match(appHtml, /<div\b[^>]*class="user-bar"[^>]*data-haven-region="account"/);
-  assert.match(appHtml, /<div\b[^>]*data-mod-id="join"[^>]*data-haven-region="join-channel"/);
   assert.match(appHtml, /<div\b[^>]*class="sidebar-bottom"[^>]*data-haven-region="sidebar-footer"/);
   assert.match(appHtml, /<main\b[^>]*class="main"[^>]*data-haven-region="main"/);
   assert.match(appHtml, /<header\b[^>]*class="channel-header"[^>]*data-haven-region="channel-header"/);

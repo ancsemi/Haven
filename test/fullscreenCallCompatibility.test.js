@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const net = require('node:net');
 const test = require('node:test');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 async function reservePort() {
   const server = net.createServer();
@@ -37,7 +38,7 @@ test('the pre-change voice event contract survives a stale client reconnect', { 
       Array.isArray(channels) && channels.some(channel => channel.name === 'compatibility-room'));
     currentSocket.emit('create-channel', { name: 'compatibility-room' });
     const code = (await created).find(channel => channel.name === 'compatibility-room').code;
-    legacySocket.emit('join-channel', { code });
+    joinChannel(currentSocket, legacySocket, code);
     await wait(250);
 
     const currentJoined = harness.next(currentSocket, 'voice-existing-users', data => data?.channelCode === code);

@@ -4,9 +4,11 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { getDb, getAsyncDb } = require('./database');
 const { grantAdminRole } = require('./roleDefaults');
+const { tellRank } = require('./roleOrder');
 const { nameRefusal } = require('./blockedNames');
 const { conflictingDisplayName } = require('./db/userProfiles');
 const { seedJoinBaseline } = require('./db/readPositions');
+const { start: startInChannels } = require('./channelMembership');
 const OTPAuth = require('otpauth');
 const QRCode = require('qrcode');
 const https = require('https');
@@ -14,6 +16,10 @@ const http = require('http');
 const { agentFor } = require('./outboundProxy');
 const { safeStringEqual } = require('./safeEqual');
 const idleSignout = require('./idleSignout');
+const bans = require('./bans');
+const { createBanPage } = require('./banPage');
+const { CLOSED, whoCanJoin, signUpRefusal, giveLinkRole } = require('./inviteCodes');
+const { runSync, runAsync, transactionSteps } = require('./db/transactionSteps');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -21,6 +27,7 @@ if (!JWT_SECRET) {
   console.error('FATAL: JWT_SECRET is not set. Check your .env file or let server.js auto-generate it.');
   process.exit(1);
 }
+const IP_BANNED = 'Your IP has been banned from this server';
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
 
 // Admin-configurable session duration (days). Bounded 0-365 to match the
@@ -140,12 +147,19 @@ function _clearPwFails(userId, ip) {
   if (rest.length) _pwFails.set(userId, rest); else _pwFails.delete(userId);
 }
 // The password check for someone already signed in, under the same limit as
-// signing in. False when it failed, with the answer already sent.
-async function _passwordOk(req, res, user, password, wrong = 'Incorrect password') {
-  if (_pwBlocked(user.id, req.ip)) { res.status(429).json({ error: PW_BLOCKED_MSG }); return false; }
-  if (await bcrypt.compare(password, user.password_hash)) { _clearPwFails(user.id, req.ip); return true; }
-  _notePwFail(user.id, req.ip);
-  res.status(401).json({ error: wrong });
+// signing in. Null when it is right, or why not. ip as req.ip gives it.
+async function passwordRefusal(user, password, ip) {
+  if (_pwBlocked(user.id, ip)) return PW_BLOCKED_MSG;
+  if (await bcrypt.compare(password, user.password_hash)) { _clearPwFails(user.id, ip); return null; }
+  _notePwFail(user.id, ip);
+  return 'Incorrect password';
+}
+// The same for a web request. False when it failed, with the answer already sent.
+async function _passwordOk(req, res, user, password, wrong) {
+  const refusal = await passwordRefusal(user, password, req.ip);
+  if (!refusal) return true;
+  const blocked = refusal === PW_BLOCKED_MSG;
+  res.status(blocked ? 429 : 401).json({ error: blocked ? refusal : wrong || refusal });
   return false;
 }
 const PW_BLOCKED_MSG = 'Too many wrong passwords for this account. Wait a few minutes and try again.';
@@ -164,6 +178,38 @@ function acceptTotpCode(userId, totp, code) {
   const step = Math.floor(Date.now() / 1000 / 30) + delta;
   if ((_totpLastStep.get(userId) ?? -1) >= step) return false;
   _totpLastStep.set(userId, step);
+  return true;
+}
+
+// The two-factor code (or a backup code) in req.body.code, for an account that
+// has it on, where the password alone is not enough. False when it is missing
+// or wrong, with the answer already sent.
+function _secondFactorOk(req, res, user) {
+  if (!user.totp_enabled || !user.totp_secret) return true;
+  if (totpLimited(user.id)) {
+    res.status(429).json({ error: 'Too many wrong codes. Wait a few minutes and try again.' });
+    return false;
+  }
+  const code = typeof req.body.code === 'string' ? req.body.code.replace(/\s/g, '') : '';
+  if (!code) {
+    res.status(401).json({ error: 'Enter your two-factor code', needsCode: true });
+    return false;
+  }
+  const db = getDb();
+  const totp = new OTPAuth.TOTP({ issuer: 'Haven', label: user.username, algorithm: 'SHA1', digits: 6, period: 30, secret: OTPAuth.Secret.fromBase32(user.totp_secret) });
+  let ok = acceptTotpCode(user.id, totp, code);
+  if (!ok) {
+    const norm = code.toUpperCase().replace(/-/g, '');
+    const wanted = crypto.createHash('sha256').update(norm.slice(0, 4) + '-' + norm.slice(4)).digest('hex');
+    const hit = db.prepare('SELECT id FROM totp_backup_codes WHERE user_id = ? AND used = 0 AND code_hash = ?').get(user.id, wanted);
+    if (hit) { db.prepare('UPDATE totp_backup_codes SET used = 1 WHERE id = ?').run(hit.id); ok = true; }
+  }
+  if (!ok) {
+    noteTotpFail(user.id);
+    res.status(401).json({ error: 'Invalid code', needsCode: true });
+    return false;
+  }
+  _totpFails.delete(user.id);
   return true;
 }
 
@@ -309,20 +355,12 @@ async function downloadSSOAvatar(url) {
 
 // ── Register ──────────────────────────────────────────────
 
-// (#5344) Public endpoint that tells the registration page which
-// gates the admin has enabled. Only booleans are exposed; the
-// actual token value never leaves the server here.
+// Public endpoint that tells the registration page what the admin asks of
+// new accounts.
 router.get('/registration-info', async (req, res) => {
   try {
     const db = getAsyncDb();
-    const tokenFlags = await db.prepare(
-      "SELECT key, value FROM server_settings WHERE key IN ('registration_token_enabled', 'invites_bypass_registration_token')"
-    ).all();
-    const tokenEnabledRow = tokenFlags.find(row => row.key === 'registration_token_enabled');
-    const inviteBypassTokenRow = tokenFlags.find(row => row.key === 'invites_bypass_registration_token');
-    const tokenRow = await db.prepare("SELECT value FROM server_settings WHERE key = 'registration_token'").get();
-    const requiresToken = !!(tokenEnabledRow && tokenEnabledRow.value === 'true' && tokenRow && tokenRow.value);
-    const invitesBypassToken = !!(inviteBypassTokenRow && inviteBypassTokenRow.value === 'true');
+    const who = await runAsync(whoCanJoin(db));
     // Opt-in Turnstile CAPTCHA. Only the public site key is exposed (safe by
     // design); the secret key never leaves the server. Gated on a site key
     // being present so the page never tries to render a keyless widget.
@@ -336,19 +374,19 @@ router.get('/registration-info', async (req, res) => {
     const avatarRow = await db.prepare("SELECT value FROM server_settings WHERE key = 'max_avatar_mb'").get();
     const avatarMb = parseInt(avatarRow?.value, 10);
     const maxAvatarMb = db.kind === 'postgres' ? null : (avatarMb >= 1 && avatarMb <= 10 ? avatarMb : 2);
-    res.json({ requiresToken, invitesBypassToken, captchaEnabled, turnstileSiteKey: captchaEnabled ? turnstileSiteKey : '', maxAvatarMb });
+    res.json({ whoCanJoin: who, captchaEnabled, turnstileSiteKey: captchaEnabled ? turnstileSiteKey : '', maxAvatarMb });
   } catch (err) {
-    res.json({ requiresToken: false, captchaEnabled: false, turnstileSiteKey: '' });
+    res.json({ whoCanJoin: 'anyone', captchaEnabled: false, turnstileSiteKey: '' });
   }
 });
 
 // (#5381) Public endpoint that tells the login page whether the admin
-// has enabled the Join-as-Guest button.
+// has enabled the Join-as-Guest button and people can join at all.
 router.get('/guest-info', async (req, res) => {
   try {
     const db = getAsyncDb();
     const row = await db.prepare("SELECT value FROM server_settings WHERE key = 'guests_enabled'").get();
-    res.json({ guestsEnabled: !!(row && row.value === 'true') });
+    res.json({ guestsEnabled: row?.value === 'true' && (await runAsync(whoCanJoin(db))) !== 'nobody' });
   } catch {
     res.json({ guestsEnabled: false });
   }
@@ -364,6 +402,61 @@ router.get('/guest-info', async (req, res) => {
 //   - reserved if a guest user owns it (live or not) → reject (we can't
 //     tell from this layer whether the existing guest row has a live
 //     socket; the disconnect handler is responsible for freeing the row)
+// What a new account and a guest both have to get past: the invite link, the
+// CAPTCHA and the hourly limit. Gives { status, error } or { invite }.
+async function signUpGate(db, req) {
+  const inviteCode = typeof req.body.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
+  const invite = inviteCode ? db.prepare(
+    'SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ?'
+  ).get(inviteCode) : null;
+  const inviteProblem = runSync(signUpRefusal(db, inviteCode, invite));
+  if (inviteProblem) return { status: 403, error: inviteProblem };
+
+  // Cloudflare Turnstile CAPTCHA (opt-in). When enabled with a secret key,
+  // the registrant must pass the challenge, verified server-side so a forged
+  // or absent token can't slip through. A blank secret disables enforcement
+  // (misconfiguration), rather than locking everyone out.
+  const capEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_captcha_enabled'").get();
+  if (capEnabledRow && capEnabledRow.value === 'true') {
+    const secretRow = db.prepare("SELECT value FROM server_settings WHERE key = 'turnstile_secret_key'").get();
+    const secret = secretRow && typeof secretRow.value === 'string' ? secretRow.value.trim() : '';
+    if (secret) {
+      const capToken = typeof req.body.captchaToken === 'string' ? req.body.captchaToken : '';
+      if (!capToken) return { status: 400, error: 'Please complete the CAPTCHA.' };
+      const passed = await verifyTurnstile(secret, capToken, req.ip);
+      if (!passed) return { status: 403, error: 'CAPTCHA verification failed. Please try again.' };
+    }
+  }
+
+  // Global registration rate limit (opt-in). Caps new accounts per rolling
+  // hour server-wide to blunt a bot wave spread across many IPs.
+  const rlEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_enabled'").get();
+  if (rlEnabledRow && rlEnabledRow.value === 'true') {
+    const rlRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_per_hour'").get();
+    const limit = Math.max(1, parseInt(rlRow && rlRow.value, 10) || 20);
+    if (_regCountLastHour() >= limit) {
+      return { status: 429, error: 'This server is temporarily limiting new sign-ups. Please try again later.' };
+    }
+  }
+
+  return { invite };
+}
+
+// Takes a use of the link in the same step that makes the account: the check
+// ran before several awaits, so simultaneous sign-ups could all pass it and go
+// past max_uses. Counted here, so the app opening the link right after counts
+// no more. Who can join is asked again for the same reason. Gives the
+// account's id, or why there is none.
+function createWithInvite(db, invite, create) {
+  return db.transaction(() => {
+    if (runSync(whoCanJoin(db)) === 'nobody') return { error: CLOSED };
+    if (invite && !db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ? AND (max_uses <= 0 OR spent < max_uses)').run(invite.id).changes) return { error: 'This invite link has reached its use limit.' };
+    const userId = create().lastInsertRowid;
+    if (invite) db.prepare('INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)').run(invite.id, userId);
+    return { userId };
+  })();
+}
+
 router.post('/guest-login', authLimiter, async (req, res) => {
   try {
     const db = getDb();
@@ -394,11 +487,15 @@ router.post('/guest-login', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'You must confirm that you are 18 years of age or older' });
     }
 
+    // Getting in as a guest takes no less than making an account.
+    const { status, error, invite } = await signUpGate(db, req);
+    if (error) return res.status(status).json({ error });
+
     // Ban check by name (so a banned member can't slip back in as a guest).
     const bannedRow = db.prepare(
-      'SELECT b.id FROM bans b JOIN users u ON b.user_id = u.id WHERE LOWER(u.username) = LOWER(?)'
+      'SELECT b.id FROM active_bans b JOIN users u ON b.user_id = u.id WHERE LOWER(u.username) = LOWER(?)'
     ).get(username);
-    if (bannedRow) {
+    if (bannedRow || bans.blockedName(db, username)) {
       return res.status(403).json({ error: 'That username is banned from this server' });
     }
 
@@ -413,30 +510,20 @@ router.post('/guest-login', authLimiter, async (req, res) => {
     // Random unusable hash: the row needs a password_hash but guests
     // never reach the /login endpoint, so nothing should ever match.
     const hash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 4);
-    const result = db.prepare(
+    const { userId, error: refused } = createWithInvite(db, invite, () => db.prepare(
       'INSERT INTO users (username, password_hash, is_admin, is_guest) VALUES (?, ?, 0, 1)'
-    ).run(username, hash);
-    const userId = result.lastInsertRowid;
+    ).run(username, hash));
+    if (refused) return res.status(403).json({ error: refused });
+    _regTimestamps.push(Date.now());
 
-    // Auto-join exactly the admin-whitelisted guest channels. (#5401)
-    // The admin picks each channel individually in the guest-channels picker
-    // (top-level rooms, sub-channels, and voice rooms alike), so we join only
-    // the listed ids and never cascade implicitly. This lets guests reach
-    // nested and voice channels (previously skipped) while keeping the admin in
-    // full control of what's exposed. DM channels are never joined.
+    // They are in every channel they may see, as a member is, with what
+    // Everyone may do and the role of the link they came by.
     try {
-      const chRow = db.prepare("SELECT value FROM server_settings WHERE key = 'guest_channels'").get();
-      const csv = (chRow && typeof chRow.value === 'string') ? chRow.value.trim() : '';
-      if (csv) {
-        const seedIds = csv.split(',').map(s => parseInt(s.trim())).filter(n => Number.isInteger(n) && n > 0);
-        const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-        for (const cid of new Set(seedIds)) {
-          const ch = db.prepare('SELECT id, is_dm FROM channels WHERE id = ?').get(cid);
-          if (ch && !ch.is_dm) insertMember.run(cid, userId);
-        }
-      }
+      const role = runSync(giveLinkRole(db, invite, userId));
+      if (role) tellRank(req.app.get('io'), userId, role.level);
+      startInChannels(db, userId);
     } catch (err) {
-      console.warn('[guest-login] channel auto-join failed:', err.message);
+      console.warn('[guest-login] Failed to join the first channels:', err.message);
     }
 
     // A guest gets the same clean slate a member does.
@@ -491,7 +578,7 @@ function auditSignup(userId, username, extra = {}) {
     { target_type: 'user', target_id: id, details: { userId: id, username, ...extra } });
 }
 
-function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
+function provisionNewUser(db, userId, username, io, { welcome = true, invite = null } = {}) {
   // Nothing posted before they arrived is unread for them.
   try {
     seedJoinBaseline(db, userId);
@@ -500,28 +587,24 @@ function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
   }
 
   // Auto-assign roles flagged as auto_assign to new users
+  let linkRole = null;
   try {
-    const autoRoles = db.prepare("SELECT id FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();
+    const autoRoles = db.prepare("SELECT id, level FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();
     const insertRole = db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, NULL)');
-    for (const role of autoRoles) {
-      insertRole.run(userId, role.id);
-      // Grant linked channel access for this role (fixes #79)
-      try {
-        const r = db.prepare('SELECT link_channel_access FROM roles WHERE id = ?').get(role.id);
-        if (r && r.link_channel_access) {
-          const grantChannels = db.prepare(
-            'SELECT channel_id FROM role_channel_access WHERE role_id = ? AND grant_on_promote = 1'
-          ).all(role.id);
-          const ins = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-          for (const ch of grantChannels) ins.run(ch.channel_id, userId);
-        }
-      } catch (err) {
-        console.warn(`[provision] Failed to grant linked channels for role ${role.id}:`, err.message);
-      }
-    }
+    for (const role of autoRoles) insertRole.run(userId, role.id);
+    // And the one of the invite link they came by.
+    linkRole = runSync(giveLinkRole(db, invite, userId));
+    tellRank(io, userId, Math.max(0, ...autoRoles.map(r => r.level), linkRole?.level || 0));
   } catch (err) {
     // Without these roles a new member may not see any channel.
     console.warn('[provision] Failed to assign auto roles:', err.message);
+  }
+
+  // The channels they start in, which their roles have a say in.
+  try {
+    startInChannels(db, userId);
+  } catch (err) {
+    console.warn('[provision] Failed to join the first channels:', err.message);
   }
 
   // ── Persistent welcome message ─────────────────────────
@@ -574,6 +657,7 @@ function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
   } catch (err) {
     console.warn('[welcome] Failed to post welcome message:', err.message);
   }
+  return linkRole;
 }
 
 router.post('/register', authLimiter, async (req, res) => {
@@ -617,94 +701,17 @@ router.post('/register', authLimiter, async (req, res) => {
 
     const db = getDb();
 
-    // (#5344) Registration token check: admin-controlled gate that can
-    // sit alongside (or instead of) the whitelist. When enabled, a valid
-    // registration token is required unless a valid invite link is being
-    // used and invite links are configured to bypass the token requirement
-    let inviteRow = null;
-    const tokenEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_token_enabled'").get();
-    if (tokenEnabledRow && tokenEnabledRow.value === 'true') {
-      // if invite code is used, and admin allows invites to override registration code requirement, validate invite code and use it in place of the registration code
-      const inviteOverridesTokenRow = db.prepare("SELECT value FROM server_settings WHERE key = 'invites_bypass_registration_token'").get();
-      const inviteCode = typeof req.body.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
-      if (inviteOverridesTokenRow && inviteOverridesTokenRow.value === 'true' && inviteCode) {
-        inviteRow = db.prepare(
-          "SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ?"
-        ).get(inviteCode);
-
-        if (!inviteRow) {
-          return res.status(403).json({error: 'Invalid invite link.'});
-        }
-        if (!inviteRow.enabled) {
-          return res.status(403).json({error: 'This invite link has been disabled.'});
-        }
-        if (inviteRow.is_expired) {
-          return res.status(403).json({error: 'This invite link has expired.'});
-        }
-        if (inviteRow.max_uses > 0) {
-          // The link's own counter, not the surviving use rows (#5562).
-          const used = db.prepare('SELECT spent AS n FROM invite_codes WHERE id = ?').get(inviteRow.id).n;
-
-          if (used >= inviteRow.max_uses) {
-            return res.status(403).json({error: 'This invite link has reached its use limit.'});
-          }
-        }
-      } else {
-        // check registration token
-        const tokenRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_token'").get();
-        const expected = tokenRow && typeof tokenRow.value === 'string' ? tokenRow.value.trim() : '';
-        const supplied = typeof req.body.registrationToken === 'string' ? req.body.registrationToken.trim() : '';
-        if (!expected) {
-          return res.status(403).json({ error: 'Registration is restricted. Ask the server admin for an invite.' });
-        }
-        if (supplied !== expected) {
-          return res.status(403).json({ error: 'Invalid or missing registration token.' });
-        }
-      }
-    }
-
-    // Whitelist check: if enabled, only pre-approved usernames can register
-    const wlSetting = db.prepare("SELECT value FROM server_settings WHERE key = 'whitelist_enabled'").get();
-    if (wlSetting && wlSetting.value === 'true') {
-      const onList = db.prepare('SELECT 1 FROM whitelist WHERE username = ?').get(username);
-      if (!onList) {
-        return res.status(403).json({ error: 'Registration is restricted. Your username is not on the whitelist.' });
-      }
-    }
-
-    // Cloudflare Turnstile CAPTCHA (opt-in). When enabled with a secret key,
-    // the registrant must pass the challenge, verified server-side so a forged
-    // or absent token can't slip through. A blank secret disables enforcement
-    // (misconfiguration), rather than locking everyone out.
-    const capEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_captcha_enabled'").get();
-    if (capEnabledRow && capEnabledRow.value === 'true') {
-      const secretRow = db.prepare("SELECT value FROM server_settings WHERE key = 'turnstile_secret_key'").get();
-      const secret = secretRow && typeof secretRow.value === 'string' ? secretRow.value.trim() : '';
-      if (secret) {
-        const capToken = typeof req.body.captchaToken === 'string' ? req.body.captchaToken : '';
-        if (!capToken) return res.status(400).json({ error: 'Please complete the CAPTCHA.' });
-        const passed = await verifyTurnstile(secret, capToken, req.ip);
-        if (!passed) return res.status(403).json({ error: 'CAPTCHA verification failed. Please try again.' });
-      }
-    }
-
-    // Global registration rate limit (opt-in). Caps new accounts per rolling
-    // hour server-wide to blunt a bot wave spread across many IPs.
-    const rlEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_enabled'").get();
-    if (rlEnabledRow && rlEnabledRow.value === 'true') {
-      const rlRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_per_hour'").get();
-      const limit = Math.max(1, parseInt(rlRow && rlRow.value, 10) || 20);
-      if (_regCountLastHour() >= limit) {
-        return res.status(429).json({ error: 'This server is temporarily limiting new sign-ups. Please try again later.' });
-      }
-    }
+    const { status, error, invite } = await signUpGate(db, req);
+    if (error) return res.status(status).json({ error });
 
     // Make sure the username isn't taken. The error nudges the registrant to
     // pick a different name without confirming which names already exist, and
     // it runs after the captcha and invite checks so a bot has to clear those
     // before it can probe at all.
+    // A banned account that was deleted keeps its name blocked, which looks
+    // the same from here.
     const existing = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username);
-    if (existing) {
+    if (existing || bans.blockedName(db, username)) {
       return res.status(400).json({ error: 'Registration could not be completed: invalid username', code: 'username_unavailable' });
     }
 
@@ -737,39 +744,18 @@ router.post('/register', authLimiter, async (req, res) => {
       }
     }
 
-    // An invite's use is taken in the same step that creates the account: the
-    // check above ran before several awaits, so simultaneous sign-ups could
-    // all pass it and go past max_uses.
-    let result;
-    try {
-      result = db.transaction(() => {
-        if (inviteRow) {
-          const took = db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ? AND (max_uses <= 0 OR spent < max_uses)').run(inviteRow.id);
-          if (!took.changes) throw Object.assign(new Error('invite used up'), { inviteUsedUp: true });
-        }
-        return db.prepare(
-          'INSERT INTO users (username, password_hash, is_admin, avatar) VALUES (?, ?, ?, ?)'
-        ).run(username, hash, isAdmin, avatarPath);
-      })();
-    } catch (err) {
-      if (err.inviteUsedUp) return res.status(403).json({ error: 'This invite link has reached its use limit.' });
-      throw err;
-    }
-    if (isAdmin) grantAdminRole(db, result.lastInsertRowid);
+    const { userId, error: refused } = createWithInvite(db, invite, () => db.prepare(
+      'INSERT INTO users (username, password_hash, is_admin, avatar) VALUES (?, ?, ?, ?)'
+    ).run(username, hash, isAdmin, avatarPath));
+    if (refused) return res.status(403).json({ error: refused });
+    if (isAdmin) grantAdminRole(db, userId);
     _regTimestamps.push(Date.now()); // feed the opt-in global registration rate limit
 
-    // Consume the invite if it was used for registration.
-    if (inviteRow) {
-      db.prepare(
-        'INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)'
-      ).run(inviteRow.id, result.lastInsertRowid);
-    }
-
-    provisionNewUser(db, result.lastInsertRowid, username, req.app.get('io'));
-    auditSignup(result.lastInsertRowid, username);
+    const role = provisionNewUser(db, userId, username, req.app.get('io'), { invite });
+    auditSignup(userId, username, role ? { roleName: role.name } : {});
 
     const token = jwt.sign(
-      { id: result.lastInsertRowid, username, isAdmin: !!isAdmin, displayName: username, pwv: 1 },
+      { id: userId, username, isAdmin: !!isAdmin, displayName: username, pwv: 1 },
       JWT_SECRET,
       _sessionSignOptions()
     );
@@ -779,7 +765,7 @@ router.post('/register', authLimiter, async (req, res) => {
       try {
         db.prepare(
           'INSERT OR IGNORE INTO eula_acceptances (user_id, version, ip_address, age_verified) VALUES (?, ?, ?, ?)'
-        ).run(result.lastInsertRowid, eulaVersion, req.ip || req.socket.remoteAddress || '', ageVerified ? 1 : 0);
+        ).run(userId, eulaVersion, req.ip || req.socket.remoteAddress || '', ageVerified ? 1 : 0);
       } catch (err) {
         console.warn('[register] Failed to record EULA acceptance:', err.message);
       }
@@ -787,7 +773,7 @@ router.post('/register', authLimiter, async (req, res) => {
 
     res.json({
       token,
-      user: { id: result.lastInsertRowid, username, isAdmin: !!isAdmin, displayName: username }
+      user: { id: userId, username, isAdmin: !!isAdmin, displayName: username }
     });
   } catch (err) {
     console.error('Register error:', err);
@@ -861,17 +847,10 @@ router.post('/login', authLimiter, async (req, res) => {
     // ── Ban check (deferred until AFTER credentials verify) ──────
     // Kept below the password check on purpose (#5457): the ban reason is
     // only revealed to whoever actually owns the account, never on a bare
-    // username guess. The client shows the reason and an appeal box; the
-    // /ban-appeal endpoint re-verifies these same credentials before storing.
-    const ban = await asyncDb.prepare('SELECT reason FROM bans WHERE user_id = ?').get(user.id);
-    if (ban) {
-      return res.status(403).json({
-        error: 'You have been banned from this server',
-        banned: true,
-        reason: (typeof ban.reason === 'string' && ban.reason.trim()) ? ban.reason.trim() : '',
-        canAppeal: true
-      });
-    }
+    // username guess. The page about it is src/banPage.js.
+    const ban = await banPage.about(user, 'password');
+    if (ban) return res.status(403).json({ error: 'You have been banned from this server', ...ban });
+    if (req.ipBanned) return res.status(403).json({ error: IP_BANNED });
 
     if (asyncDb.kind === 'postgres' && process.env.HAVEN_POSTGRES_PREVIEW === '1' && (user.totp_enabled || user.temp_password_hash || user.must_change_password)) {
       return res.status(501).json({ error: 'This sign-in flow is not available on this server yet', code: 'postgres_preview_unsupported' });
@@ -941,83 +920,34 @@ router.post('/login', authLimiter, async (req, res) => {
   }
 });
 
-// ── Ban appeal submission (#5457) ───────────────────────────
-// A banned user proves ownership of the account (same credential check as
-// login) and submits one appeal, which admins see next to the ban in the
-// Banned Users list. Returns the same generic 'Invalid credentials' as login
-// for a bad username/password so it can't be used to probe which accounts
-// exist or are banned. Rate-limited via authLimiter; one active appeal per
-// user (re-submitting overwrites the previous text).
-router.post('/ban-appeal', authLimiter, async (req, res) => {
-  try {
-    const username = sanitizeString(req.body.username, 20);
-    const password = typeof req.body.password === 'string' ? req.body.password : '';
-    const appeal = typeof req.body.appeal === 'string' ? req.body.appeal.trim() : '';
-
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password required' });
-    }
-    if (appeal.length < 1 || appeal.length > 2000) {
-      return res.status(400).json({ error: 'Appeal must be between 1 and 2000 characters' });
-    }
-
-    const db = getDb();
-    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
-    if (!user) {
-      await bcrypt.compare(password, _dummyHash());
-      return res.status(401).json({ error: 'Invalid credentials' });
-    }
-    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
-
-    let ok = false;
-    try { ok = await bcrypt.compare(password, user.password_hash); } catch { ok = false; }
-    if (!ok && user.temp_password_hash) {
-      try { ok = await bcrypt.compare(password, user.temp_password_hash); } catch { ok = false; }
-    }
-    if (!ok) {
-      _notePwFail(user.id, req.ip);
-      return res.status(401).json({ error: 'Invalid credentials' });
-    }
-
-    const ban = db.prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
-    if (!ban) return res.status(400).json({ error: 'This account is not banned' });
-
-    // One active appeal per user: resubmitting replaces the previous text.
-    db.prepare(
-      'INSERT INTO ban_appeals (user_id, appeal) VALUES (?, ?) ' +
-      'ON CONFLICT(user_id) DO UPDATE SET appeal = excluded.appeal, created_at = CURRENT_TIMESTAMP'
-    ).run(user.id, appeal);
-
-    // On the audit log with its text, so a bot following the log has it at
-    // once. A row keeps 4000 characters of details: an appeal fits unless
-    // most of it needs escaping, and only then is the text cut to fit.
-    let logged = appeal;
-    while (JSON.stringify(logged).length > 3900) logged = logged.slice(0, -100);
-    const displayName = user.display_name || user.username;
-    require('./httpAudit').auditHttp({ id: user.id, username: user.username, displayName }, 'ban_appeal_submit',
-      { target_type: 'user', target_id: user.id, details: { appeal: logged } });
-
-    // Best-effort real-time nudge to anyone online who can review appeals
-    // (Ban Members, as get-bans checks), bots included. Non-fatal if io
-    // isn't reachable.
-    try {
-      const io = req.app.get('io');
-      if (io) {
-        const { userHasPermission } = require('./socketHandlers/permissions')(db);
-        for (const [, s] of io.sockets.sockets) {
-          if (s.user && (s.user.isAdmin || userHasPermission(s.user.id, 'ban_user'))) {
-            s.emit('ban-appeal-received', { userId: user.id, username: displayName });
-          }
-        }
-      }
-    } catch { /* the appeal is already saved; admins still see it in the Banned Users list */ }
-
-    return res.json({ success: true });
-  } catch (err) {
-    console.error('Ban appeal error:', err);
-    res.status(500).json({ error: 'Server error' });
+// ── The page about a ban (#5457) ────────────────────────────
+// Whose username and password a request carries, for apps from before it had a
+// ticket: the same check, limit and answer as signing in.
+async function _signedIn(req, res) {
+  const username = sanitizeString(req.body.username, 20);
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  if (!username || !password) {
+    res.status(400).json({ error: 'Username and password required' });
+    return null;
   }
+  const user = getDb().prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(username);
+  if (user && _pwBlocked(user.id, req.ip)) {
+    res.status(429).json({ error: PW_BLOCKED_MSG });
+    return null;
+  }
+  let ok = await bcrypt.compare(password, user ? user.password_hash : _dummyHash());
+  if (!ok && user?.temp_password_hash) ok = await bcrypt.compare(password, user.temp_password_hash);
+  if (user && ok) return user;
+  if (user) _notePwFail(user.id, req.ip);
+  res.status(401).json({ error: 'Invalid credentials' });
+  return null;
+}
+const banPage = createBanPage({
+  secret: JWT_SECRET, limiter: authLimiter, hasPassword: hasLocalPassword, signedIn: _signedIn,
+  passwordOk: _passwordOk, secondFactorOk: _secondFactorOk,
+  sessionUserId: async (req) => (await verifyTokenAsync(req.headers.authorization?.split(' ')[1], { allowBanned: true }))?.id,
 });
+router.use(banPage.router);
 
 // ── Forced change-password endpoint (#5300) ─────────────────
 // Used after an admin password reset. Requires a valid session token,
@@ -1622,7 +1552,7 @@ function _currentPwv(userId) {
   if (hit && now - hit.at < _PWV_CACHE_MS) return hit.pwv;
   let pwv = null;
   try {
-    const row = getDb().prepare('SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?').get(userId);
+    const row = getDb().prepare('SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?').get(userId);
     // Banned: no session, on any route. Not remembered, so lifting the ban
     // counts at once.
     if (row && row.banned) { _pwvCache.delete(userId); return 'gone'; }
@@ -1672,7 +1602,7 @@ async function verifyTokenAsync(token, opts = {}) {
     if (decoded && decoded.id && !decoded.purpose) {
       let row;
       try {
-        row = await getAsyncDb().prepare('SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?').get(decoded.id);
+        row = await getAsyncDb().prepare('SELECT password_version, bot_disabled, EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = users.id) AS banned FROM users WHERE id = ?').get(decoded.id);
       } catch (err) {
         console.warn('[auth] could not check the session, refusing it:', err.message);
         return null;
@@ -1903,27 +1833,7 @@ router.post('/admin-recover', authLimiter, async (req, res) => {
     // The password alone is not enough when the account has two-factor on:
     // this route hands back a full admin session, so it asks for the code
     // the normal login asks for, under the same per-account limit.
-    if (user.totp_enabled && user.totp_secret) {
-      if (_totpRecentFails(user.id).length >= TOTP_MAX_FAILS) {
-        return res.status(429).json({ error: 'Too many wrong codes. Wait a few minutes and try again.' });
-      }
-      const code = typeof req.body.code === 'string' ? req.body.code.replace(/\s/g, '') : '';
-      if (!code) return res.status(401).json({ error: 'Enter your two-factor code', needsCode: true });
-      const totp = new OTPAuth.TOTP({ issuer: 'Haven', label: user.username, algorithm: 'SHA1', digits: 6, period: 30, secret: OTPAuth.Secret.fromBase32(user.totp_secret) });
-      let ok = acceptTotpCode(user.id, totp, code);
-      if (!ok) {
-        const norm = code.toUpperCase().replace(/-/g, '');
-        const asBackup = norm.slice(0, 4) + '-' + norm.slice(4);
-        const wanted = crypto.createHash('sha256').update(asBackup).digest('hex');
-        const hit = db.prepare('SELECT id FROM totp_backup_codes WHERE user_id = ? AND used = 0 AND code_hash = ?').get(user.id, wanted);
-        if (hit) { db.prepare('UPDATE totp_backup_codes SET used = 1 WHERE id = ?').run(hit.id); ok = true; }
-      }
-      if (!ok) {
-        _totpFails.set(user.id, [..._totpRecentFails(user.id), Date.now()]);
-        return res.status(401).json({ error: 'Invalid code', needsCode: true });
-      }
-      _totpFails.delete(user.id);
-    }
+    if (!_secondFactorOk(req, res, user)) return;
 
     // Recovery restores this account's own admin, or makes it admin when the
     // server has none. After admin has been handed to someone else, it does
@@ -1939,7 +1849,7 @@ router.post('/admin-recover', authLimiter, async (req, res) => {
     grantAdminRole(db, user.id);
 
     // Remove any active ban on the admin
-    db.prepare('DELETE FROM bans WHERE user_id = ?').run(user.id);
+    if (transactionSteps(db, tx => bans.lift(tx, user.id))) req.app.get('invalidateIpBanCache')?.();
 
     // Remove any active mute on the admin
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(user.id);
@@ -2456,6 +2366,9 @@ function _usernameFromClaims(db, claims) {
     const cleaned = c.trim().replace(/[^a-zA-Z0-9_]/g, '');
     if (cleaned.length >= 3) { base = cleaned.slice(0, 20); break; }
   }
+  // A banned account that was deleted keeps its name blocked, also with a
+  // number after it.
+  if (base && bans.blockedName(db, base)) return null;
   // A name the admin blocked is no more use than none.
   if (base && nameRefusal(db, base)) base = '';
   // Nothing usable in the claims: fall back to the subject, which always exists.
@@ -2504,6 +2417,31 @@ function _sameBind(a, b) {
 function _oidcFail(res, code, err) {
   if (err) console.warn(`[OIDC] ${code}:`, err.message || err);
   res.redirect(`/?oidc_error=${encodeURIComponent(code)}`);
+}
+
+// Hand what the sign-in gave to the login page through the document body, not
+// the URL. A token in a query string survives in browser history, proxy logs,
+// and Referer headers (same reasoning as generateConnectToken above).
+function _oidcHandOver(res, key, value, to) {
+  const text = JSON.stringify(JSON.stringify(value)).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  res.set('Cache-Control', 'no-store');
+  // Locked down to exactly what this page uses: one inline script, one
+  // inline style, and a data: favicon so the browser does not go asking for
+  // one and get refused by default-src.
+  res.set('Content-Security-Policy',
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:");
+  res.send(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>Signing in…</title>
+<link rel="icon" href="data:,">
+<style>body{background:#0d0d1a}</style></head>
+<body>
+<script>
+  try {
+    sessionStorage.setItem('${key}', ${text});
+  } catch (e) { /* storage blocked in this browser: the login page just shows the sign-in form again */ }
+  location.replace('${to}');
+</script>
+</body></html>`);
 }
 
 // Begin a login. Nothing is trusted from the query string here; the redirect
@@ -2555,8 +2493,11 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
       .get(cfg.issuerKey, subject);
 
     if (!user) {
+      if (req.ipBanned) return _oidcFail(res, 'ip_banned');
+      if (runSync(whoCanJoin(db)) === 'nobody') return _oidcFail(res, 'closed');
       if (!cfg.createUsers) return _oidcFail(res, 'no_account');
-      const username = _usernameFromClaims(db, claims);
+      const username = bans.blockedIdentity(db, cfg.issuerKey, subject) ? null : _usernameFromClaims(db, claims);
+      if (!username) return _oidcFail(res, 'name_blocked');
       // Never inherit admin from a directory. ADMIN_USERNAME grants admin on
       // local signup, and honouring that here would let anyone who can pick
       // their own username at the IdP walk in as the server admin.
@@ -2569,8 +2510,9 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
       console.log(`🔐 OIDC: created account "${username}" for ${cfg.issuerKey} subject ${subject.slice(0, 8)}…`);
     }
 
-    const banned = db.prepare('SELECT id FROM bans WHERE user_id = ?').get(user.id);
-    if (banned) return _oidcFail(res, 'banned');
+    const ban = await banPage.about(user, 'sso');
+    if (ban) return _oidcHandOver(res, 'haven_ban', ban, '/?banned=1');
+    if (req.ipBanned) return _oidcFail(res, 'ip_banned');
 
     // Keep the display name in step with the directory, but never clobber a
     // name the user set inside Haven.
@@ -2602,36 +2544,14 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
     // key already on the server means "enter your passphrase to unlock this
     // device", none means "set one".
     const e2eReady = !!(user.encrypted_private_key && user.e2e_key_salt);
-    const handoff = JSON.stringify({
+    _oidcHandOver(res, 'haven_oidc_handoff', {
       token,
       user: { id: user.id, username: user.username, isAdmin: !!user.is_admin, displayName },
       e2eReady,
-    });
-
-    // Hand the session to the login page through the document body, not the
-    // URL. A token in a query string survives in browser history, proxy logs,
-    // and Referer headers (same reasoning as generateConnectToken above).
-    res.set('Cache-Control', 'no-store');
-    // Locked down to exactly what this page uses: one inline script, one
-    // inline style, and a data: favicon so the browser does not go asking for
-    // one and get refused by default-src.
-    res.set('Content-Security-Policy',
-      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:");
-    res.send(`<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Signing in…</title>
-<link rel="icon" href="data:,">
-<style>body{background:#0d0d1a}</style></head>
-<body>
-<script>
-  try {
-    sessionStorage.setItem('haven_oidc_handoff', ${JSON.stringify(handoff).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')});
-  } catch (e) { /* storage blocked in this browser: the login page just shows the sign-in form again */ }
-  location.replace('/?oidc=1');
-</script>
-</body></html>`);
+    }, '/?oidc=1');
   } catch (err) {
     _oidcFail(res, 'exchange_failed', err);
   }
 });
 
-module.exports = { sessionStands, router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail, passwordLimited: _pwBlocked, notePasswordFail: _notePwFail, acceptedTerms };
+module.exports = { sessionStands, router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail, passwordRefusal, acceptedTerms };

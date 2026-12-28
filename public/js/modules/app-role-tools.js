@@ -1,6 +1,5 @@
-// Role templates, channel templates, role-gated channels, per-role upload caps
-// and self-assign role menus. Everything here hangs off existing surfaces:
-// the Role Management modal, the Create Channel section, Channel Functions,
+// Channel templates, per-role upload caps and self-assign
+// role menus. Everything here hangs off existing surfaces: the Create Channel section, Channel Functions,
 // and the message list.
 export default {
 
@@ -34,127 +33,15 @@ export default {
   },
 
   // ═══════════════════════════════════════════════════════
-  // ROLE TEMPLATES
-  // ═══════════════════════════════════════════════════════
-  _roleTemplates() {
-    const own = ['edit_own_messages', 'delete_own_messages'];
-    const member = [...own, 'send_self_destruct', 'upload_files', 'use_voice', 'use_tts', 'view_history', 'view_channel_members'];
-    return [
-      { key: 'member', emoji: '👤', level: 1, color: '#95a5a6', perms: member },
-      { key: 'blank', emoji: '📄', level: 25, color: '#aaaaaa', perms: [] },
-      { key: 'moderator', emoji: '🛡️', level: 50, color: '#3498db',
-        perms: [...member, 'delete_message', 'delete_lower_messages', 'pin_message', 'archive_messages', 'kick_user', 'mute_user', 'ban_user',
-          'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'manage_channel_settings', 'create_channel', 'create_temp_channel',
-          'invite_users', 'mention_everyone', 'view_all_members', 'manage_music_queue', 'promote_user', 'read_only_override', 'view_audit_log'] },
-      { key: 'helper', emoji: '🤝', level: 30, color: '#2ecc71',
-        perms: [...member, 'delete_lower_messages', 'pin_message', 'mute_user', 'set_channel_topic', 'create_temp_channel', 'invite_users', 'manage_music_queue'] },
-      { key: 'trusted', emoji: '⭐', level: 10, color: '#f1c40f',
-        perms: [...member, 'create_temp_channel', 'invite_users', 'manage_music_queue'] },
-      { key: 'event_host', emoji: '🎉', level: 20, color: '#9b59b6',
-        perms: [...member, 'create_temp_channel', 'set_channel_topic', 'mention_everyone', 'manage_music_queue', 'manage_soundboard'] },
-      { key: 'media_poster', emoji: '📸', level: 5, color: '#e67e22', perms: [...member], maxUploadMb: 100 },
-      { key: 'group', emoji: '🏷️', level: 0, color: '#95a5a6', perms: [] },
-    ];
-  },
-
-  _openRoleTemplatePicker() {
-    const tpls = this._roleTemplates();
-    const body = `<p class="settings-hint">${t('settings.admin.role_templates.hint')}</p>
-      <div class="role-tpl-grid">${tpls.map(tp => `
-        <button class="role-tpl-card" type="button" data-key="${tp.key}">
-          <span class="role-tpl-emoji">${tp.emoji}</span>
-          <b>${t(`settings.admin.role_templates.${tp.key}`)}</b>
-          <small>${t(`settings.admin.role_templates.${tp.key}_desc`)}</small>
-          <small class="muted-text">Lv.${tp.level} · ${tp.level === 0 ? t('settings.admin.role_templates.no_perms') : t('settings.admin.role_templates.perm_count', { count: tp.perms.length })}${tp.maxUploadMb ? ` · ${tp.maxUploadMb} MB` : ''}</small>
-        </button>`).join('')}</div>`;
-    const ov = this._openToolModal({ title: t('settings.admin.roles_create_title'), body, wide: true });
-    ov.querySelectorAll('.role-tpl-card').forEach(btn => btn.addEventListener('click', async () => {
-      const tp = tpls.find(x => x.key === btn.dataset.key);
-      ov.remove();
-      const name = await this._showPromptModal(t('settings.admin.roles_create_title'), t('settings.admin.roles_create_hint'), tp.key === 'blank' ? '' : t(`settings.admin.role_templates.${tp.key}`));
-      if (!name || !name.trim()) return;
-      const levelStr = await this._showPromptModal(t('settings.admin.roles_level_title'), t('settings.admin.roles_level_hint'), String(tp.level));
-      if (levelStr === null) return;
-      const level = parseInt(levelStr, 10);
-      if (isNaN(level) || level < 0 || level > 99) { this._showToast(t('settings.admin.roles_level_invalid'), 'error'); return; }
-      // A role made at level 50 or above starts able to create channels and
-      // change their settings. Only a default: both can be unticked after.
-      const levelDefaults = level >= 50 ? ['create_channel', 'manage_channel_settings'] : [];
-      this._roleEmit('create-role', {
-        name: name.trim().slice(0, 30), level, color: tp.color,
-        permissions: level > 0 ? [...new Set([...tp.perms, ...levelDefaults])] : [],
-        maxUploadMb: tp.maxUploadMb || null
-      }, (res) => {
-        if (res.error) { this._showToast(res.error, 'error'); return; }
-        this._showToast(t('settings.admin.roles_created'), 'success');
-        if (res.roleId) this._selectedRoleId = res.roleId;
-        this._loadRoles();
-      });
-    }));
-  },
-
-  // ═══════════════════════════════════════════════════════
-  // ROLE GATE (who may open a channel, on top of membership)
-  // ═══════════════════════════════════════════════════════
-  _roleGateOf(ch) {
-    try {
-      const g = typeof ch?.role_gate === 'string' ? JSON.parse(ch.role_gate) : ch?.role_gate;
-      return g && Array.isArray(g.roles) && g.roles.length ? { mode: g.mode === 'all' ? 'all' : 'any', roles: g.roles.map(Number) } : null;
-    } catch { return null; }
-  },
-
-  _openRoleGateModal(code) {
-    const ch = this.channels.find(c => c.code === code);
-    if (!ch) return;
-    const gate = this._roleGateOf(ch);
-    const chosen = new Set(gate ? gate.roles : []);
-    const mode = gate ? gate.mode : 'any';
-    this._roleEmit('get-roles', {}, (res) => {
-      const roles = (res.roles || []).filter(r => r.scope !== 'channel');
-      const body = `<p class="settings-hint">${t('channel_functions.role_gate_hint')}</p>
-        <div class="rg-mode">
-          <label class="toggle-row"><span>${t('channel_functions.role_gate_any')}</span><input type="radio" name="rg-mode" value="any" ${mode === 'any' ? 'checked' : ''}></label>
-          <label class="toggle-row"><span>${t('channel_functions.role_gate_all')}</span><input type="radio" name="rg-mode" value="all" ${mode === 'all' ? 'checked' : ''}></label>
-        </div>
-        <div class="rg-roles">${roles.length ? roles.map(r => `
-          <label class="toggle-row">
-            <span><span class="role-color-dot" style="background:${this._roleFill(r, '#aaa')}"></span> ${this._escapeHtml(r.name)} <span class="muted-text">Lv.${r.level}</span></span>
-            <input type="checkbox" class="rg-role" value="${r.id}" ${chosen.has(r.id) ? 'checked' : ''}>
-          </label>`).join('') : `<p class="muted-text">${t('settings.admin.roles_no_custom')}</p>`}</div>
-        <small class="settings-hint">${t('channel_functions.role_gate_clear_hint')}</small>`;
-      this._openToolModal({
-        title: `${t('channel_functions.role_gate')} · #${this._escapeHtml(ch.name)}`, body,
-        confirmText: t('settings.admin.roles_save'),
-        onConfirm: (ov) => {
-          const picked = [...ov.querySelectorAll('.rg-role:checked')].map(i => parseInt(i.value, 10));
-          const m = ov.querySelector('input[name="rg-mode"]:checked')?.value || 'any';
-          this.socket.emit('set-channel-role-gate', { code, mode: m, roles: picked }, (r) => {
-            if (r?.error) return this._showToast(r.error, 'error');
-            ch.role_gate = r.roleGate ? JSON.stringify(r.roleGate) : null;
-            this._updateChannelFunctionsPanel?.(ch);
-            this._showToast(t('channel_functions.role_gate_saved'), 'success');
-          });
-        }
-      });
-    });
-  },
-
-  _roleGateBadge(ch) {
-    const gate = this._roleGateOf(ch);
-    if (!gate) return { on: false, text: t('channel_functions.off') };
-    return { on: true, text: t(gate.mode === 'all' ? 'channel_functions.role_gate_badge_all' : 'channel_functions.role_gate_badge_any', { count: gate.roles.length }) };
-  },
-
-  // ═══════════════════════════════════════════════════════
   // CHANNEL TEMPLATES
   // ═══════════════════════════════════════════════════════
   _builtinChannelTemplates() {
     return [
       { key: 'chat', emoji: '💬', fields: {} },
-      { key: 'announcements', emoji: '📢', fields: { readOnly: true, announcement: true, addAllMembers: true } },
+      { key: 'announcements', emoji: '📢', fields: { readOnly: true, announcement: true } },
       { key: 'forum', emoji: '🗂️', fields: { isForum: true } },
       { key: 'team', emoji: '🔒', fields: { isPrivate: true } },
-      { key: 'event', emoji: '🎉', fields: { temporary: true, duration: 24, addAllMembers: true } },
+      { key: 'event', emoji: '🎉', fields: { temporary: true, duration: 24 } },
       { key: 'slow', emoji: '🐢', fields: { slowMode: 30 } },
       { key: 'text_only', emoji: '📝', fields: { voiceEnabled: false } },
     ];
@@ -197,7 +84,6 @@ export default {
     set('new-channel-private', f.isPrivate);
     set('new-channel-temporary', f.temporary);
     set('new-channel-forum', f.isForum);
-    set('new-channel-add-all', f.addAllMembers && !f.isPrivate);
     this._fillChannelMoreOptions(f);
     const dur = document.getElementById('new-channel-duration');
     if (dur && f.duration) dur.value = f.duration;
@@ -305,7 +191,7 @@ export default {
       return null;
     };
     const build = (menu) => this._roleEmit('get-roles', {}, (res) => {
-      const roles = (res.roles || []).filter(r => r.scope !== 'channel');
+      const roles = res.roles || [];
       const chans = this.channels.filter(c => !c.is_dm);
       if (!roles.length) { this._showToast(t('settings.admin.roles_no_custom'), 'error'); return; }
       const saved = new Map(((menu && menu.roles) || []).map(r => [Number(r.roleId), r.emoji]));
@@ -327,7 +213,7 @@ export default {
         <small class="settings-hint">${t('settings.admin.role_menu.max_picks_hint')}</small>
         <div class="rm-roles">${roles.map((r, i) => `
           <div class="rm-row">
-            <label class="toggle-row"><span><span class="role-color-dot" style="background:${this._roleFill(r, '#aaa')}"></span> ${this._escapeHtml(r.name)} <span class="muted-text">Lv.${r.level}</span></span><input type="checkbox" class="rm-role" value="${r.id}"${saved.has(r.id) ? ' checked' : ''}></label>
+            <label class="toggle-row"><span><span class="role-color-dot" style="background:${this._roleFill(r, '#aaa')}"></span> ${this._escapeHtml(r.name)}</span><input type="checkbox" class="rm-role" value="${r.id}"${saved.has(r.id) ? ' checked' : ''}></label>
             ${(() => { const e = saved.get(r.id) || platform(r.name) || defaults[i % defaults.length]; return `<button type="button" class="rm-emoji-btn" data-emoji="${this._escapeHtml(e)}" title="${this._escapeHtml(t('settings.admin.role_menu.emoji_pick'))}" aria-label="${this._escapeHtml(t('settings.admin.role_menu.emoji_pick'))}">${this._emojiGlyphHtml(e, 22)}</button>`; })()}
           </div>`).join('')}</div>`;
       const ov = this._openToolModal({

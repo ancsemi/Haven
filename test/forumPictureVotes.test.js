@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3447;
 const BASE = `http://localhost:${PORT}`;
@@ -101,7 +102,7 @@ test('votes on the pictures of a blog post', async (t) => {
 
   const code = await makeForum(A, 'gallery');
   A.emit('enter-channel', { code });
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(200);
   B.emit('enter-channel', { code });
   await wait(200);

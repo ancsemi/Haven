@@ -5,6 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 const h = createHarness(3778, 'voice-link');
 test.before(() => h.start());
 test.after(() => h.stop());
@@ -18,7 +19,7 @@ test('a link report reaches the other person in the same call and nobody else', 
   const { code } = (await created).find((c) => c.name === 'ops');
   const B = await h.connect(bob.token);
   const E = await h.connect(eve.token);
-  for (const socket of [B, E]) socket.emit('join-channel', { code });
+  for (const socket of [B, E]) joinChannel(A, socket, code);
   await wait(300);
   for (const socket of [A, B]) {
     const joined = h.next(socket, 'voice-existing-users', (d) => d?.channelCode === code);

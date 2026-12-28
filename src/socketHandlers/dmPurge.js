@@ -3,7 +3,7 @@
 const storage = require('../storage');
 const { releasableUploads } = require('./helpers');
 const group = require('../db/groupDms');
-const { clearChannelRuntimeState } = require('../channelRotation');
+const { clearChannelRuntimeState } = require('../channelRuntime');
 const { protectedCount, countKept, CONVERSATION_REFUSAL } = require('../protectedMessages');
 
 const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
@@ -72,7 +72,8 @@ function* deleteDm(tx, socket, ctx, data, callback, leave, deleteForEveryone) {
   const ch = yield group.channel(tx, code, { lock: true });
   if (!ch) return fail('DM not found');
   const member = yield group.member(tx, ch.id, socket.user.id);
-  if (!member && !socket.user.isAdmin) return fail('Not authorized');
+  // Other people's conversations are the Owner's alone to remove.
+  if (!member && !socket.user.isOwner) return fail('Not authorized');
   if (ch.is_group) {
     if (member) return yield* leave(tx, ch, socket.user.id, data.attachments);
     return yield* deleteForEveryone(tx, ch, data.attachments);

@@ -34,7 +34,6 @@ function invalidate() { _cache.expires = 0; }
 const DEFAULTS = {
   automod_enabled: 'false',
   automod_link_mode: 'off',                 // 'off' | 'allowlist' | 'blocklist'
-  automod_link_exempt_level: '50',          // effective level at/above which links are never filtered
   automod_link_min_account_hours: '0',      // accounts younger than this can post no links at all
   automod_new_account_post_minutes: '0',    // accounts younger than this can post nothing at all (#5742)
   automod_scan_edits: 'true',
@@ -114,14 +113,9 @@ function enabled() { return settings().automod_enabled === 'true'; }
 // Build the plain-object policy the shared rules module consumes. This is the
 // same shape sent to clients over the socket, so both sides evaluate against
 // byte-identical input.
-// Admins, and people at or above "Skip filtering at role level", are never
-// filtered. The browser checks links in encrypted DMs itself, so it is told
+// Admins, and people with Skip Link Filter (`exempt`), are never filtered.
+// The browser checks links in encrypted DMs itself, so it is told
 // who in a DM this covers (socketHandlers/index.js).
-function linkExempt({ isAdmin, effectiveLevel }) {
-  if (isAdmin) return true;
-  const exemptLevel = parseInt(settings().automod_link_exempt_level, 10);
-  return Number.isFinite(exemptLevel) && exemptLevel >= 0 && Number.isFinite(effectiveLevel) && effectiveLevel >= exemptLevel;
-}
 
 function domainLists(rows) {
   const allow = new Map(), deny = new Map();
@@ -180,7 +174,8 @@ const extractUrls = rules.extractUrls;
 // The image hosts the GIF picker's services send from (server.js fetchGifs).
 const GIF_HOSTS = ['giphy.com', 'tenor.com', 'klipy.com'];
 
-// ctx: { userId, isAdmin, effectiveLevel, createdAt, surface, markdown }
+// ctx: { userId, isAdmin, exempt, createdAt, surface, markdown }
+// exempt: holds Skip Link Filter.
 // markdown: the text is a chat message, so bare addresses inside code do not count.
 // surface is one of 'message' | 'edit' | 'dm' | 'profile' | 'channel'.
 //
@@ -205,14 +200,9 @@ function checkTextAgainst(text, ctx, state) {
   if (ctx.surface === 'dm' && s.automod_scan_dms !== 'true') return { ok: true };
   if (ctx.surface === 'profile' && s.automod_scan_profile !== 'true') return { ok: true };
 
-  // Admins and sufficiently-ranked staff are never filtered. Checked before
+  // Admins and people with Skip Link Filter are never filtered. Checked before
   // anything else so a mod pasting a link into a locked-down channel works.
-  if (ctx.isAdmin) return { ok: true };
-  const exemptLevel = parseInt(s.automod_link_exempt_level, 10);
-  if (Number.isFinite(exemptLevel) && exemptLevel >= 0 &&
-      Number.isFinite(ctx.effectiveLevel) && ctx.effectiveLevel >= exemptLevel) {
-    return { ok: true };
-  }
+  if (ctx.isAdmin || ctx.exempt) return { ok: true };
 
   // ── Word groups (#5614) ──
   // Before the link rules, and independent of the link policy being on. DMs
@@ -308,8 +298,8 @@ function countsAsStrike(verdict, createdAt, now = Date.now()) {
 // links; this one stops everything, for servers that get spam bots which
 // register and post straight away.
 //
-// ctx: { isAdmin, createdAt, effectiveLevel: () => number }. The level is a
-// function so the role lookup only runs for an account that is still young.
+// ctx: { isAdmin, createdAt, exempt }. exempt may be a function, so the role
+// lookup only runs for an account that is still young.
 // An account with no creation date (older than the column) counts as old.
 function newAccountWaitMinutes(ctx = {}, s = settings()) {
   if (s.automod_enabled !== 'true') return 0;
@@ -320,9 +310,7 @@ function newAccountWaitMinutes(ctx = {}, s = settings()) {
   if (!Number.isFinite(created)) return 0;
   const leftMs = minutes * 60000 - (Date.now() - created);
   if (leftMs <= 0) return 0;
-  const exemptLevel = parseInt(s.automod_link_exempt_level, 10);
-  const level = typeof ctx.effectiveLevel === 'function' ? ctx.effectiveLevel() : ctx.effectiveLevel;
-  if (Number.isFinite(exemptLevel) && exemptLevel >= 0 && Number.isFinite(level) && level >= exemptLevel) return 0;
+  if (typeof ctx.exempt === 'function' ? ctx.exempt() : ctx.exempt) return 0;
   return Math.max(1, Math.ceil(leftMs / 60000));
 }
 
@@ -431,6 +419,5 @@ module.exports = {
   recordInfraction,
   escalationConfig,
   policy,
-  linkExempt,
   DEFAULTS
 };

@@ -4,7 +4,7 @@
 // Usage in JS:   t('auth.login.submit')
 //                t('toasts.channel_created', { name: 'general', code: 'ABCD1234' })
 // Usage in HTML: <button data-i18n="auth.login.submit">Login</button>
-//                <input data-i18n-placeholder="app.sidebar.join_placeholder">
+//                <input data-i18n-placeholder="app.sidebar.channel_name_placeholder">
 //                <button data-i18n-title="app.actions.logout">...</button>
 // ──────────────────────────────────────────────────────────────────────────
 

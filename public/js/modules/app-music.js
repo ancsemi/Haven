@@ -337,7 +337,7 @@ _handleMusicShared(data) {
 _canControlMusic() {
   return this.user?.isAdmin ||
     this._musicRequestorId === this.user?.id ||
-    this._hasPerm('manage_music_queue');
+    this._hasPermHere('manage_music_queue', this.voice?.currentChannel);
 },
 //Music control permission validation
 _applyMusicControlPermissions() {
@@ -435,7 +435,7 @@ _renderMusicQueueModal() {
   const tableWrap = table?.closest('.music-queue-table-wrap');
   if (!body || !summary || !table || !tableWrap) return;
   const queue = this._musicQueue || [];
-  const canManage = this.user?.isAdmin || this._hasPerm('manage_music_queue');
+  const canManage = this._hasPermHere('manage_music_queue', this.voice?.currentChannel);
   table.classList.toggle('music-queue-readonly', !canManage);
   const shuffleBtn = document.getElementById('shuffle-music-queue-btn');
   if (shuffleBtn) shuffleBtn.style.display = (canManage && queue.length >= 2) ? '' : 'none';

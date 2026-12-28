@@ -5,6 +5,7 @@ const test = require('node:test');
 const Database = require('better-sqlite3');
 const { pathToFileURL } = require('node:url');
 const { createHarness } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 const load = async (name) => (await import(pathToFileURL(path.join(__dirname, '..', 'public', 'js', 'modules', name)).href)).default;
 let app;
 let buttons = [];
@@ -60,8 +61,8 @@ test('the server lists who holds each role the menu hands out, live and on load'
   const water = (await h.ask(A, 'create-role', { name: 'Water', level: 2, permissions: [] })).roleId;
   A.emit('create-channel', { name: 'roles' });
   const ch = (await h.next(A, 'channels-list', (l) => l.some(c => c.name === 'roles'))).find(c => c.name === 'roles');
-  A.emit('join-channel', { code: ch.code });
-  B.emit('join-channel', { code: ch.code });
+  joinChannel(A, A, ch.code);
+  joinChannel(A, B, ch.code);
   await h.next(B, 'channel-joined', (c) => c.code === ch.code);
   const menu = await h.ask(A, 'create-role-menu', { code: ch.code, title: 'Elements', roles: [{ roleId: fire, emoji: '🔥' }, { roleId: water, emoji: '💧' }] });
   assert.ok(menu.success, JSON.stringify(menu));

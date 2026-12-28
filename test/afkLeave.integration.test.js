@@ -12,6 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3499, 'afk-leave');
 
@@ -33,7 +34,7 @@ test('an idle member is disconnected from voice', { timeout: 150000 }, async () 
   assert.ok(await saved, 'the setting is stored');
 
   const B = await h.connect(bob.token);
-  B.emit('join-channel', { code: room.code });
+  joinChannel(A, B, room.code);
   await wait(300);
   const inVoice = h.next(B, 'voice-existing-users', (d) => d && d.channelCode === room.code);
   B.emit('voice-join', { code: room.code });

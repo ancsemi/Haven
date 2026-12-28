@@ -9,18 +9,18 @@
  * same right as its Channel Functions.
  */
 const types = require('../channelTypes');
+const accessLists = require('../accessLists');
 
 module.exports = function register(socket, ctx) {
   const { io, db, userHasPermission, broadcastChannelLists, handleVoiceLeave, broadcastVoiceUsers, botAudioManager, state } = ctx;
 
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
-  const canManageTypes = () => socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
+  const canManageTypes = () => userHasPermission(socket.user.id, 'manage_server');
   // The same check as Channel Functions (_canManageSettingsOf in channels.js).
   const canManageSettingsOf = (channel) => {
     if (socket.user.isAdmin) return true;
     if (!userHasPermission(socket.user.id, 'manage_channel_settings', channel.id)) return false;
-    if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) return false;
-    return ctx.roleGateAllows(socket.user.id, channel);
+    return !ctx.openRefusal(socket.user, channel.id);
   };
   const audit = (action, name, details) => {
     if (typeof ctx.logAudit === 'function') ctx.logAudit({ actor: socket.user, action, target_type: 'channel_type', target_name: name, details });
@@ -33,7 +33,8 @@ module.exports = function register(socket, ctx) {
     const changes = type ? types.changesFor(channel, type.functions) : [];
     db.transaction(() => {
       for (const [fn, value] of changes) {
-        db.prepare(`UPDATE channels SET ${types.COLUMN[fn]} = ? WHERE id = ?`).run(value, channel.id);
+        if (fn === 'read_only') accessLists.toggleReadOnly(db, channel.id, !!value);
+        else db.prepare(`UPDATE channels SET ${types.COLUMN[fn]} = ? WHERE id = ?`).run(value, channel.id);
       }
       db.prepare('UPDATE channels SET type_id = ? WHERE id = ?').run(type ? type.id : null, channel.id);
     })();

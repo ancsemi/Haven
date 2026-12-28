@@ -25,17 +25,14 @@ _openChannelCtxMenu(code, btnEl) {
   if (!menu) return;
   // Show/hide admin-only items (also allow users with create_channel perm)
   const isAdmin = this.user && this.user.isAdmin;
-  const canManageChannels = isAdmin || this._hasPerm('create_channel');
+  const canManageChannels = this._hasPermHere('create_channel', code);
   // (#5467) Channel Functions is gated on its own permission now, so a
   // moderator who runs one channel can configure it without also holding
   // create_channel. The answer is per channel and comes from the server
-  // (canManageSettings on the channel row); the flat permission list can't
-  // tell "manage this channel" apart from "manage some other channel", so it
-  // used to show the entry everywhere once you held the permission anywhere.
+  // (canManageSettings on the channel row).
   const ch = this.channels.find(c => c.code === code);
   const canManageSettings = isAdmin || !!(ch && ch.canManageSettings);
   const canManageSubs = isAdmin || !!(ch && ch.canManageSubs);
-  const isMod = isAdmin || this._canModerate();
   menu.querySelectorAll('.admin-only').forEach(el => {
     el.style.display = canManageChannels ? '' : 'none';
   });
@@ -65,18 +62,18 @@ _openChannelCtxMenu(code, btnEl) {
   }
   // Show delete button for users with delete_channel permission even if not admin
   const deleteBtn = menu.querySelector('[data-action="delete"]');
-  if (deleteBtn && !canManageChannels && this._hasPerm('delete_channel')) {
+  if (deleteBtn && !canManageChannels && this._hasPermHere('delete_channel', code)) {
     deleteBtn.style.display = '';
   }
   // Also show delete for users who created a temp channel
-  if (deleteBtn && !canManageChannels && !this._hasPerm('delete_channel')) {
+  if (deleteBtn && !canManageChannels && !this._hasPermHere('delete_channel', code)) {
     if (ch && ch.is_temp_voice && ch.created_by === this.user?.id) {
       deleteBtn.style.display = '';
     }
   }
-  menu.querySelectorAll('.mod-only').forEach(el => {
-    el.style.display = isMod ? '' : 'none';
-  });
+  // Who may see and do what here, for whoever manages the channel's access.
+  const permsCtxBtn = menu.querySelector('[data-action="channel-permissions"]');
+  if (permsCtxBtn) permsCtxBtn.style.display = ch && !ch.is_dm && this._hasPermHere('manage_access', code) ? '' : 'none';
   // Always reset the Channel Functions panel to closed when the menu opens
   const cfnPanel = document.getElementById('channel-functions-panel');
   if (cfnPanel) cfnPanel.style.display = 'none';
@@ -89,7 +86,7 @@ _openChannelCtxMenu(code, btnEl) {
   if (markReadBtn) markReadBtn.style.display = (this.unreadCounts[code] > 0 || (this.forumUnread?.[code] || 0) > 0) ? '' : 'none';
   const copyChannelLinkBtn = menu.querySelector('[data-action="copy-channel-link"]');
   if (copyChannelLinkBtn) {
-    const canShare = !!(ch && !ch.is_dm && !ch.is_private && ch.code_visibility !== 'private');
+    const canShare = !!(ch && !ch.is_dm && !ch.is_private);
     copyChannelLinkBtn.style.display = canShare ? '' : 'none';
   }
   // Show "Create Sub-channel" only to people who manage this channel's
@@ -102,14 +99,10 @@ _openChannelCtxMenu(code, btnEl) {
     const canCreateSub = isAdmin || !!(ch && ch.canManageSubs);
     createSubBtn.style.display = (canCreateSub && ch && !ch.parent_channel_id) ? '' : 'none';
   }
-  // (#5424) The Rename action was only shown to moderators (effective level
-  // >= 25), so granting rename_channel / rename_sub_channel had no effect in
-  // the UI even though the server enforces exactly those permissions. Show it
-  // whenever the user actually holds the matching rename permission.
   const renameCtxBtn = menu.querySelector('[data-action="rename-channel"]');
   if (renameCtxBtn && ch) {
     const renamePerm = ch.parent_channel_id ? 'rename_sub_channel' : 'rename_channel';
-    const canRename = isMod || this._hasPerm(renamePerm);
+    const canRename = this._hasPermHere(renamePerm, code);
     renameCtxBtn.style.display = canRename ? '' : 'none';
   }
   // Only display the divider when the "rename-channel" and/or "create-sub-channel" buttons are visible.
@@ -154,7 +147,7 @@ _openChannelCtxMenu(code, btnEl) {
   const inVoice = this.voice && this.voice.inVoice;
   const inThisChannel = inVoice && this.voice.currentChannel === code;
   const isVoiceOff = ch && ch.voice_enabled === 0;
-  const _noVP = !this.user?.isAdmin && !this.user?.isGuest && !this._hasPerm('use_voice');
+  const _noVP = !this._hasPermHere('use_voice', code);
   if (joinVoiceBtn) joinVoiceBtn.style.display = (inThisChannel || isVoiceOff || _noVP) ? 'none' : '';
   if (leaveVoiceBtn) leaveVoiceBtn.style.display = inVoice ? '' : 'none';
   // Position near the button
@@ -307,13 +300,29 @@ _channelAllowsReactions(code) {
 },
 _channelBlocksPosting(code) {
   const ch = (this.channels || []).find(c => c.code === (code || this.currentChannel));
-  return !!(ch && ch.read_only === 1 && !ch.is_dm && !this.user?.isAdmin && !ch.canOverrideReadOnly);
+  return !!(ch && !ch.is_dm && !this.user?.isAdmin && ch.canSend === false);
+},
+// Writing in a thread is apart from writing in the channel, and so is starting
+// one with the first reply. Every topic of a forum is a thread already.
+_threadBlocksPosting(parentId) {
+  const ch = (this.channels || []).find(c => c.code === this.currentChannel);
+  if (!ch || ch.is_dm || this.user?.isAdmin) return false;
+  if (ch.canReplyInThreads === false) return true;
+  const exists = ch.is_forum || document.querySelector(`[data-msg-id="${parentId}"] .thread-preview`)
+    || (String(this._activeThreadParent) === String(parentId) && document.querySelector('#thread-messages [data-msg-id]'));
+  return !exists && ch.canStartThreads === false;
 },
 
 _applyReactionLock() {
   const allowed = this._channelAllowsReactions(this.currentChannel);
   const postBlocked = this._channelBlocksPosting(this.currentChannel);
-  document.querySelectorAll('#messages :is([data-action="reply"], [data-action="quote"], [data-action="thread"])').forEach(el => { el.hidden = postBlocked; });
+  document.querySelectorAll('#messages :is([data-action="reply"], [data-action="quote"])').forEach(el => { el.hidden = postBlocked; });
+  document.querySelectorAll('#messages [data-action="thread"]').forEach(el => { el.hidden = this._threadBlocksPosting(el.closest('[data-msg-id]')?.dataset.msgId); });
+  // Your roles can change while the messages are on screen.
+  document.querySelectorAll('#messages .msg-toolbar :is([data-action="edit"], [data-action="delete"]), #thread-messages :is([data-thread-action="edit"], [data-thread-action="delete"])').forEach(el => {
+    const author = Number(el.closest('[data-user-id]')?.dataset.userId);
+    el.hidden = !((el.dataset.action || el.dataset.threadAction) === 'edit' ? this._canEditMessage(author === this.user?.id, null, !!el.dataset.threadAction) : this._canDeleteMessage(author));
+  });
   const lockRoots = [
     document.getElementById('messages'),
     document.getElementById('thread-messages')
@@ -378,8 +387,9 @@ _updateChannelFunctionsPanel(ch) {
     this._setCfnBadge('forum-blog-pics-only', picsOn, t(picsOn ? 'channel_functions.on' : 'channel_functions.off'));
   }
   this._setCfnBadge('private', isPrivate, t(isPrivate ? 'channel_functions.on' : 'channel_functions.off'));
-  const gateBadge = this._roleGateBadge(ch);
-  this._setCfnBadge('role-gate', gateBadge.on, gateBadge.text);
+  // Who gets into a private channel is for whoever manages its access.
+  const privateRow = document.querySelector('.cfn-row[data-fn="private"]');
+  if (privateRow) privateRow.style.display = isPrivate && ch.canManageAccess === false ? 'none' : '';
   // Saving a template writes a server setting, so only manage_server holders see the row.
   const tplRow = document.querySelector('.cfn-row[data-fn="save-template"]');
   if (tplRow) tplRow.style.display = (!ch.is_dm && this._canSaveChannelTemplates()) ? '' : 'none';
@@ -421,21 +431,6 @@ _updateChannelFunctionsPanel(ch) {
   // Announcement channel
   const isAnnouncement = ch.notification_type === 'announcement';
   this._setCfnBadge('announcement', isAnnouncement, t(isAnnouncement ? 'channel_functions.on' : 'channel_functions.off'));
-  // (#5389) Default role badge: show role name when set, else "None".
-  // Hide for DMs since DMs have no role concept.
-  // (#5467) Setting a channel's default role hands out a role, so the server
-  // gates it on manage_roles, so hide the row for anyone who lacks that.
-  const canSetDefaultRole = isAdmin || this._hasPerm('manage_roles');
-  const defaultRoleRow = document.querySelector('.cfn-row[data-fn="default-role"]');
-  if (defaultRoleRow) {
-    defaultRoleRow.style.display = (ch.is_dm || !canSetDefaultRole) ? 'none' : '';
-    if (!ch.is_dm) {
-      const drId = ch.default_role_id || null;
-      const role = drId && Array.isArray(this._allRoles)
-        ? this._allRoles.find(r => r.id === drId) : null;
-      this._setCfnBadge('default-role', !!drId, role ? role.name : (drId ? `#${drId}` : 'None'));
-    }
-  }
   // Self Destruct timer
   const hasExpiry = !!ch.expires_at;
   if (hasExpiry) {
@@ -652,9 +647,9 @@ _openDmCtxMenu(code, anchorEl, mouseEvent) {
       });
     }
   }
-  // Only the server admin can delete a group for everyone in it (#5740).
+  // Only the Owner can delete a group for everyone in it (#5740).
   const groupDelAllBtn = menu.querySelector('[data-action="dm-group-delete-all"]');
-  if (groupDelAllBtn) groupDelAllBtn.style.display = isGroup && this.user?.isAdmin ? '' : 'none';
+  if (groupDelAllBtn) groupDelAllBtn.style.display = isGroup && this.user?.isOwner ? '' : 'none';
   // Show/hide "Mark as Read" based on unread count
   const markReadBtn = menu.querySelector('[data-action="dm-mark-read"]');
   if (markReadBtn) markReadBtn.style.display = (this.unreadCounts[code] > 0) ? '' : 'none';

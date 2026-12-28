@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { io } = require('socket.io-client');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3653, 'bot-accounts');
 test.before(() => h.start());
@@ -37,7 +38,7 @@ test('a bot account signs in with its token and works like a member', async () =
   const second = h.next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'other'));
   A.emit('create-channel', { name: 'other' });
   await second;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
 
   // Only Manage Bots (or the admin) makes one; the token comes back once.
   assert.ok((await h.ask(B, 'create-bot', { name: 'sneaky' })).error);
@@ -60,7 +61,7 @@ test('a bot account signs in with its token and works like a member', async () =
   assert.ok(where.channels.find((c) => c.code === code && c.inChannel && c.canRemove));
   assert.equal((await h.ask(A, 'update-channel-members', { code, add: [], remove: [botId] })).removed, 1);
   assert.equal((await h.ask(A, 'update-channel-members', { code, add: [botId], remove: [] })).added, 1);
-  R.emit('join-channel', { code });
+  joinChannel(A, R, code);
   B.emit('enter-channel', { code });
   await wait(300);
 

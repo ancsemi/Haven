@@ -62,7 +62,6 @@
 [data-theme="win95"] .sidebar-bottom-btn:active { border: 3px inset #808080; }
 [data-theme="win95"] .channel-header { background: linear-gradient(90deg, #000080, #1084d0); border-bottom: 3px outset #fff; color: #fff; }
 [data-theme="win95"] .channel-header * { color: #fff; }
-[data-theme="win95"] .channel-code-tag { background: #fff; color: #000; border: 1px inset #808080; border-radius: 0; }
 [data-theme="win95"] .btn-sm { background: #bfbfbf; color: #000; border: 3px outset #fff; border-radius: 0; }
 [data-theme="win95"] .btn-sm:hover { background: #dfdfdf; color: #000; }
 [data-theme="win95"] .btn-sm:active { border: 3px inset #808080; }

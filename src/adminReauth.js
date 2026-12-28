@@ -10,7 +10,6 @@
 // browser history and proxy logs.
 
 const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
 const OTPAuth = require('otpauth');
 
 const TICKET_MS = 2 * 60 * 1000;
@@ -33,11 +32,8 @@ async function checkAdminReauth(db, userId, { password, code, ip } = {}) {
   }
   if (hasLocalPassword(user)) {
     if (typeof password !== 'string' || !password) return 'Enter your password';
-    if (auth.passwordLimited(user.id, ip)) return 'Too many wrong passwords. Wait a few minutes and try again.';
-    if (!(await bcrypt.compare(password, user.password_hash))) {
-      auth.notePasswordFail(user.id, ip);
-      return 'Incorrect password';
-    }
+    const refusal = await auth.passwordRefusal(user, password, ip);
+    if (refusal) return refusal;
   }
   if (user.totp_enabled && user.totp_secret) {
     if (auth.totpLimited(user.id)) return 'Too many wrong codes. Wait a few minutes and try again.';

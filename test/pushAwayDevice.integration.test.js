@@ -14,6 +14,7 @@ const assert = require('node:assert');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 let relay;
 const relayed = [];
@@ -58,7 +59,7 @@ test('an open window that has gone away does not hold back phone pushes', async 
   const list = h.next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'room'));
   A.emit('create-channel', { name: 'room' });
   const code = (await list).find((c) => c.name === 'room').code;
-  desk.emit('join-channel', { code });
+  joinChannel(A, desk, code);
   await wait(300);
   A.emit('enter-channel', { code });
   await wait(200);

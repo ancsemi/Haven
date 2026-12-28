@@ -14,26 +14,36 @@ const {
   reconcileBotVoiceAccess,
   registerBotVoiceSocket
 } = require('../src/botVoice');
+const access = require('../src/access');
 const registerAdmin = require('../src/socketHandlers/admin');
 const registerVoice = require('../src/socketHandlers/voice');
+const rankStandIn = require('./rankStandIn');
 
 const BOT_TOKEN = 'a'.repeat(64);
 
 function createDb() {
   const db = new Database(':memory:');
   db.exec(`
-    CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin INTEGER DEFAULT 0);
+    CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, is_guest INTEGER DEFAULT 0);
+    CREATE TABLE roles (id INTEGER PRIMARY KEY, scope TEXT, level INTEGER DEFAULT 1);
+    CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);
+    CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER DEFAULT 1);
+    CREATE TABLE user_role_perms (id INTEGER PRIMARY KEY, user_id INTEGER, role_id INTEGER, channel_id INTEGER, permission TEXT, allowed INTEGER);
     CREATE TABLE channels (
       id INTEGER PRIMARY KEY,
       code TEXT,
       name TEXT,
       is_dm INTEGER DEFAULT 0,
+      is_group INTEGER DEFAULT 0,
       position INTEGER DEFAULT 0,
       voice_enabled INTEGER DEFAULT 1,
       voice_user_limit INTEGER DEFAULT 0,
       voice_bitrate INTEGER DEFAULT 0,
-      role_gate TEXT DEFAULT NULL
+      parent_channel_id INTEGER,
+      is_private INTEGER DEFAULT 0,
+      access_synced INTEGER DEFAULT 0
     );
+    CREATE TABLE channel_access (channel_id INTEGER, role_id INTEGER, user_id INTEGER, permission TEXT, allowed INTEGER);
     CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);
     CREATE TABLE webhooks (
       id INTEGER PRIMARY KEY,
@@ -55,9 +65,10 @@ function createDb() {
       can_use_voice INTEGER DEFAULT 0
     );
     CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE bans (user_id INTEGER PRIMARY KEY, banned_by INTEGER, reason TEXT);
+    CREATE TABLE bans (user_id INTEGER PRIMARY KEY, banned_by INTEGER, reason TEXT); CREATE VIEW active_bans AS SELECT * FROM bans;
     CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, channel_id INTEGER);
   `);
+  db.prepare("INSERT INTO everyone_permissions VALUES ('see_channel')").run();
   db.prepare('INSERT INTO users (id, is_admin) VALUES (?, ?)').run(10, 0);
   db.prepare('INSERT INTO users (id, is_admin) VALUES (?, ?)').run(11, 1);
   const insertChannel = db.prepare(`
@@ -70,6 +81,13 @@ function createDb() {
   insertChannel.run(4, '44444444', 'Restricted', 0, 4, 1, 0, 64);
   db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?), (?, ?)').run(1, 10, 2, 10);
   return db;
+}
+
+// A channel only people with this role see.
+function keepToRole(db, channelId, roleId) {
+  const line = db.prepare("INSERT INTO channel_access (channel_id, role_id, permission, allowed) VALUES (?, ?, 'see_channel', ?)");
+  line.run(channelId, null, 0);
+  line.run(channelId, roleId, 1);
 }
 
 function insertBot(db, overrides = {}) {
@@ -187,7 +205,7 @@ function createAdminHarness(db, user, io = null) {
     db,
     state: { channelUsers: new Map() },
     userHasPermission: () => true,
-    getUserEffectiveLevel: () => 0,
+    ...rankStandIn(id => (id === 11 ? 100 : 1)),
     getUserPermissions: () => [],
     getUserRoles: () => [],
     getUserHighestRole: () => null,
@@ -200,7 +218,7 @@ function createAdminHarness(db, user, io = null) {
     automod: { invalidate() {}, settings: () => ({}) },
     getIdleOnlineUsers: () => [],
     getUploadUsage: () => ({ byUser: new Map() }),
-    roleGateAllows: () => true,
+    openRefusal: access.sync(db).openRefusal,
     revokeBotVoiceAccess(webhookId, reason) { revoked.push({ webhookId, reason }); }
   });
   return { handlers, outgoing, revoked };
@@ -217,14 +235,13 @@ test('voice channel access is scoped to assignment, membership, or admin ownersh
   assert.deepEqual(adminChannels.map(channel => channel.code), ['11111111', '22222222', '44444444']);
 });
 
-test('voice channel access follows the creator role gate and ban', t => {
+test('voice channel access follows the channels its creator is in, and a ban', t => {
   const db = createDb();
   t.after(() => db.close());
-  db.prepare('UPDATE channels SET role_gate = ? WHERE id = 2').run(JSON.stringify({ mode: 'any', roles: [5] }));
   const codes = () => getAccessibleVoiceChannels(db, { channel_id: 1, created_by: 10 }).map(channel => channel.code);
-  assert.deepEqual(codes(), ['11111111']);
-  db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (10, 5, NULL)').run();
   assert.deepEqual(codes(), ['11111111', '22222222']);
+  db.prepare('DELETE FROM channel_members WHERE channel_id = 2 AND user_id = 10').run();
+  assert.deepEqual(codes(), ['11111111']);
   db.prepare('INSERT INTO bans (user_id, banned_by) VALUES (10, 11)').run();
   assert.deepEqual(codes(), []);
 });
@@ -261,18 +278,18 @@ test('a bot reaches a channel only while its creator could read it', t => {
   const db = createDb();
   t.after(() => db.close());
   const { creatorCanReachChannel } = require('../src/botAccess');
-  const member = { id: 2, is_dm: 0, role_gate: null };
+  const member = { id: 2, is_dm: 0 };
   assert.equal(creatorCanReachChannel(db, 10, member), true);
-  assert.equal(creatorCanReachChannel(db, 10, { id: 4, is_dm: 0, role_gate: null }), false);
-  assert.equal(creatorCanReachChannel(db, 11, { id: 4, is_dm: 0, role_gate: null }), true);
+  assert.equal(creatorCanReachChannel(db, 10, { id: 4, is_dm: 0 }), false);
+  assert.equal(creatorCanReachChannel(db, 11, { id: 4, is_dm: 0 }), true);
   assert.equal(creatorCanReachChannel(db, null, member), false);
   assert.equal(creatorCanReachChannel(db, 999, member), false);
-  const gated = { ...member, role_gate: JSON.stringify({ mode: 'any', roles: [5] }) };
-  assert.equal(creatorCanReachChannel(db, 10, gated), false);
+  keepToRole(db, 2, 5);
+  assert.equal(creatorCanReachChannel(db, 10, member), false);
   db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (10, 5, NULL)').run();
-  assert.equal(creatorCanReachChannel(db, 10, gated), true);
+  assert.equal(creatorCanReachChannel(db, 10, member), true);
   db.prepare('INSERT INTO bans (user_id, banned_by) VALUES (10, 11)').run();
-  assert.equal(creatorCanReachChannel(db, 10, gated), false);
+  assert.equal(creatorCanReachChannel(db, 10, member), false);
 });
 
 test('bot voice gateway joins visibly, relays authorized signaling, and refreshes AFK activity', t => {
@@ -441,6 +458,7 @@ test('only admins can change voice permission and revocation is immediate', t =>
   assert.match(outsider.outgoing.at(-1).payload, /Webhook not found/);
 
   // One in the channel still cannot change its voice permission.
+  db.prepare('INSERT INTO users (id) VALUES (20)').run();
   db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(1, 20);
   const moderator = createAdminHarness(db, { id: 20, isAdmin: false });
   moderator.handlers.get('update-webhook')({ id: 7, can_use_voice: 1 });
@@ -517,8 +535,9 @@ test('human voice snapshots preserve bot identity and listening state', t => {
     io: { to() { return { emit() {}, to() { return { emit() {} }; } }; } },
     db,
     state,
+    memberRefusal: access.sync(db).memberRefusal,
     userHasPermission: () => true,
-    getUserEffectiveLevel: () => 0,
+    ...rankStandIn(id => (id === 11 ? 100 : 1)),
     getUserHighestRole: () => null,
     broadcastVoiceUsers() {},
     emitOnlineUsers() {},
@@ -582,7 +601,8 @@ test('kicking a bot from voice clears its dynamic audio queue', t => {
     db,
     state,
     userHasPermission: () => true,
-    getUserEffectiveLevel: userId => userId === 10 ? 10 : 0,
+    openRefusal: () => null,
+    ...rankStandIn(userId => (userId === 10 ? 10 : 0)),
     getUserHighestRole: () => null,
     broadcastVoiceUsers() {},
     emitOnlineUsers() {},
@@ -622,7 +642,7 @@ test('administrative global broadcasts explicitly exclude bot sockets', t => {
 test('server namespace broadcasts always declare the bot exclusion room', () => {
   const root = path.resolve(__dirname, '..');
   const files = [
-    path.join(root, 'src/channelRotation.js'),
+    path.join(root, 'src/channelRuntime.js'),
     ...fs.readdirSync(path.join(root, 'src/socketHandlers'))
       .filter(file => file.endsWith('.js'))
       .map(file => path.join(root, 'src/socketHandlers', file))

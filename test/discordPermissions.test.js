@@ -6,7 +6,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { accessContext, channelAccess, canReadHistory, basePermissions, bits } = require('../src/discordPermissions');
+const { accessContext, channelAccess, canReadHistory, closedToEveryone, basePermissions, bits } = require('../src/discordPermissions');
 
 const GUILD = '900000000000000001';
 const BOT = '900000000000000002';
@@ -121,4 +121,10 @@ test('malformed permission values count as nothing', () => {
   const g = guild();
   g.roles[0].permissions = 'nope';
   assert.equal(basePermissions(ctxFor([], g)), 0n);
+});
+
+test('a channel closed to @everyone is told from one that only some role is kept out of', () => {
+  assert.equal(closedToEveryone(GUILD, channel([everyoneDeny])), true);
+  assert.equal(closedToEveryone(GUILD, channel([{ ...everyoneDeny, id: '900000000000000999' }])), false);
+  for (const open of [channel([]), {}, null]) assert.equal(closedToEveryone(GUILD, open), false);
 });

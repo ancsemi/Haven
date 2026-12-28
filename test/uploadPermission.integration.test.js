@@ -67,9 +67,9 @@ test('uploads honour level thresholds and permissions set on the person', async 
   assert.ok(bob.body.token, 'bob registered');
   const bobId = bob.body.user.id;
 
-  // Take uploads off every role, so nothing a role gives covers bob.
+  // Take uploads off Everyone and every role, so nothing covers bob.
   const memberRole = withDb((db) => {
-    db.prepare("DELETE FROM role_permissions WHERE permission = 'upload_files'").run();
+    for (const table of ['role_permissions', 'everyone_permissions']) db.prepare(`DELETE FROM ${table} WHERE permission = 'upload_files'`).run();
     return db.prepare("SELECT ur.role_id FROM user_roles ur WHERE ur.user_id = ? AND ur.channel_id IS NULL LIMIT 1").get(bobId);
   });
   assert.equal(await uploadAs(bob.body.token), 403, 'no permission anywhere: refused');

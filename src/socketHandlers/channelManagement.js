@@ -7,7 +7,7 @@ const { messageChannelMember } = require('../db/messageManagement');
 const { deleteChannelRows } = require('../db/channelDeletion');
 const { transactionSteps } = require('../db/transactionSteps');
 const { CHANNEL_REFUSAL, protectedCount } = require('../protectedMessages');
-const { clearChannelRuntimeState } = require('../channelRotation');
+const { clearChannelRuntimeState } = require('../channelRuntime');
 const writeAudit = require('../db/postgres/audit');
 
 const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
@@ -88,9 +88,9 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
   const { io, db, broadcastChannelLists } = ctx;
   const pg = db.kind === 'postgres';
 
-  function* canManage(tx, actor, perms, room) {
+  function* canManage(actor, perms, room) {
     return actor.isAdmin || ((yield perms.userHasPermission(actor.id, 'manage_channel_settings', room.id)) &&
-      (yield* canReach(tx, actor, perms, room)));
+      (yield* canReach(actor, perms, room)));
   }
 
   function* remove(tx, actor, channel, children, subOnly) {
@@ -113,7 +113,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
       target_id: ch.id, target_name: ch.name, details: { code: ch.code, ...details } });
     const entries = [audit(channel, subOnly ? { sub_channel: true } : {
       parent_channel_id: channel.parent_channel_id || null, sub_channels: children.map(({ code, name }) => ({ code, name })),
-    }), ...children.map(ch => audit(ch, { parent_channel_id: channel.id, deleted_with_parent: channel.code }))];
+    }), ...children.map(ch => audit(ch, { parent_channel_id: channel.id, deleted_with_parent: channel.name }))];
     if (pg) for (const entry of entries) yield writeAudit(tx, entry, { inTransaction: true });
 
     return async () => {
@@ -144,8 +144,8 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
       return message('Only admins can delete channels');
     }
     if (!roomCode(raw) || !ch) return;
-    if (ch.is_dm || (pg && !(yield* canReach(tx, actor, perms, ch)))) return message('Channel not found');
-    const children = yield tx.prepare('SELECT id, code, name, role_gate, is_dm FROM channels WHERE parent_channel_id = ?' +
+    if (ch.is_dm || !(yield* canReach(actor, perms, ch))) return message('Channel not found');
+    const children = yield tx.prepare('SELECT id, code, name, is_dm FROM channels WHERE parent_channel_id = ?' +
       (pg ? ' AND is_dm = 0 ORDER BY id FOR UPDATE' : '')).all(ch.id);
     return yield* remove(tx, actor, ch, children, false);
   });
@@ -156,7 +156,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
     const ch = yield tx.prepare('SELECT * FROM channels WHERE code = ?' + lock).get(code);
     if (!ch?.parent_channel_id || (pg && ch.is_dm)) return message('Sub-channel not found');
     if (!actor.isAdmin && (!(yield messageChannelMember(tx, ch.id, actor.id)) ||
-        (pg && !(yield perms.roleGateAllows(actor.id, ch))) ||
+        !(yield* canReach(actor, perms, ch)) ||
         (!(yield perms.userHasPermission(actor.id, 'delete_channel', ch.id)) &&
          !(yield perms.userHasPermission(actor.id, 'manage_sub_channels', ch.parent_channel_id))))) {
       return message("You don't have permission to delete sub-channels");
@@ -184,7 +184,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
     if (!code) return;
     const ch = yield roomForSettings(tx, code);
     if (!ch) return message('Channel not found');
-    if (!(yield* canManage(tx, actor, perms, ch))) return message("You don't have permission to set self-destruct timers");
+    if (!(yield* canManage(actor, perms, ch))) return message("You don't have permission to set self-destruct timers");
     const mode = data.mode === 'clear' ? 'clear' : 'delete';
     let hours = null, expiresAt = null;
     if (data.hours && data.hours > 0) {
@@ -210,7 +210,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
     if (!code) return;
     const ch = yield roomForSettings(tx, code);
     if (!ch) return message('Channel not found');
-    if (!(yield* canManage(tx, actor, perms, ch))) return message("You don't have permission to edit forum tags");
+    if (!(yield* canManage(actor, perms, ch))) return message("You don't have permission to edit forum tags");
     const seen = new Set();
     const tags = [];
     for (const t of Array.isArray(data.tags) ? data.tags : []) {
@@ -237,7 +237,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
     if (!code) return () => reply({ error: 'Invalid channel' });
     const ch = yield roomForSettings(tx, code);
     if (!ch) return () => reply({ error: 'Channel not found' });
-    if (!(yield* canManage(tx, actor, perms, ch))) return () => reply({ error: "You don't have permission to set the forum layout" });
+    if (!(yield* canManage(actor, perms, ch))) return () => reply({ error: "You don't have permission to set the forum layout" });
     const view = ['list', 'gallery', 'feed'].includes(data.view) ? data.view : 'list';
     const tileN = Number(data.tile);
     const tile = Number.isFinite(tileN) ? Math.min(28, Math.max(7, Math.round(tileN * 2) / 2)) : 11;

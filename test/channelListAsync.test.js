@@ -25,6 +25,9 @@ const { createPostgresFixture } = require('./postgresHarness');
 const createPermissions = require('../src/socketHandlers/permissions');
 const createChannelLists = require('../src/socketHandlers/channelList');
 const registerChannels = require('../src/socketHandlers/channels');
+const accessLists = require('../src/accessLists');
+const { sync } = require('../src/channelMembership');
+const { leftByTheRest } = require('./socketServerHarness');
 const db = database.initDatabase();
 const sqliteAsync = db.async;
 require('../src/forumUnread').ensureTable(db);
@@ -43,17 +46,19 @@ const makeRole = (name, permissions) => {
 };
 const gatedRole = makeRole('Gated', []);
 const seeAllRole = makeRole('See all', ['view_all_channels']);
-const scopedRole = makeRole('Room manager', ['manage_channel_settings', 'kick_user', 'read_only_override']);
 db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)').run(users.moderator, seeAllRole);
 const channels = {};
 let code = 0x10000000;
 function channel(name, opts = {}) {
   const id = db.prepare(`
-    INSERT INTO channels (name, code, created_by, is_dm, is_group, is_private, code_visibility, read_only, is_forum, role_gate, parent_channel_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(name, (++code).toString(16), users.bob, opts.dm || 0, opts.group || 0, opts.private || 0,
-    opts.private ? 'private' : 'public', opts.readOnly || 0, opts.forum || 0,
-    opts.gate ? JSON.stringify({ mode: 'all', roles: [gatedRole] }) : null, opts.parent || null).lastInsertRowid;
+    INSERT INTO channels (name, code, created_by, is_dm, is_group, is_forum, parent_channel_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(name, (++code).toString(16), users.bob, opts.dm || 0, opts.group || 0,
+    opts.forum || 0, opts.parent || null).lastInsertRowid;
+  if (opts.parent) db.prepare('UPDATE channels SET access_synced = 1 WHERE id = ?').run(id);
+  if (opts.private) accessLists.setPrivate(db, id, true);
+  if (opts.gate) accessLists.setRequiredRoles(db, id, [gatedRole]);
+  if (opts.readOnly) accessLists.toggleReadOnly(db, id, true);
   channels[name] = id;
   return id;
 }
@@ -61,7 +66,7 @@ const general = channel('general');
 // Upstream's channel-type link must survive both sync and async room lists.
 db.prepare('UPDATE channels SET type_id = ? WHERE id = ?').run(2, general);
 const privateRoom = channel('private', { private: 1 });
-const gated = channel('gated', { gate: true, private: 1 });
+const gated = channel('gated', { gate: true });
 const readOnly = channel('read-only', { readOnly: 1 });
 const child = channel('child', { parent: privateRoom });
 const forum = channel('forum', { forum: 1 });
@@ -75,10 +80,13 @@ for (const id of [dm, group, otherDm]) member.run(id, users.bob, '2026-01-02 10:
 member.run(otherDm, users.moderator, '2026-01-02 10:00:00');
 member.run(general, users.moderator, '2026-01-02 10:00:00');
 db.prepare('INSERT INTO dm_group_invites (channel_id, user_id, invited_by) VALUES (?, ?, ?)').run(group, users.guest, users.alice);
-db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(users.alice, scopedRole, privateRoom);
-db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(users.alice, scopedRole, readOnly);
-db.prepare('INSERT INTO user_role_perms (user_id, role_id, permission, allowed, channel_id) VALUES (?, ?, ?, 0, ?)').run(users.alice, scopedRole, 'manage_sub_channels', privateRoom);
-db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('default_join_channels', ?)").run(JSON.stringify([general]));
+const line = db.prepare('INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, ?, ?)');
+for (const perm of ['see_channel', 'manage_channel_settings', 'manage_access']) line.run(privateRoom, users.alice, perm, 1);
+line.run(privateRoom, users.alice, 'manage_sub_channels', 0);
+line.run(readOnly, users.alice, 'send_messages', 1);
+// Whoever is not in an open channel yet stays out of it, and the rest follows.
+for (const id of [general, readOnly, forum]) leftByTheRest(db, id);
+sync(db);
 const post = db.prepare('INSERT INTO messages (channel_id, user_id, content, type, thread_id, created_at) VALUES (?, ?, ?, ?, ?, ?)');
 const first = post.run(general, users.bob, 'read', 'user', null, '2026-01-03 00:00:00').lastInsertRowid;
 post.run(general, null, 'imported', 'user', null, '2026-01-03 00:01:00');
@@ -91,7 +99,7 @@ const topic = post.run(forum, users.bob, 'topic', 'user', null, '2026-01-03 00:0
 post.run(forum, users.bob, 'reply', 'user', topic, '2026-01-03 00:01:00');
 db.prepare('INSERT INTO read_positions (user_id, channel_id, last_read_message_id) VALUES (?, ?, ?)').run(users.alice, general, first);
 const permissions = createPermissions(db);
-const lists = createChannelLists({ db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows });
+const lists = createChannelLists({ db, userHasPermission: permissions.userHasPermission });
 
 const intervals = [];
 const nativeSetInterval = global.setInterval;
@@ -166,7 +174,7 @@ async function requestList(client) {
 const plain = value => JSON.parse(JSON.stringify(value));
 const tables = [
   'users', 'bans', 'server_settings', 'eula_acceptances', 'channels', 'channel_members',
-  'roles', 'user_roles', 'role_permissions', 'user_role_perms', 'messages', 'read_positions',
+  'roles', 'user_roles', 'role_permissions', 'everyone_permissions', 'user_role_perms', 'channel_access', 'channel_left', 'messages', 'read_positions',
   'dm_group_invites', 'thread_reads', 'forum_topic_mutes',
 ];
 
@@ -198,12 +206,10 @@ for (const backend of ['sqlite', 'postgres']) {
       assert.equal(byName.private.canManageSettings, true);
       assert.equal(byName.child.canManageSettings, true);
       assert.equal(byName.private.canManageSubs, false);
-      assert.equal(byName['read-only'].canOverrideReadOnly, true);
       assert.equal(byName.dm.dm_target.avatarShape, 'hex');
       assert.equal(byName.self.is_self_dm, 1);
       assert.equal(byName.group.group_pending[0].id, users.guest);
       assert.equal(byName.dm.display_code, null);
-      assert.equal(byName.dm.code_visibility, undefined);
     });
 
     await t.test('a password login leads to a real Socket.IO room list and room membership', async (t) => {
@@ -218,17 +224,13 @@ for (const backend of ['sqlite', 'postgres']) {
       } finally { client.disconnect(); }
     });
 
-    await t.test('concurrent list requests preserve existing membership flags and avoid duplicate memberships', async () => {
-      // Moderator auto-joins must preserve a hand-added row's flag.
-      const row = await driver.prepare('SELECT auto_all_channels FROM channel_members WHERE channel_id = ? AND user_id = ?').get(general, users.moderator);
-      await Promise.all(Array.from({ length: 4 }, () => lists.getEnrichedChannelsAsync(users.moderator, false)));
-      assert.deepEqual(await driver.prepare('SELECT auto_all_channels FROM channel_members WHERE channel_id = ? AND user_id = ?').get(general, users.moderator), row);
+    await t.test('concurrent list requests of someone in no channel start them over once', async () => {
       await driver.prepare('DELETE FROM channel_members WHERE user_id = ?').run(users.healer);
       const repaired = await Promise.all(Array.from({ length: 4 }, () => lists.getEnrichedChannelsAsync(users.healer, false)));
       assert.ok(repaired.every(chans => chans.some(ch => ch.id === general)));
-      const memberships = await driver.prepare('SELECT channel_id FROM channel_members WHERE user_id = ?').all(users.healer);
+      const memberships = await driver.prepare('SELECT channel_id FROM channel_members WHERE user_id = ? ORDER BY channel_id').all(users.healer);
       assert.equal(new Set(memberships.map(row => row.channel_id)).size, memberships.length);
-      assert.deepEqual(memberships, [{ channel_id: general }]);
+      assert.deepEqual(memberships.map(row => row.channel_id), [general, readOnly, forum], 'every open channel');
     });
 
     if (fixture) {

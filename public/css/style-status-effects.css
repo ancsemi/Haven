@@ -1279,8 +1279,41 @@ body.auth-page.auth-has-background { background-image: var(--auth-background); b
 
 .auth-tab:hover { color: var(--text-primary); }
 .auth-tab.active { background: var(--accent); color: var(--accent-text); }
+/* Until the server has said who can join, and when that is nobody (auth.js) */
+.auth-loading :is(.auth-tab:not([data-tab="login"]), #register-form, .eula-notice) { visibility: hidden; }
+.sign-up-closed :is(.auth-tabs, #guest-login-section) { display: none !important; }
 
 .auth-form { display: flex; flex-direction: column; gap: 1rem; }
+
+/* The page about a ban (ban-page.js) */
+#ban-page [hidden] { display: none; }
+.ban-page-title { text-align: center; font-size: 0.9rem; color: var(--text-secondary); }
+.ban-page-note { font-size: 0.8rem; color: var(--text-muted); }
+.ban-page-box {
+  display: flex; flex-direction: column; gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+#ban-appeal-form { display: flex; flex-direction: column; gap: 0.625rem; }
+#ban-appeal-text { resize: vertical; }
+.ban-page-status { font-size: 0.85rem; color: var(--danger); }
+.ban-page-good { color: var(--success); }
+.ban-page-delete { padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.ban-page-delete > summary { cursor: pointer; font-size: 0.85rem; color: var(--text-secondary); }
+.ban-page-delete > :not(summary) { margin-top: 0.625rem; }
+.ban-page-delete input:not([type="checkbox"]) {
+  width: 100%;
+  padding: 0.625rem 0.75rem;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+}
+.ban-page-check { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--text-secondary); }
 
 .form-group { display: flex; flex-direction: column; gap: 0.25rem; }
 

@@ -9,16 +9,19 @@ const createChannelLists = require('./channelList');
 const { parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
+const { countPins } = require('../db/messageManagement');
+const { since } = require('../messageHistory');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, historyThreads } = require('./postgresThreads');
-const { createPostgresPresence, channelMembers } = require('./postgresPresence');
+const { createPostgresPresence, channelMembers, seesList } = require('./postgresPresence');
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
 const registerPreferences = require('./preferences');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
-const { runAsync } = require('../db/transactionSteps');
+const { runAsync, transactionSteps, serializableSteps } = require('../db/transactionSteps');
+const bans = require('../bans');
 const { registerRoleViews } = require('./roleViews');
 const registerChannelSettings = require('./channelSettings');
 const registerChannelFunctions = require('./postgresChannelSettings');
@@ -41,6 +44,8 @@ const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
 const createReadPositions = require('../db/readPositions');
 const automod = require('../automod');
+const viewAs = require('../viewAs');
+const { registerViewAs } = require('./viewAs');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
 function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
@@ -52,8 +57,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const messageActions = createPostgresMessageActions(io, db, channelMembers);
   const threads = createPostgresThreads(io, db, posting, channelMembers);
   const lists = createChannelLists({
-    db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
-    getUserEffectiveLevel: permissions.getUserEffectiveLevel,
+    db, userHasPermission: permissions.userHasPermission,
   });
   const channelSettings = {
     io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
@@ -79,15 +83,16 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     const ids = [...new Set(sockets.map(s => s.user.id))];
     if (!ids.length) return [];
     const marks = ids.map(() => '?').join(',');
-    const rows = await tx.prepare(`SELECT u.id, u.is_admin, u.password_version FROM users u
-      WHERE u.id IN (${marks}) AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = u.id)
-        AND ((u.is_admin = 1 AND ? = 0) OR EXISTS
-          (SELECT 1 FROM channel_members cm WHERE cm.channel_id = ? AND cm.user_id = u.id))`)
-      .all(...ids, room.is_dm, room.id);
+    const rows = await tx.prepare(`SELECT u.id, u.password_version,
+        EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = ? AND cm.user_id = u.id) AS member
+      FROM users u
+      WHERE u.id IN (${marks}) AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)`)
+      .all(room.id, ...ids);
     const allowed = new Map();
     const perms = createPermissions(tx);
     for (const row of rows) {
-      if (row.is_admin || await perms.roleGateAllows(row.id, room)) allowed.set(row.id, row.password_version || 1);
+      const seesAll = !room.is_dm && await perms.isAdministrator(row.id);
+      if (seesAll || row.member) allowed.set(row.id, row.password_version || 1);
     }
     return sockets.filter(s => allowed.get(s.user.id) === s.user.pwv).map(s => s.id);
   }
@@ -105,7 +110,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     const channelCode = socket.currentChannel;
     if (!channelCode) return;
     try {
-      const room = await db.prepare('SELECT id, code, is_dm, role_gate FROM channels WHERE code = ?').get(channelCode);
+      const room = await db.prepare('SELECT id, code, is_dm FROM channels WHERE code = ?').get(channelCode);
       const ids = room ? await roomAudience(db, room) : [];
       // The member may have lost access to the room they still have open.
       if (!ids.includes(socket.id)) return;
@@ -138,6 +143,15 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       .finally(() => { activeSweep = null; });
   }, 60000);
   expiryTimer.unref();
+  const banEnded = (id, username) => writeAudit(db, { action: 'user_ban_end', target_type: 'user', target_id: id, target_name: username });
+  setInterval(async () => {
+    try {
+      const { people } = await serializableSteps(db, bans.sweepSteps);
+      for (const p of people) await banEnded(p.user_id, p.username);
+    } catch (err) {
+      console.warn('[postgres-preview] clearing away ended bans failed:', err.code || err.message);
+    }
+  }, 30000).unref();
 
   const floods = new Map();
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
@@ -149,12 +163,13 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       if (!decoded) return next(new Error('Invalid token'));
       const row = await db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
       if (!row || row.username !== decoded.username) return next(new Error('Session expired'));
-      if (await db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(decoded.id)) return next(new Error('You have been banned from this server'));
+      if (await db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(decoded.id)) return next(new Error('You have been banned from this server'));
+      if (await transactionSteps(db, tx => bans.settle(tx, decoded.id))) await banEnded(decoded.id, decoded.username);
       const status = await presence.statusOnConnect(row.id);
       socket.sessionToken = socket.handshake.auth.token;
       socket.user = {
         id: row.id, username: row.username, displayName: row.display_name || row.username,
-        isAdmin: !!row.is_admin, isGuest: !!row.is_guest, pwv: row.password_version || 1,
+        isOwner: !!row.is_admin, isAdmin: await permissions.isAdministrator(row.id), isGuest: !!row.is_guest, pwv: row.password_version || 1,
         avatar: row.avatar || null, avatar_shape: row.avatar_shape || 'circle',
         border: row.border || null, borderTransform: parseBorderTransform(row.border_transform),
         animate_profile: row.animate_profile || 'trigger', ...status,
@@ -172,7 +187,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   async function currentAccount(socket) {
     const account = await db.prepare('SELECT username, is_admin FROM users WHERE id = ?').get(socket.user.id);
     if (!account || account.username !== socket.user.username || !await verifyTokenAsync(socket.sessionToken) ||
-        await db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(socket.user.id)) return null;
+        await db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(socket.user.id)) return null;
     return account;
   }
 
@@ -180,7 +195,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     for (const [peer, payload] of timeoutNotices(io, notice)) {
       try {
         const account = await currentAccount(peer);
-        if (account && (account.is_admin || await permissions.userHasPermission(peer.user.id, 'mute_user')) && peer.connected) {
+        if (account && await viewAs.through(peer, () => permissions.userHasPermission(peer.user.id, 'mute_user')) && peer.connected) {
           peer.emit('member-timed-out', payload);
         }
       } catch (err) {
@@ -193,11 +208,22 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     const request = {};
     listRequests.set(socket, request);
     const rooms = [];
-    const channels = await lists.getEnrichedChannelsAsync(socket.user.id, isAdmin, room => rooms.push(room), shared);
+    const channels = await viewAs.through(socket, () => lists.getEnrichedChannelsAsync(socket.user.id, isAdmin, room => rooms.push(room), shared));
     // A direct get-channels request can overlap a server-pushed refresh.
     if (!socket.connected || listRequests.get(socket) !== request) return;
     for (const room of rooms) socket.join(room);
+    viewAs.leaveUnseen(socket, channels);
     socket.emit('channels-list', channels);
+  }
+
+  // Someone began or stopped viewing the server as a role on this connection.
+  async function showView(socket) {
+    const now = await viewAs.through(socket, () => permissions.roleState(socket.user.id));
+    socket.user.isOwner = now.isOwner;
+    socket.user.isAdmin = now.isAdmin;
+    socket.user.effectiveLevel = now.effectiveLevel;
+    socket.emit('roles-updated', now);
+    await sendChannelList(socket, now.isAdmin);
   }
 
   function broadcastChannelLists() {
@@ -215,7 +241,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
           if (!socket.connected) continue;
           try {
             const account = await currentAccount(socket);
-            if (account && socket.connected) await sendChannelList(socket, !!account.is_admin, shared);
+            if (account && socket.connected) await sendChannelList(socket, await viewAs.through(socket, () => permissions.isAdministrator(socket.user.id)), shared);
           } catch (err) {
             console.warn('[postgres-preview] channel list refresh failed:', err.code || err.message);
           }
@@ -230,12 +256,12 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) throw new Error('Invalid channel code');
     const ch = await db.prepare('SELECT * FROM channels WHERE code = ?').get(code);
     if (!ch) throw new Error('Channel not found');
-    const member = await db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(ch.id, socket.user.id);
-    if (!member && (!socket.user.isAdmin || ch.is_dm)) throw new Error('Not a member of this channel');
-    if (!socket.user.isAdmin && !await permissions.roleGateAllows(socket.user.id, ch)) throw new Error('This channel needs a role you do not hold');
+    const refusal = await permissions.openRefusal(socket.user, ch.id);
+    if (refusal) throw new Error(refusal);
     return ch;
   }
   io.on('connection', socket => {
+    socket.use((packet, next) => viewAs.through(socket, next));
     let queue = Promise.resolve();
     const handlers = new Set();
     function on(event, handler) {
@@ -254,7 +280,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
             socket.disconnect(true);
             return;
           }
-          socket.user.isAdmin = !!account.is_admin;
+          socket.user.isOwner = await permissions.isOwner(socket.user.id);
+          socket.user.isAdmin = await permissions.isAdministrator(socket.user.id);
           return handler(...args);
         }).catch(err => {
           console.warn('[postgres-preview] ' + event + ' failed:', err.code || err.message);
@@ -291,8 +318,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       socket.emit('server-settings', visible, {});
     });
     on('get-voice-counts', async () => {
-      const channels = await db.prepare('SELECT c.id, c.code, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
-      for (const ch of channels) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, ch)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
+      const channels = await db.prepare('SELECT c.id, c.code, c.is_dm FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
+      const open = await permissions.openChannels(socket.user.id);
+      for (const ch of channels) if (ch.is_dm || open.has(ch.id)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
     });
     on('enter-channel', async data => {
       const ch = await accessible(socket, data?.code);
@@ -311,8 +339,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     });
     on('get-channel-members', async data => {
       const ch = await accessible(socket, data?.code);
-      const rows = await channelMembers(db, ch, permissions);
-      const members = rows.map(({ id, username, loginName, birthday }) => ({ id, username, loginName, birthday }));
+      const rows = await channelMembers(db, ch), all = await seesList(permissions, socket.user, ch);
+      const members = rows.filter(row => all || row.id === socket.user.id).map(({ id, username, loginName, birthday }) => ({ id, username, loginName, birthday }));
       socket.emit('channel-members', { channelCode: ch.code, members });
     });
     on('set-status', data => presence.setStatus(socket, data));
@@ -335,7 +363,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return;
       const channel = await accessible(socket, code);
       if (channel.is_group || (!channel.is_dm && socket.currentChannel !== code)) return;
-      const members = await channelMembers(db, channel, permissions);
+      const members = await channelMembers(db, channel);
       if (!members.some(member => member.id === socket.user.id)) return;
       const allowed = new Set(members.map(member => member.id));
       const ids = [...(io.sockets.adapter.rooms.get('channel:' + code) || [])].filter(id =>
@@ -352,8 +380,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       const limit = Number.isInteger(data.limit) && data.limit > 0 && data.limit <= 100 ? data.limit : 80;
       const before = Number.isInteger(data.before) ? data.before : null;
       const after = Number.isInteger(data.after) ? data.after : null;
+      const start = await permissions.historyStart(socket.user.id, ch.id), theirs = since(db, start);
       // A forum lists its topics by activity, date or score, filtered by tag.
-      const messages = ch.is_forum ? await forumTopics(db, ch, socket.user, topicList(data)) : await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
+      const messages = ch.is_forum ? await forumTopics(db, ch, socket.user, topicList(data), start) : await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
         COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') AS username,
         u.avatar, COALESCE(u.avatar_shape, 'circle') AS avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') AS animate_profile,
         CASE WHEN m.type = 'welcome' THEN u.username END AS "welcomeName"
@@ -361,9 +390,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         WHERE m.channel_id = ? AND m.thread_id IS NULL
           AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
           AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.user_id = ?))
-          ${before ? 'AND m.id < ?' : after ? 'AND m.id > ?' : ''}
+          ${before ? 'AND m.id < ?' : after ? 'AND m.id > ?' : ''}${theirs.sql}
         ORDER BY m.created_at ${after ? 'ASC' : 'DESC'}, m.id ${after ? 'ASC' : 'DESC'} LIMIT ?`)
-        .all(ch.id, socket.user.isAdmin && !ch.is_dm ? 1 : 0, socket.user.id, ...((before || after) ? [before || after] : []), limit);
+        .all(ch.id, socket.user.isAdmin && !ch.is_dm ? 1 : 0, socket.user.id, ...((before || after) ? [before || after] : []), ...theirs.params, limit);
       const replyIds = [...new Set(messages.filter(m => m.reply_to).map(m => m.reply_to))];
       const replies = new Map();
       if (replyIds.length) {
@@ -388,8 +417,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       if (ch.is_forum) await decorateTopics(db, ch, socket.user.id, messages);
       await decoratePolls(db, socket.user.id, messages);
       const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
-      const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
-      socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
+      socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: (await countPins(db, ch.id, start)).cnt });
     });
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerProfiles(socket, profiles, on);
@@ -411,6 +439,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerPolls(socket, polls, on);
     registerReadMarkers(socket, { io, db }, on);
     registerBootstrapReads(socket, on);
+    registerViewAs(socket, { db, show: showView }, on);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.
     for (const event of ['visibility-change','get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
@@ -426,12 +455,14 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     queue = queue.then(async () => {
       const user = socket.user;
       const roles = await permissions.getUserRoles(user.id);
+      user.effectiveLevel = await permissions.getUserEffectiveLevel(user.id);
       const nicknames = await db.prepare('SELECT target_id, nickname FROM user_nicknames WHERE owner_id = ?').all(user.id);
       const row = await db.prepare('SELECT official_mode FROM users WHERE id = ?').get(user.id);
       socket.emit('session-info', {
         ...user, avatarShape: user.avatar_shape, animateProfile: user.animate_profile,
-        roles, effectiveLevel: await permissions.getUserEffectiveLevel(user.id),
+        roles,
         permissions: await permissions.getUserPermissions(user.id), globalPermissions: await permissions.getUserGlobalPermissions(user.id),
+        above: await permissions.peopleAbove(user.id),
         nicknames: Object.fromEntries(nicknames.map(r => [r.target_id, r.nickname])),
         version: require('../../package.json').version, officialMode: !!row?.official_mode, features: [],
       });

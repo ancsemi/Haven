@@ -15,6 +15,7 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { BUILTIN_EMOJI_NAMES, isUsableEmoji, isPortableEmoji } = require('../src/builtinEmojis');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -57,7 +58,7 @@ test('a role menu and reactions take platform emoji', async (t) => {
   let ch;
   for (let i = 0; i < 30 && !ch; i++) { ch = db.prepare('SELECT id, code FROM channels WHERE name = ?').get('roles'); if (!ch) await wait(100); }
   const B = await h.connect(bob.token);
-  B.emit('join-channel', { code: ch.code });
+  joinChannel(A, B, ch.code);
   await wait(300);
 
   const menu = await h.ask(A, 'create-role-menu', { code: ch.code, title: 'Platforms', roles: [{ roleId: win.roleId, emoji: ':os_windows:' }] });

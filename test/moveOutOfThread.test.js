@@ -12,6 +12,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3474;
 const h = createHarness(PORT, 'move-out-of-thread');
@@ -46,7 +47,7 @@ test('taking replies out of a thread', async (t) => {
           A.emit('toggle-channel-permission', { code: row.code, permission });
           await wait(150);
         }
-        for (const s of [A, M, B]) { s.emit('join-channel', { code: row.code }); await wait(100); }
+        for (const s of [A, M, B]) { joinChannel(A, s, row.code); await wait(100); }
         return row;
       }
       await wait(100);

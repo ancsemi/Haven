@@ -11,20 +11,29 @@ const test = require('node:test');
 const Database = require('better-sqlite3');
 
 const { createMessageLog } = require('../src/messageLog');
+const access = require('../src/access');
 const store = require('../src/messageLogStore');
 
 function setup() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, display_name TEXT, avatar TEXT, avatar_shape TEXT,
-      is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, bot_audit_stream INTEGER DEFAULT 0);
-    CREATE TABLE channels (id INTEGER PRIMARY KEY, code TEXT, name TEXT, is_dm INTEGER DEFAULT 0, is_group INTEGER DEFAULT 0, role_gate TEXT);
+      is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, is_guest INTEGER DEFAULT 0, bot_audit_stream INTEGER DEFAULT 0);
+    CREATE TABLE channels (id INTEGER PRIMARY KEY, code TEXT, name TEXT, is_dm INTEGER DEFAULT 0, is_group INTEGER DEFAULT 0, parent_channel_id INTEGER, access_synced INTEGER DEFAULT 0);
     CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);
     CREATE TABLE messages (id INTEGER PRIMARY KEY, channel_id INTEGER, user_id INTEGER, content TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP, edited_at DATETIME, thread_id INTEGER, destruct_at DATETIME,
       original_name TEXT, is_webhook INTEGER DEFAULT 0, webhook_username TEXT);
     CREATE TABLE media_objects (rel_path TEXT PRIMARY KEY, bytes INTEGER, content_type TEXT, state TEXT, deleted_at DATETIME);
     CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE bans (user_id INTEGER); CREATE VIEW active_bans AS SELECT * FROM bans;
+    CREATE TABLE roles (id INTEGER PRIMARY KEY, scope TEXT, level INTEGER DEFAULT 1);
+    CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER);
+    CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);
+    CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, channel_id INTEGER);
+    CREATE TABLE user_role_perms (user_id INTEGER, channel_id INTEGER, permission TEXT, allowed INTEGER);
+    CREATE TABLE channel_access (channel_id INTEGER, role_id INTEGER, user_id INTEGER, permission TEXT, allowed INTEGER);
+    INSERT INTO everyone_permissions VALUES ('see_channel');
     INSERT INTO users (id, username, display_name, is_bot, bot_audit_stream) VALUES (3, 'bob', 'Bob', 0, 0), (7, 'modbot', NULL, 1, 1), (9, 'mod', NULL, 0, 0);
     INSERT INTO channels (id, code, name) VALUES (1, 'aaaaaaaa', 'lobby'), (2, 'bbbbbbbb', 'secret');
     INSERT INTO channels (id, code, name, is_dm) VALUES (3, 'cccccccc', NULL, 1);
@@ -33,7 +42,7 @@ function setup() {
   store.ensureTables(db);
   const perms = new Set([7]);
   const lost = [];
-  const log = createMessageLog({ db, userHasPermission: (id, p) => p === 'view_audit_log' && perms.has(id), roleGateAllows: () => true, onLost: (id) => lost.push(id) });
+  const log = createMessageLog({ db, userHasPermission: (id, p) => p === 'view_audit_log' && perms.has(id), memberRefusal: access.sync(db).memberRefusal, onLost: (id) => lost.push(id) });
   let next = 100;
   const post = (channelId, content, extra = {}) => {
     const id = next++;

@@ -24,19 +24,17 @@ module.exports = function register(socket, ctx) {
   const canManage = () => {
     if (!socket.user || socket.user.isBot) return false;
     try {
-      return !!(socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_badges'));
+      return !!userHasPermission(socket.user.id, 'manage_badges');
     } catch (err) {
       console.warn('[badges] permission check failed:', err.message);
       return false;
     }
   };
 
-  // Ranked below the caller (the admin may act on anyone, themselves too).
+  // Ranked below the caller (the Owner may act on anyone, themselves too).
   const canActOn = (userId) => {
-    if (socket.user.isAdmin) return true;
-    if (userId === socket.user.id) return false;
     try {
-      return getUserEffectiveLevel(userId) < getUserEffectiveLevel(socket.user.id);
+      return ctx.outranks(socket.user.id, userId);
     } catch (err) {
       console.warn('[badges] rank check failed:', err.message);
       return false;
@@ -45,7 +43,7 @@ module.exports = function register(socket, ctx) {
 
   // null when the caller may tie a badge to this role, else the reason.
   const roleRefusal = (roleId) => {
-    if (socket.user.isAdmin || roleId == null) return null;
+    if (roleId == null) return null;
     try {
       const role = db.prepare('SELECT level FROM roles WHERE id = ?').get(roleId);
       if (!role) return null;
@@ -87,7 +85,7 @@ module.exports = function register(socket, ctx) {
     roles: db.prepare("SELECT id, name, level, color FROM roles WHERE scope = 'server' ORDER BY level DESC, name").all(),
     builtinIcons: badges.BUILTIN_ICONS,
     canEditAll: !!socket.user.isAdmin,
-    myLevel: socket.user.isAdmin ? 100 : getUserEffectiveLevel(socket.user.id),
+    myLevel: getUserEffectiveLevel(socket.user.id),
   });
 
   socket.on('get-badges', (data, callback) => {

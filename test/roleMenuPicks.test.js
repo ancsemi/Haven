@@ -13,6 +13,7 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const picks = require('../src/roleMenuPicks');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 test('the pick rule', () => {
   assert.deepStrictEqual(picks.planPick({ held: [1, 2], roleId: 3, maxPicks: 0 }), { drop: [] }, 'no limit');
@@ -52,7 +53,7 @@ test('a menu limits picks through buttons and reactions', async (t) => {
   let ch;
   for (let i = 0; i < 30 && !ch; i++) { ch = db.prepare('SELECT id, code FROM channels WHERE name = ?').get('roles'); if (!ch) await wait(100); }
   const B = await h.connect(bob.token);
-  B.emit('join-channel', { code: ch.code });
+  joinChannel(A, B, ch.code);
   await wait(300);
 
   const holds = () => db.prepare('SELECT role_id FROM user_roles WHERE user_id = ? AND channel_id IS NULL').all(bob.id).map(r => r.role_id).filter(id => made.includes(id)).sort();

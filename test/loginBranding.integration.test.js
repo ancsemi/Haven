@@ -55,7 +55,7 @@ test('the login page branding settings', async (t) => {
 
   const refused = h.next(M, 'error-msg');
   M.emit('update-server-setting', { key: 'login_css', value: 'body { display: none; }' });
-  assert.match(String(await refused), /admin/, 'only the admin sets the CSS');
+  assert.match(String(await refused), /Owner/, 'only the Owner sets the CSS');
   assert.equal(setting('login_css'), '.auth-card { outline: 2px solid red; }');
 
   const tooLong = h.next(A, 'error-msg');

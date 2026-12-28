@@ -227,6 +227,35 @@
       "created_by": null
     }
   ],
+  "everyone_permissions": [
+    {
+      "permission": "invite_users"
+    },
+    {
+      "permission": "edit_own_messages"
+    },
+    {
+      "permission": "delete_own_messages"
+    },
+    {
+      "permission": "send_self_destruct"
+    },
+    {
+      "permission": "upload_files"
+    },
+    {
+      "permission": "use_voice"
+    },
+    {
+      "permission": "use_tts"
+    },
+    {
+      "permission": "view_history"
+    },
+    {
+      "permission": "view_channel_members"
+    }
+  ],
   "role_permissions": [
     {
       "role_id": 1,
@@ -295,7 +324,7 @@
     },
     {
       "role_id": 1,
-      "permission": "kick_user",
+      "permission": "remove_from_voice",
       "allowed": 1
     },
     {
@@ -336,6 +365,11 @@
     {
       "role_id": 1,
       "permission": "manage_channel_settings",
+      "allowed": 1
+    },
+    {
+      "role_id": 1,
+      "permission": "manage_access",
       "allowed": 1
     },
     {
@@ -405,11 +439,6 @@
     },
     {
       "role_id": 1,
-      "permission": "read_only_override",
-      "allowed": 1
-    },
-    {
-      "role_id": 1,
       "permission": "view_audit_log",
       "allowed": 1
     },
@@ -421,126 +450,6 @@
     {
       "role_id": 1,
       "permission": "highlight_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "kick_user",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "mute_user",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "delete_message",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "pin_message",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "manage_sub_channels",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "rename_sub_channel",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "delete_lower_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "move_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "upload_files",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "use_voice",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "view_history",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "view_channel_members",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "manage_music_queue",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "delete_own_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "edit_own_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 2,
-      "permission": "send_self_destruct",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "edit_own_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "delete_own_messages",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "send_self_destruct",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "upload_files",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "use_voice",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "use_tts",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "view_history",
-      "allowed": 1
-    },
-    {
-      "role_id": 3,
-      "permission": "view_channel_members",
       "allowed": 1
     },
     {
@@ -580,7 +489,7 @@
     },
     {
       "role_id": 4,
-      "permission": "kick_user",
+      "permission": "remove_from_voice",
       "allowed": 1
     },
     {
@@ -621,6 +530,11 @@
     {
       "role_id": 4,
       "permission": "manage_channel_settings",
+      "allowed": 1
+    },
+    {
+      "role_id": 4,
+      "permission": "manage_access",
       "allowed": 1
     },
     {
@@ -681,11 +595,6 @@
     {
       "role_id": 4,
       "permission": "view_all_members",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
-      "permission": "view_all_channels",
       "allowed": 1
     },
     {
@@ -730,32 +639,17 @@
     },
     {
       "role_id": 4,
-      "permission": "transfer_admin",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
-      "permission": "manage_roles",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
-      "permission": "manage_server",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
-      "permission": "delete_channel",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
-      "permission": "read_only_override",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
       "permission": "view_audit_log",
+      "allowed": 1
+    },
+    {
+      "role_id": 4,
+      "permission": "manage_bots",
+      "allowed": 1
+    },
+    {
+      "role_id": 4,
+      "permission": "view_as_role",
       "allowed": 1
     },
     {
@@ -767,33 +661,36 @@
       "role_id": 4,
       "permission": "highlight_messages",
       "allowed": 1
+    },
+    {
+      "role_id": 1,
+      "permission": "skip_slow_mode",
+      "allowed": 1
+    },
+    {
+      "role_id": 1,
+      "permission": "skip_link_filter",
+      "allowed": 1
+    },
+    {
+      "role_id": 4,
+      "permission": "skip_slow_mode",
+      "allowed": 1
+    },
+    {
+      "role_id": 4,
+      "permission": "skip_link_filter",
+      "allowed": 1
     }
   ],
   "roles": [
     {
       "id": 1,
       "name": "Mod",
-      "level": 50,
+      "level": 2,
       "scope": "server",
       "color": "#3498db",
       "auto_assign": 0,
-      "link_channel_access": 0,
-      "icon": null,
-      "max_upload_mb": null,
-      "transparent": 0,
-      "mentionable": 1,
-      "show_on_profile": 1,
-      "color2": null,
-      "color_shimmer": 0
-    },
-    {
-      "id": 2,
-      "name": "Channel Mod",
-      "level": 25,
-      "scope": "channel",
-      "color": "#2ecc71",
-      "auto_assign": 0,
-      "link_channel_access": 0,
       "icon": null,
       "max_upload_mb": null,
       "transparent": 0,
@@ -809,7 +706,6 @@
       "scope": "server",
       "color": "#95a5a6",
       "auto_assign": 1,
-      "link_channel_access": 0,
       "icon": null,
       "max_upload_mb": null,
       "transparent": 0,
@@ -821,11 +717,10 @@
     {
       "id": 4,
       "name": "Admin",
-      "level": 99,
+      "level": 3,
       "scope": "server",
       "color": "#e74c3c",
       "auto_assign": 0,
-      "link_channel_access": 0,
       "icon": null,
       "max_upload_mb": null,
       "transparent": 0,
@@ -857,10 +752,6 @@
       "value": "0"
     },
     {
-      "key": "whitelist_enabled",
-      "value": "false"
-    },
-    {
       "key": "server_name",
       "value": ""
     },
@@ -869,20 +760,8 @@
       "value": ""
     },
     {
-      "key": "permission_thresholds",
-      "value": "{}"
-    },
-    {
-      "key": "default_join_channels",
-      "value": ""
-    },
-    {
-      "key": "registration_token_enabled",
-      "value": "false"
-    },
-    {
-      "key": "invites_bypass_registration_token",
-      "value": "false"
+      "key": "who_can_join",
+      "value": "anyone"
     },
     {
       "key": "registration_captcha_enabled",
@@ -981,10 +860,6 @@
       "value": "grid"
     },
     {
-      "key": "allow_self_purge",
-      "value": "false"
-    },
-    {
       "key": "session_duration_days",
       "value": "0"
     },
@@ -1003,14 +878,6 @@
     {
       "key": "guests_enabled",
       "value": "false"
-    },
-    {
-      "key": "guest_channels",
-      "value": ""
-    },
-    {
-      "key": "guests_allow_voice",
-      "value": "true"
     },
     {
       "key": "stun_urls",
@@ -1035,10 +902,6 @@
     {
       "key": "voice_force_relay",
       "value": "false"
-    },
-    {
-      "key": "automod_link_exempt_level",
-      "value": "50"
     },
     {
       "key": "automod_link_min_account_hours",
@@ -1167,6 +1030,18 @@
     {
       "key": "import_authors_cleared",
       "value": "1"
+    },
+    {
+      "key": "role_order",
+      "value": "{}"
+    },
+    {
+      "key": "everyone_from_role",
+      "value": "{}"
+    },
+    {
+      "key": "channel_access_converted",
+      "value": "{}"
     }
   ]
 }

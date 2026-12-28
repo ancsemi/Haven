@@ -4,7 +4,7 @@ const group = require('../db/groupDms');
 const { join } = require('../db/directMessages');
 const { transactionSteps } = require('../db/transactionSteps');
 const { isInt, NEW_DMS_PER_HOUR } = require('./helpers');
-const { clearChannelRuntimeState } = require('../channelRotation');
+const { clearChannelRuntimeState } = require('../channelRuntime');
 const { CONVERSATION_REFUSAL } = require('../protectedMessages');
 const { purgeDm, releaseDmUploads, deleteDm } = require('./dmPurge');
 const createPostingWait = require('./postingWait');
@@ -44,8 +44,8 @@ function registerGroupDms(socket, on, ctx) {
     const saved = yield require('./postgresPosting').postingSettings(tx);
     const account = { isAdmin: false, createdAt: socket.user.createdAt };
     if (!newAccountWaitMinutes(account, saved)) return null;
-    const effectiveLevel = yield require('./asyncPermissions')(tx).getUserEffectiveLevel(socket.user.id);
-    const minutes = newAccountWaitMinutes({ ...account, effectiveLevel }, saved);
+    const exempt = yield require('./asyncPermissions')(tx).userHasPermission(socket.user.id, 'skip_link_filter');
+    const minutes = newAccountWaitMinutes({ ...account, exempt }, saved);
     return minutes > 0 ? { minutes, message: createPostingWait.waitMessage(minutes) } : null;
   }
 
@@ -248,8 +248,8 @@ function registerGroupDms(socket, on, ctx) {
 
   function* deleteForEveryone(tx, ch, attachments) {
     const lock = pg ? ' FOR SHARE' : '';
-    const admin = socket.user.isAdmin && (yield tx.prepare('SELECT is_admin FROM users WHERE id = ?' + lock).get(socket.user.id));
-    if (!admin?.is_admin) return error('Only the server admin can delete a group for everyone');
+    const owner = socket.user.isOwner && (yield tx.prepare('SELECT is_admin FROM users WHERE id = ?' + lock).get(socket.user.id));
+    if (!owner?.is_admin) return error('Only the Owner can delete a group for everyone');
     const told = [...new Set([...(yield* group.memberIds(tx, ch.id)), ...(yield* group.pendingIds(tx, ch.id)), socket.user.id])];
     const deleted = yield* purgeDm(tx, ch.id, attachments, socket.user.id, [], true);
     if (!deleted) return error(CONVERSATION_REFUSAL);

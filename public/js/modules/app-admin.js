@@ -6,8 +6,8 @@ export default {
 // ── First-Time Setup Wizard ─────────────────────────────
 
 _maybeShowSetupWizard() {
-  // Only show for admin, only if wizard hasn't been completed
-  if (!this.user?.isAdmin) return;
+  // Only for the Owner, and only until it has been completed.
+  if (!this.user?.isOwner) return;
   if (this.serverSettings?.setup_wizard_complete === 'true') return;
   if (this._wizardShown) return;
   this._wizardShown = true;
@@ -17,6 +17,7 @@ _maybeShowSetupWizard() {
 
   this._wizardStep = 1;
   this._wizardChannelCode = null;
+  this._wizardInviteLink = null;
   this._wizardPortResult = null;
 
   // Pre-fill server name from settings
@@ -51,15 +52,15 @@ _maybeShowSetupWizard() {
   newSkip.addEventListener('click', () => this._wizardComplete());
   newPort.addEventListener('click', () => this._wizardCheckPort());
   newCopy.addEventListener('click', () => {
-    if (this._wizardChannelCode) {
+    if (this._wizardInviteLink) {
       const markCopied = () => {
         newCopy.textContent = t('modals.wizard.copied_btn');
         setTimeout(() => newCopy.textContent = t('modals.wizard.copy_btn'), 2000);
       };
-      navigator.clipboard.writeText(this._wizardChannelCode).then(markCopied).catch(() => {
+      navigator.clipboard.writeText(this._wizardInviteLink).then(markCopied).catch(() => {
         try {
           const ta = document.createElement('textarea');
-          ta.value = this._wizardChannelCode;
+          ta.value = this._wizardInviteLink;
           ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
           document.body.appendChild(ta);
           ta.focus(); ta.select();
@@ -110,7 +111,7 @@ _wizardUpdateUI() {
     const chanSummary = document.getElementById('wizard-summary-channel');
     if (chanSummary) {
       chanSummary.textContent = this._wizardChannelCode
-        ? `✅ ${t('modals.wizard.channel_created_summary', { code: this._wizardChannelCode })}`
+        ? `✅ ${this._wizardInviteLink ? t('modals.wizard.invite_summary', { link: this._wizardInviteLink }) : t('modals.wizard.channel_created')}`
         : `⏭️ ${t('modals.wizard.no_channel_created')}`;
     }
     const portSummary = document.getElementById('wizard-summary-port');
@@ -152,10 +153,7 @@ _wizardNext() {
       const handler = (channel) => {
         if (channel && channel.code) {
           this._wizardChannelCode = channel.code;
-          const resultDiv = document.getElementById('wizard-channel-result');
-          const codeEl = document.getElementById('wizard-channel-code');
-          if (resultDiv) resultDiv.style.display = 'block';
-          if (codeEl) codeEl.textContent = channel.code;
+          this._wizardMakeInvite(channel);
           nameInput.disabled = true;
           // Auto-advance to step 3 after channel is created
           this._wizardStep = 3;
@@ -177,6 +175,25 @@ _wizardNext() {
   } else if (step === 4) {
     this._wizardComplete();
   }
+},
+
+// The first channel comes with an invite link to hand out.
+_wizardMakeInvite(channel) {
+  const label = `#${channel.name}`.slice(0, 60);
+  const show = async (list) => {
+    const invite = (list || []).find(ic => ic.label === label);
+    if (!invite) return;
+    this.socket.off('invite-codes-list', show);
+    await this._fetchShareOrigin();
+    this._wizardInviteLink = `${this._shareOrigin()}/?invite=${encodeURIComponent(invite.code)}`;
+    const linkEl = document.getElementById('wizard-invite-link');
+    if (linkEl) linkEl.textContent = this._wizardInviteLink;
+    const resultDiv = document.getElementById('wizard-channel-result');
+    if (resultDiv) resultDiv.style.display = 'block';
+    this._wizardUpdateUI();
+  };
+  this.socket.on('invite-codes-list', show);
+  this.socket.emit('create-invite-code', { label, maxUses: 0, expiresInHours: 0 });
 },
 
 _wizardBack() {
@@ -277,12 +294,12 @@ _applyOidcSettings() {
   set('oidc-button-label', s.oidc_button_label);
   check('oidc-enabled', s.oidc_enabled === '1');
   check('oidc-create-users', s.oidc_create_users !== '0');
-  // Only the admin changes these (the server refuses anyone else), so a
-  // server manager sees them greyed out instead of getting an error on save.
-  const adminOnly = !this.user?.isAdmin;
+  // Only the Owner changes these (the server refuses anyone else), so everyone
+  // else sees them greyed out instead of getting an error on save.
+  const locked = !this.user?.isOwner;
   for (const id of ['oidc-issuer-url', 'oidc-client-id', 'oidc-scopes', 'oidc-button-label', 'oidc-enabled', 'oidc-create-users']) {
     const el = document.getElementById(id);
-    if (el) el.disabled = adminOnly;
+    if (el) el.disabled = locked;
   }
 
   const warn = document.getElementById('oidc-secret-warning');
@@ -484,10 +501,6 @@ _applyServerSettings() {
     if (autoAwayHidden) autoAwayHidden.value = this.serverSettings.auto_away_hidden_minutes || '2';
     const autoAwayEnabled = document.getElementById('auto-away-enabled');
     if (autoAwayEnabled) autoAwayEnabled.checked = this.serverSettings.auto_away_enabled !== 'false';
-    const whitelistToggle = document.getElementById('whitelist-enabled');
-    if (whitelistToggle) {
-      whitelistToggle.checked = this.serverSettings.whitelist_enabled === 'true';
-    }
     const adminPwReset = document.getElementById('admin-password-reset-enabled');
     if (adminPwReset) {
       adminPwReset.checked = this.serverSettings.admin_password_reset_enabled === 'true';
@@ -523,8 +536,8 @@ _applyServerSettings() {
     document.querySelectorAll('.auto-backup-include').forEach(el => {
       el.checked = abSections.includes(el.value);
     });
-    // The backup list is admin only; asking for it as anyone else only logs a 403.
-    if (this.user?.isAdmin && typeof this._refreshAutoBackupList === 'function') this._refreshAutoBackupList();
+    // The backup list is the Owner's; asking for it as anyone else only logs a 403.
+    if (this.user?.isOwner && typeof this._refreshAutoBackupList === 'function') this._refreshAutoBackupList();
 
     const updateBannerAdminOnly = document.getElementById('update-banner-admin-only');
     if (updateBannerAdminOnly) {
@@ -532,11 +545,6 @@ _applyServerSettings() {
     }
     const updateEarly = document.getElementById('update-channel-early');
     if (updateEarly) updateEarly.checked = this.serverSettings.update_channel_early === 'true';
-    const allowSelfPurge = document.getElementById('allow-self-purge');
-    if (allowSelfPurge) allowSelfPurge.checked = this.serverSettings.allow_self_purge === 'true';
-    // The member-facing button follows the switch (#5686).
-    const selfPurgeBlock = document.getElementById('self-purge-block');
-    if (selfPurgeBlock) selfPurgeBlock.style.display = (this.serverSettings.allow_self_purge === 'true' && !this.user?.isGuest) ? '' : 'none';
     const hideDisabledBadges = document.getElementById('hide-disabled-badges');
     if (hideDisabledBadges) hideDisabledBadges.checked = this.serverSettings.hide_disabled_channel_badges === 'true';
     const categoryTabs = document.getElementById('category-layout-tabs');
@@ -557,36 +565,17 @@ _applyServerSettings() {
       tunnelProvider.value = this.serverSettings.tunnel_provider;
     }
     this._refreshTunnelStatus();
-
-    if (typeof this._renderPermThresholds === 'function') this._renderPermThresholds();
   }
 
-  // Server invite code: always update even while modal is open (live action, not Save flow)
-  const serverCodeEl = document.getElementById('server-code-value');
-  if (serverCodeEl) {
-    const code = this.serverSettings.server_code;
-    serverCodeEl.textContent = code || '-';
-    serverCodeEl.style.opacity = code ? '1' : '0.4';
-  }
-
-  // (#5344) Registration token: same live-update pattern as server code
-  const tokenEl = document.getElementById('registration-token-value');
-  if (tokenEl) {
-    const tok = this.serverSettings.registration_token;
-    tokenEl.textContent = tok || '-';
-    tokenEl.style.opacity = tok ? '1' : '0.4';
-  }
-  const tokenToggle = document.getElementById('registration-token-enabled');
-  if (tokenToggle) tokenToggle.checked = this.serverSettings.registration_token_enabled === 'true';
-  const invBpsTokenToggle = document.getElementById('invites-bypass-registration-token');
-  if (invBpsTokenToggle) invBpsTokenToggle.checked = this.serverSettings.invites_bypass_registration_token === 'true';
   const automodAiToggle = document.getElementById('automod-ai-enabled');
   if (automodAiToggle) automodAiToggle.checked = this.serverSettings.automod_ai_enabled === 'true';
 
   // These save with the Save button, so leave them alone while the panel is
-  // open: the token switches above save at once, and the refresh that follows
+  // open: the switch above saves at once, and the refresh that follows
   // used to put back the stored values over whatever was being typed here.
   if (!modalOpen) {
+    const whoJoins = document.getElementById('who-can-join-select');
+    if (whoJoins) whoJoins.value = this.serverSettings.who_can_join || 'anyone';
     const capToggle = document.getElementById('registration-captcha-enabled');
     if (capToggle) capToggle.checked = this.serverSettings.registration_captcha_enabled === 'true';
     const capSite = document.getElementById('turnstile-site-key');
@@ -600,23 +589,11 @@ _applyServerSettings() {
     const maxInvUses = document.getElementById('max-invite-uses');
     if (maxInvUses) maxInvUses.value = this.serverSettings.max_invite_uses || '0';
   }
-  
 
-  // (#5345) Default join channels: re-render when settings or channel list refresh
-  if (typeof this._renderDefaultJoinChannels === 'function') {
-    try { this._renderDefaultJoinChannels(); } catch (err) { console.warn('[Admin] _renderDefaultJoinChannels failed', err); }
-  }
+  const guests = document.getElementById('guests-enabled');
+  if (guests) guests.checked = this.serverSettings?.guests_enabled === 'true';
 
-  // (#5381) Guest channel whitelist: re-render when settings change
-  if (typeof this._renderGuestChannels === 'function') {
-    try { this._renderGuestChannels(); } catch (err) { console.warn('[Admin] _renderGuestChannels failed', err); }
-  }
-
-  // Managed invite links: paint the create-form channel list and pull the
-  // current set of codes from the server (list arrives via 'invite-codes-list').
-  if (typeof this._renderInviteCreateChannels === 'function') {
-    try { this._renderInviteCreateChannels(); } catch (err) { console.warn('[Admin] _renderInviteCreateChannels failed', err); }
-  }
+  // Managed invite links: the list arrives via 'invite-codes-list'.
   if (this.socket?.connected) {
     try { this.socket.emit('get-invite-codes'); } catch (err) { console.warn('[Admin] could not request invite codes', err); }
   }
@@ -638,12 +615,6 @@ _applyServerSettings() {
   if (typeof this._updateDmCleanupNotice === 'function' && this.currentChannel) {
     const ch = this.channels.find(c => c.code === this.currentChannel);
     this._updateDmCleanupNotice(ch);
-  }
-
-  // Vanity code: update input if modal is open
-  if (!modalOpen) {
-    const vanityInput = document.getElementById('vanity-code-input');
-    if (vanityInput) vanityInput.value = this.serverSettings.vanity_code || '';
   }
 
   // Server banner: always update display (display prefs from localStorage)
@@ -705,9 +676,6 @@ _applyServerSettings() {
   const riAfter = document.getElementById('role-icon-after-name');
   if (riAfter) riAfter.checked = this.serverSettings.role_icon_after_name === 'true';
 
-  // (#5461) Reflect the saved channel-creator-role choice.
-  this._renderChannelCreatorRoleSelect();
-
   if (bannerPreview) {
     if (this.serverSettings.server_banner) {
       bannerPreview.innerHTML = `<img src="${this._escapeHtml(this.serverSettings.server_banner)}" style="max-width:100%;max-height:80px;border-radius:6px;object-fit:cover">`;
@@ -725,9 +693,6 @@ _applyServerSettings() {
   // Re-render channels in case sort mode changed
   if (!localStorage.getItem('haven_server_sort_mode')) this._renderChannels();
 
-  if (!modalOpen && this.user && (this.user.isAdmin || this._hasPerm('manage_server'))) {
-    this.socket.emit('get-whitelist');
-  }
   if (!modalOpen) this._loadBlockedNames?.();
 },
 
@@ -759,26 +724,27 @@ _syncSettingsNav() {
   // Key value: A list of roles that can access the section, or a dictionary
   // of roles listing the sub-sections they can access. ('*' for all subsection access)
   const settingsSectionsAccess = {
-    'section-update':       [],
-    'section-extension-updates': [],
+    'section-update':       { owner: '*', manage_server: ['update-title', 'update-options'] },
+    'section-extension-updates': 'owner',
     'section-branding':     ['manage_server'],
     'section-channel-types': ['manage_server'],
+    'section-channel-list': ['manage_server'],
     'section-presence':     [],
+    'section-ownership':    'owner',
     'section-members':      ['manage_server'],
     // Idle-online oversight (v3.46.0): moderators who can act on it see it too,
     // the same bar the server enforces. Keep this list in step with
     // _hasAnyAdminSettingsAccess in app.js, which gates the Admin tab switch.
-    'section-moderation':   ['view_audit_log', 'ban_user', 'kick_user', 'view_all_members'],
+    'section-moderation':   ['view_audit_log', 'ban_user', 'view_all_members'],
     'section-security':     [],
     // The server lets Manage Server holders change Auto-mod
     // (_canManageAutomod in socketHandlers/admin.js), so they see it too.
     'section-automod':      ['manage_server'],
     'section-whitelist':    ['manage_server'],
-    'section-invite':       {'manage_server': '*', 'invite_users': ['invite-links-block']}, // invite_users only have access to the id="invite-links-block" section within id="section-invite"
     'section-guests':       [],
     'section-cleanup':      ['manage_server'],
-    'section-backup':       ['manage_server'],
-    'section-template':     [],
+    'section-backup':       'owner',
+    'section-template':     'owner',
     'section-uploads':      ['manage_server'],
     'section-tags-admin':   ['manage_tags'],
     'section-connectivity': [],
@@ -794,7 +760,7 @@ _syncSettingsNav() {
     'section-stickers':     ['manage_stickers'],
     'section-gifs':         ['manage_server'],
     'section-sounds-admin': ['manage_soundboard'],
-    'section-roles':        ['manage_roles'],
+    'section-roles':        { manage_roles: '*', view_as_role: ['roles-title', 'view-as-row'] },
     'section-badges':       ['manage_badges'],
     'section-audit-log':    ['view_audit_log'],
     'section-message-logs': ['view_audit_log'],
@@ -812,7 +778,8 @@ _syncSettingsNav() {
   const getSectionAccess = (target) => {
     const access = settingsSectionsAccess[target];
 
-    if (isAdmin) return '*';
+    if (access === 'owner') return this.user?.isOwner ? '*' : null;
+    if (this.user?.isOwner || (isAdmin && !access?.owner)) return '*';
     // A bot's Bot Creators see the Bots page, with only their bots on it.
     if (target === 'section-bot-accounts' && this.user?.botCreator) return '*';
     if (!access) return null;
@@ -824,7 +791,7 @@ _syncSettingsNav() {
     // Permission -> subsection access map.
     const allowedSubSections = new Set();
     for (const [permission, subSections] of Object.entries(access)) {
-      if (!this._hasPerm(permission)) continue;
+      if (permission === 'owner' || !this._hasPerm(permission)) continue;
 
       // Any full-access permission wins, regardless of object order.
       if (subSections === '*') return '*';
@@ -846,20 +813,11 @@ _syncSettingsNav() {
   // Admin settings navigation.
   // Unknown nav targets are hidden for non-admins.
   document.querySelectorAll('.settings-nav-item.settings-nav-admin').forEach(navItem => {
-    if (isAdmin) {
-      navItem.style.display = '';
-      return;
-    }
     navItem.style.display = canAccessSection(navItem.dataset.target) ? '' : 'none';
   });
 
   // Admin settings navigation group labels.
   document.querySelectorAll('.settings-nav-group-label.settings-nav-admin').forEach(label => {
-    if (isAdmin) {
-      label.style.display = '';
-      return;
-    }
-
     let hasVisibleItem = false;
     let sibling = label.nextElementSibling;
     while (sibling && !sibling.classList.contains('settings-nav-group-label')) {
@@ -889,22 +847,23 @@ _syncSettingsNav() {
   // Sections using object-form access can restrict access to specific
   // direct-child subsections.
   Object.entries(settingsSectionsAccess).forEach(([sectionId, access]) => {
-    if (isAdmin || !access || Array.isArray(access)) return;
+    if (!access || typeof access === 'string' || Array.isArray(access)) return;
 
-    const section = document.getElementById(sectionId);
-    if (!section) return;
-
+    // What they may do can change while the app is open, so it goes both ways.
     const sectionAccess = getSectionAccess(sectionId);
-    if (sectionAccess === null || sectionAccess === '*') return;
-
-    section.querySelectorAll(':scope > *').forEach(subSection => {
-      subSection.style.display = sectionAccess.includes(subSection.id) ? '' : 'none';
+    document.getElementById(sectionId)?.querySelectorAll(':scope > *').forEach(subSection => {
+      subSection.classList.toggle('no-access', Array.isArray(sectionAccess) && !sectionAccess.includes(subSection.id));
     });
   });
-  // With the server-config blocks above it hidden, the invite-links divider has
-  // nothing to divide. (#5470)
-  document.getElementById('invite-links-block')
-    ?.classList.toggle('invite-links-flush', Array.isArray(getSectionAccess('section-invite')));
+  // Deleting all their messages at once is for whoever may delete them one by
+  // one, somewhere at least (#5686).
+  const selfPurge = document.getElementById('self-purge-block');
+  if (selfPurge) {
+    const may = this._hasGlobalPerm('delete_own_messages') || this.channels?.some(c => c.access?.delete_own_messages);
+    selfPurge.style.display = may && !this.user?.isGuest ? '' : 'none';
+  }
+  const viewAsRow = document.getElementById('view-as-row');
+  if (viewAsRow) viewAsRow.hidden = !this._hasGlobalPerm('view_as_role');
 
   const adminTab = document.querySelector('.settings-tab-admin');
   if (adminTab) {
@@ -964,7 +923,6 @@ _snapshotAdminSettings() {
     cleanup_max_uploads_mb: this.serverSettings.cleanup_max_uploads_mb || '0',
     deleted_retention_days: this.serverSettings.deleted_retention_days || '7',
     keep_self_destructed_attachments: this.serverSettings.keep_self_destructed_attachments || 'true',
-    whitelist_enabled: this.serverSettings.whitelist_enabled || 'false',
     max_upload_mb: this.serverSettings.max_upload_mb || '25',
     max_attachments: this.serverSettings.max_attachments || '10',
     media_group_layout: this.serverSettings.media_group_layout || 'grid',
@@ -985,11 +943,11 @@ _snapshotAdminSettings() {
     auto_away_enabled: this.serverSettings.auto_away_enabled || 'true',
     update_banner_admin_only: this.serverSettings.update_banner_admin_only || 'false',
     update_channel_early: this.serverSettings.update_channel_early || 'false',
-    allow_self_purge: this.serverSettings.allow_self_purge || 'false',
     hide_disabled_channel_badges: this.serverSettings.hide_disabled_channel_badges || 'false',
     category_layout: this.serverSettings.category_layout || 'list',
     admin_password_reset_enabled: this.serverSettings.admin_password_reset_enabled || 'false',
     unicode_emoji_auto_update: this.serverSettings.unicode_emoji_auto_update || 'false',
+    who_can_join: this.serverSettings.who_can_join || 'anyone',
     registration_captcha_enabled: this.serverSettings.registration_captcha_enabled || 'false',
     turnstile_site_key: this.serverSettings.turnstile_site_key || '',
     turnstile_secret_key: this.serverSettings.turnstile_secret_key || '',
@@ -1007,8 +965,7 @@ _snapshotAdminSettings() {
     voice_ice_disabled: this.serverSettings.voice_ice_disabled || 'false',
     turn_url: this.serverSettings.turn_url || '',
     turn_username: this.serverSettings.turn_username || '',
-    turn_password: this.serverSettings.turn_password || '',
-    channel_creator_role: this.serverSettings.channel_creator_role || ''
+    turn_password: this.serverSettings.turn_password || ''
   };
   const tosEl = document.getElementById('custom-tos-input');
   if (tosEl) tosEl.value = this._adminSnapshot.custom_tos;
@@ -1132,12 +1089,6 @@ _saveAdminSettings() {
     changed = true;
   }
 
-  const wlEnabled = document.getElementById('whitelist-enabled')?.checked ? 'true' : 'false';
-  if (wlEnabled !== snap.whitelist_enabled) {
-    this.socket.emit('whitelist-toggle', { enabled: wlEnabled === 'true' });
-    this.socket.emit('update-server-setting', { key: 'whitelist_enabled', value: wlEnabled });
-    changed = true;
-  }
 
   const maxUpload = String(Math.max(1, Math.min(102400, parseInt(document.getElementById('max-upload-mb')?.value) || 25)));
   if (maxUpload !== (snap.max_upload_mb || '25')) {
@@ -1258,11 +1209,6 @@ _saveAdminSettings() {
     this.socket.emit('update-server-setting', { key: 'update_channel_early', value: updateEarly });
     changed = true;
   }
-  const allowSelfPurge = document.getElementById('allow-self-purge')?.checked ? 'true' : 'false';
-  if (allowSelfPurge !== (snap.allow_self_purge || 'false')) {
-    this.socket.emit('update-server-setting', { key: 'allow_self_purge', value: allowSelfPurge });
-    changed = true;
-  }
   const hideDisabledBadges = document.getElementById('hide-disabled-badges')?.checked ? 'true' : 'false';
   if (hideDisabledBadges !== (snap.hide_disabled_channel_badges || 'false')) {
     this.socket.emit('update-server-setting', { key: 'hide_disabled_channel_badges', value: hideDisabledBadges });
@@ -1283,6 +1229,12 @@ _saveAdminSettings() {
   const emojiAutoUpdate = document.getElementById('unicode-emoji-auto-update')?.checked ? 'true' : 'false';
   if (emojiAutoUpdate !== (snap.unicode_emoji_auto_update || 'false')) {
     this.socket.emit('update-server-setting', { key: 'unicode_emoji_auto_update', value: emojiAutoUpdate });
+    changed = true;
+  }
+
+  const whoCanJoin = document.getElementById('who-can-join-select')?.value || 'anyone';
+  if (whoCanJoin !== snap.who_can_join) {
+    this.socket.emit('update-server-setting', { key: 'who_can_join', value: whoCanJoin });
     changed = true;
   }
 
@@ -1395,14 +1347,6 @@ _saveAdminSettings() {
     changed = true;
   }
 
-  // The Channel Creator Role select writes straight through on `change`, so by
-  // the time Save runs the value is already stored. It still has to be counted
-  // here or the panel reports "No changes to save" for an edit that plainly
-  // happened. Comparing against the snapshot means re-picking the original
-  // value still correctly counts as no change. (#5461)
-  const ccrNow = (this.serverSettings?.channel_creator_role || '');
-  if (ccrNow !== (snap.channel_creator_role || '')) changed = true;
-
   if (changed) {
     this._showToast(t('settings.admin.settings_saved'), 'success');
   } else {
@@ -1436,8 +1380,6 @@ _cancelAdminSettings() {
     const ks = document.getElementById('keep-self-destructed');
     if (ks) ks.checked = snap.keep_self_destructed_attachments !== 'false';
     this._applyLoggingOverride();
-    const wl = document.getElementById('whitelist-enabled');
-    if (wl) wl.checked = snap.whitelist_enabled === 'true';
     const mu = document.getElementById('max-upload-mb');
     if (mu) mu.value = snap.max_upload_mb || '25';
     const ma = document.getElementById('max-attachments');
@@ -1471,8 +1413,6 @@ _cancelAdminSettings() {
     if (uba) uba.checked = snap.update_banner_admin_only === 'true';
     const uce = document.getElementById('update-channel-early');
     if (uce) uce.checked = snap.update_channel_early === 'true';
-    const asp = document.getElementById('allow-self-purge');
-    if (asp) asp.checked = snap.allow_self_purge === 'true';
     const hdb = document.getElementById('hide-disabled-badges');
     if (hdb) hdb.checked = snap.hide_disabled_channel_badges === 'true';
     const dt = document.getElementById('default-theme-select');
@@ -1481,6 +1421,8 @@ _cancelAdminSettings() {
     if (dl) dl.value = snap.default_locale || '';
     const ct = document.getElementById('custom-tos-input');
     if (ct) ct.value = snap.custom_tos || '';
+    const whoJoins = document.getElementById('who-can-join-select');
+    if (whoJoins) whoJoins.value = snap.who_can_join;
     const rcap = document.getElementById('registration-captcha-enabled');
     if (rcap) rcap.checked = snap.registration_captcha_enabled === 'true';
     const tss = document.getElementById('turnstile-site-key');
@@ -1597,26 +1539,6 @@ async _renderAdminThemeList() {
     // Re-apply saved value (may be a file: value)
     dtSelect.value = this.serverSettings.default_theme || '';
   }
-},
-
-_renderWhitelist(list) {
-  const el = document.getElementById('whitelist-list');
-  if (!el) return;
-  if (!list || list.length === 0) {
-    el.innerHTML = `<p class="muted-text">${t('settings.admin.no_whitelisted_users')}</p>`;
-    return;
-  }
-  el.innerHTML = list.map(w => `
-    <div class="whitelist-item">
-      <span class="whitelist-username">${this._escapeHtml(w.username)}</span>
-      <button class="btn-sm btn-danger-sm whitelist-remove-btn" data-username="${this._escapeHtml(w.username)}">✕</button>
-    </div>
-  `).join('');
-  el.querySelectorAll('.whitelist-remove-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      this.socket.emit('whitelist-remove', { username: btn.dataset.username });
-    });
-  });
 },
 
 // ═══════════════════════════════════════════════════════

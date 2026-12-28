@@ -15,8 +15,10 @@ const {
 const memberDefaults = require('../memberDefaults');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
 const { forgetLimit } = require('../idleSignout');
-const { closedChannel } = require('./channelAccess');
+const { memberRules } = require('./channelAccess');
 const { cleanWebhookName, cleanWebhookAvatarUrl } = require('../webhookFields');
+const { WHO_CAN_JOIN, linkRoleRefusal } = require('../inviteCodes');
+const { runSync } = require('../db/transactionSteps');
 const registerAdminLists = require('./adminLists');
 const { searchMembers } = require('../db/memberSearch');
 
@@ -24,7 +26,7 @@ const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
 module.exports = function register(socket, ctx) {
   const {
-    io, db, state, userHasPermission, getUserEffectiveLevel,
+    io, db, state, userHasPermission, outranks, mayUndo,
     getUserPermissions, getUserRoles, getUserHighestRole,
     emitOnlineUsers, broadcastChannelLists, generateUniqueSharedCode,
     logAudit, fireWebhookEvent, onReferrerPolicyChange, automod, getIdleOnlineUsers,
@@ -101,7 +103,7 @@ module.exports = function register(socket, ctx) {
     // environment holds, and secrets are reported as present without ever
     // sending the value.
     let envInfo = {};
-    if (socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server')) {
+    if (userHasPermission(socket.user.id, 'manage_server')) {
       for (const entry of ENV_BACKED_SETTINGS) {
         const raw = (process.env[entry.env] || '').trim();
         if (!raw) continue;
@@ -121,7 +123,7 @@ module.exports = function register(socket, ctx) {
 
   socket.on('update-server-setting', (data) => {
     if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
+    if (!userHasPermission(socket.user.id, 'manage_server')) {
       return socket.emit('error-msg', 'Only admins can change server settings');
     }
 
@@ -139,29 +141,26 @@ module.exports = function register(socket, ctx) {
       'keep_self_destructed_attachments', // off removes a self destructed message's files for good instead of holding them
       'giphy_api_key', 'klipy_api_key', 'tenor_api_key', 'preferred_gif_search', 'server_name', 'server_title', 'server_icon', 'server_banner',
       'banner_default_height', 'banner_default_offset', // what members see until they set their own
-      'tunnel_enabled', 'tunnel_provider', 'server_code', 'max_upload_mb', 'max_attachments', 'max_poll_options', 'channel_templates',
+      'tunnel_enabled', 'tunnel_provider', 'max_upload_mb', 'max_attachments', 'max_poll_options', 'channel_templates',
       'max_tags_per_attachment', 'max_tag_len', // (#tagging phase 4) upload-tag limits
       'blocked_upload_extensions', // (#5833) file types members cannot upload
       'automod_ai_enabled', // experimental AutoMod Quarantine AI link checks
       'max_sound_kb', 'max_avatar_mb', 'max_banner_mb', 'max_emoji_kb', 'max_sticker_kb', 'setup_wizard_complete', 'update_banner_admin_only', 'update_channel_early', 'hide_disabled_channel_badges',
       'category_layout', 'category_short_names', // (#5756) category tabs and short names
       'media_group_layout', // (#5799) pictures sent together: 'grid' or 'stacked'
-      'allow_self_purge', // (#5686) members may delete every message they wrote
       'default_theme', 'published_themes', 'channel_sort_mode', 'channel_cat_order', 'channel_cat_sort',
-      'channel_tag_sorts', 'custom_tos', 'welcome_message', 'welcome_attach_avatar', 'vanity_code', 'default_locale',
+      'channel_tag_sorts', 'custom_tos', 'welcome_message', 'welcome_attach_avatar', 'default_locale',
       'login_show_icon', 'login_show_banner', 'login_message', 'login_css', // (#5819) the login page's look
       'role_icon_sidebar', 'role_icon_chat', 'role_icon_after_name',
       'auto_backup_enabled', 'auto_backup_interval_hours', 'auto_backup_retention', 'auto_backup_sections',
       'session_duration_days', 'idle_signout_hours', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
-      'default_join_channels', 'registration_token_enabled', 'invites_bypass_registration_token', // (#5344, #5345), registration_token has its own generate/clear handlers
+      'who_can_join', // who can make an account or join as a guest
       'admin_password_reset_enabled', // (#5300) admin password reset feature gate
-      'guests_enabled', 'guest_channels', // (#5381) Join-as-Guest toggle + per-channel whitelist (CSV of channel ids)
-      'guests_allow_voice', // (#5687) whether guests may join voice and video
+      'guests_enabled', // (#5381) Join-as-Guest toggle
       'stun_urls', 'turn_url', 'turn_username', 'turn_password', 'voice_ice_disabled', // (#5399) voice connectivity (STUN/TURN)
       'registration_captcha_enabled', 'turnstile_site_key', 'turnstile_secret_key', // opt-in Cloudflare Turnstile on registration
       'registration_rate_limit_enabled', 'registration_rate_limit_per_hour', // opt-in global new-account velocity cap
       'max_invite_uses', // invite uses limiter for non-admin/mannage-server invite-links
-      'channel_creator_role', // (#5461) role auto-granted to a non-admin who creates a channel
       // (#12) OIDC / SSO. The client secret is NOT here on purpose: it lives
       // in OIDC_CLIENT_SECRET in the environment, so a database backup never
       // carries an identity-provider credential around with it.
@@ -169,12 +168,11 @@ module.exports = function register(socket, ctx) {
       'oidc_create_users', 'oidc_button_label',
       'referrer_policy', // Referrer-Policy header, admin-configurable under Settings → Security
       // (v3.42.0) Auto-moderation + voice privacy
-      'automod_enabled', 'automod_link_mode', 'automod_link_exempt_level',
+      'automod_enabled', 'automod_link_mode',
       'automod_link_min_account_hours', 'automod_new_account_post_minutes', 'automod_scan_edits', 'automod_scan_profile',
       'automod_scan_dms', 'automod_block_ip_urls', 'automod_block_punycode',
       'automod_block_obfuscated', 'automod_preview_allowlist_only', 'automod_escalation',
       'automod_ban_ip', 'automod_words',
-      'role_gate_notice', // TEMPORARY (#5649): one-time admin notice, remove after the 4.8.x cycle
       'voice_force_relay',
       // Large Server Setup: the voice relay (src/voiceRelay)
       'voice_relay_mode', 'voice_relay_port', 'voice_relay_workers', 'voice_relay_address',
@@ -183,7 +181,6 @@ module.exports = function register(socket, ctx) {
       'fcm_hide_content',
       'message_log_days', // days deleted and edited messages are kept for moderators (src/messageLogStore.js)
       'audit_events_channel', // channel code every audit log entry is posted to (src/auditEvents.js)
-      'member_list_needs_permission', // View Channel Members also hides the sidebar, @ list and new DMs (#5931)
       'unicode_emoji_auto_update' // monthly refresh of the built-in emoji set from unicode.org, opt-in
     ];
     if (!allowedKeys.includes(key)) return;
@@ -213,20 +210,11 @@ module.exports = function register(socket, ctx) {
       const n = parseInt(value, 10);
       if (!Number.isInteger(n) || n < 0 || n > 90 || String(n) !== value) return socket.emit('error-msg', 'Logging keeps messages for 0 to 90 days.');
     }
-    if (key === 'member_list_needs_permission' && !['true', 'false'].includes(value)) return;
     if (key === 'unicode_emoji_auto_update' && !['true', 'false'].includes(value)) return;
     if (key === 'automod_link_mode' && !['off', 'allowlist', 'blocklist'].includes(value)) return;
-    if (key === 'automod_link_exempt_level') {
-      const n = parseInt(value); if (isNaN(n) || n < 0 || n > 100) return;
-      // Staff at or above the exempt level are left alone by auto-mod. Someone
-      // who is not the admin may not raise it past their own level: set to
-      // 100, it let auto-mod mute or ban the staff above them.
-      if (!socket.user.isAdmin && n > getUserEffectiveLevel(socket.user.id)) return;
-    }
     if (key === 'automod_link_min_account_hours') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 8760) return; }
     if (key === 'automod_new_account_post_minutes') { const n = parseInt(value, 10); if (!Number.isInteger(n) || n < 0 || n > 10080 || String(n) !== String(value).trim()) return; }
     if (key === 'audit_events_channel' && value && !/^[a-f0-9]{8}$/i.test(value)) return;
-    if (key === 'role_gate_notice' && !['0', '1'].includes(value)) return;
     // Word groups (#5614): stored normalised, so a hand-edited or oversized
     // payload never reaches the matcher.
     if (key === 'automod_words') {
@@ -273,26 +261,6 @@ module.exports = function register(socket, ctx) {
       }
     }
 
-    // (#5461) '' / 'default' = the highest-level channel-scoped role (the
-    // pre-5461 hardcoded behavior); 'none' = don't auto-assign anything;
-    // otherwise a numeric id of an existing role.
-    if (key === 'channel_creator_role' && value !== '' && value !== 'default' && value !== 'none') {
-      const rid = parseInt(value, 10);
-      const role = isNaN(rid) ? null : db.prepare('SELECT id, level FROM roles WHERE id = ?').get(rid);
-      if (!role) return;
-      // Everyone who creates a channel gets this role in it. Someone who is
-      // not the admin may only pick one they could hand out themselves: below
-      // their level, and nothing they do not hold. Pointed at the Admin role,
-      // it gave every channel creator level 99 in their channel.
-      if (!socket.user.isAdmin) {
-        if (role.level >= getUserEffectiveLevel(socket.user.id)) return;
-        const mine = new Set(ctx.getUserGlobalPermissions(socket.user.id));
-        const perms = db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1').all(rid).map(r => r.permission);
-        const adminOnly = ['transfer_admin', 'manage_roles', 'manage_server', 'delete_channel', 'view_all_channels'];
-        if (perms.some(p => adminOnly.includes(p) || !(mine.has('*') || mine.has(p)))) return;
-      }
-    }
-
     if (key === 'registration_captcha_enabled' && !['true', 'false'].includes(value)) return;
     if ((key === 'turnstile_site_key' || key === 'turnstile_secret_key') && value.length > 200) return;
     if (key === 'registration_rate_limit_enabled' && !['true', 'false'].includes(value)) return;
@@ -304,7 +272,7 @@ module.exports = function register(socket, ctx) {
     // query string. See the note on VALID_REFERRER_POLICIES in server.js, which
     // this list must match.
     if (key === 'referrer_policy' && !['no-referrer', 'origin', 'origin-when-cross-origin', 'same-origin', 'strict-origin', 'strict-origin-when-cross-origin'].includes(value)) return;
-    if (key === 'member_visibility' && !['all', 'online', 'none'].includes(value)) return;
+    if (key === 'member_visibility' && !['all', 'online'].includes(value)) return;
     if (key === 'cleanup_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'cleanup_max_age_days') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 3650) return; }
     if (key === 'cleanup_max_size_mb') { const n = parseInt(value); if (isNaN(n) || n < 0 || n > 100000) return; }
@@ -342,7 +310,6 @@ module.exports = function register(socket, ctx) {
     if (key === 'setup_wizard_complete' && !['true', 'false'].includes(value)) return;
     if (key === 'update_banner_admin_only' && !['true', 'false'].includes(value)) return;
     if (key === 'update_channel_early' && !['true', 'false'].includes(value)) return;
-    if (key === 'allow_self_purge' && !['true', 'false'].includes(value)) return;
     if (key === 'hide_disabled_channel_badges' && !['true', 'false'].includes(value)) return;
     if (key === 'category_layout' && !['list', 'tabs'].includes(value)) return;
     if (key === 'media_group_layout' && !MEDIA_GROUP_LAYOUTS.includes(value)) return;
@@ -365,8 +332,8 @@ module.exports = function register(socket, ctx) {
     // (#12) OIDC. The issuer must be an absolute https URL; anything else is
     // either a typo or an attempt to point discovery somewhere it shouldn't go.
     // Whoever sets the identity provider decides who can sign in as whom,
-    // so these are the admin's alone, like the voice relay.
-    if (key.startsWith('oidc_') && !socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can change single sign-on.');
+    // so these are the Owner's alone: they could be used to sign in as them.
+    if (key.startsWith('oidc_') && !socket.user.isOwner) return socket.emit('error-msg', 'Only the Owner can change single sign-on.');
     if (key === 'oidc_enabled' && !['0', '1'].includes(value)) return;
     if (key === 'oidc_create_users' && !['0', '1'].includes(value)) return;
     if (key === 'oidc_issuer_url' && value) {
@@ -439,55 +406,21 @@ module.exports = function register(socket, ctx) {
     if (key === 'welcome_message') { if (value.length > 500) return; }
     if (key === 'welcome_attach_avatar' && !['true', 'false'].includes(value)) return;
     // The login page's look (#5819). Custom CSS reaches every visitor before
-    // they sign in, so it is the admin's alone.
+    // they sign in, the Owner too, so it is the Owner's alone.
     if ((key === 'login_show_icon' || key === 'login_show_banner') && !['true', 'false'].includes(value)) return;
     if (key === 'login_message' && value.length > 500) return;
     if (key === 'login_css') {
-      if (!socket.user.isAdmin) return socket.emit('error-msg', 'Only the server admin can change the login page CSS.');
+      if (!socket.user.isOwner) return socket.emit('error-msg', 'Only the Owner can change the login page CSS.');
       if (value.length > 20000) return socket.emit('error-msg', 'The login page CSS can be up to 20,000 characters.');
     }
-    if (key === 'server_code') return; // managed via generate/rotate events
     if (key === 'server_banner') { if (value && !isValidUploadPath(value)) return; }
     if (key === 'banner_default_height') { const n = parseInt(value, 10); if (String(n) !== value || n < 80 || n > 400) return; }
     if (key === 'banner_default_offset') { const n = parseInt(value, 10); if (String(n) !== value || n < 0 || n > 100) return; }
-    if (key === 'vanity_code') {
-      if (value && (value.length < 3 || value.length > 32 || !/^[a-zA-Z0-9_-]+$/.test(value))) return;
-      if (value) {
-        const conflicts =
-          db.prepare('SELECT 1 FROM channels WHERE code = ?').get(value) ||
-          db.prepare('SELECT 1 FROM invite_codes WHERE code = ?').get(value) ||
-          db.prepare("SELECT 1 FROM server_settings WHERE key = 'server_code' AND value = ?").get(value);
-        if (conflicts) return socket.emit('error-msg', 'That code is already in use. Pick another.');
-      }
-    }
-    if (key === 'registration_token_enabled') {
-      if (!['true', 'false'].includes(value)) return;
-    }
-    if (key === 'invites_bypass_registration_token') {
-      if (!['true', 'false'].includes(value)) return;
-    }
+    if (key === 'who_can_join' && !WHO_CAN_JOIN.includes(value)) return;
     if (key === 'automod_ai_enabled') {
       if (!['true', 'false'].includes(value)) return;
     }
-    if (key === 'guests_enabled' || key === 'guests_allow_voice') {
-      if (!['true', 'false'].includes(value)) return;
-    }
-    if (key === 'guest_channels') {
-      // (#5381) CSV of channel ids guests can see/post in. Empty string =
-      // no channels (guests can log in but have nowhere to go). DMs are
-      // never auto-joined (checked again at auto-join time).
-      if (value !== '') {
-        const parts = value.split(',').map(s => s.trim());
-        if (!parts.every(p => /^\d+$/.test(p) && parseInt(p) > 0)) return;
-        if (parts.length > 500) return;
-        // Guests can read what they are given. Someone who is not the admin
-        // may not hand them a private or role-gated channel.
-        if (!socket.user.isAdmin) {
-          const shut = parts.map(Number).some(id => closedChannel(db, id, { gated: true }));
-          if (shut) return;
-        }
-      }
-    }
+    if (key === 'guests_enabled' && !['true', 'false'].includes(value)) return;
     if (key === 'stun_urls') {
       // (#5399) Newline- or comma-separated stun:/stuns: URIs. Empty = built-in
       // defaults. Reject anything that isn't a STUN scheme so a typo can't
@@ -505,17 +438,6 @@ module.exports = function register(socket, ctx) {
     if (key === 'turn_username') { if (value.length > 200) return; }
     if (key === 'turn_password') { if (value.length > 200) return; }
     if (key === 'voice_ice_disabled' && !['true', 'false'].includes(value)) return;
-    if (key === 'default_join_channels') {
-      // (#5345) JSON array of channel IDs (integers). Empty string = "all public".
-      if (value !== '') {
-        try {
-          const arr = JSON.parse(value);
-          if (!Array.isArray(arr)) return;
-          if (!arr.every(n => Number.isInteger(n) && n > 0)) return;
-          if (arr.length > 500) return;
-        } catch { return; }
-      }
-    }
     const previousValue = db.prepare('SELECT value FROM server_settings WHERE key = ?').get(key)?.value ?? null;
     try {
       const save = () => {
@@ -569,7 +491,6 @@ module.exports = function register(socket, ctx) {
     // the database. isFcmEnabled() consults this on the next push. (FCM Privacy)
     if (key === 'fcm_enabled') require('../fcm').setFcmAdminEnabled(value !== 'false');
     if (key === 'fcm_hide_content') require('../fcm').setFcmHideContent(value === 'true');
-    if (key === 'member_list_needs_permission') ctx.memberView.setHiding(value === 'true');
 
     // Turning the feature on shouldn't make the admin wait until the next boot:
     // refresh right away. ensureEmojiData is a no-op when the on-disk copy is
@@ -633,7 +554,7 @@ module.exports = function register(socket, ctx) {
   // progress to the admins as it goes.
   socket.on('voice-relay-install', async (_data, ack) => {
     const reply = typeof ack === 'function' ? ack : () => {};
-    if (!socket.user.isAdmin) return reply({ error: 'Only the server admin can install the voice relay.' });
+    if (!socket.user.isOwner) return reply({ error: 'Only the Owner can install the voice relay.' });
     if (!state.voiceRelay) return reply({ error: 'Voice relay unavailable' });
     io.to('admins').emit('voice-relay-status', state.voiceRelay.status());
     const result = await state.voiceRelay.install((line) => io.to('admins').emit('voice-relay-install-progress', { line }));
@@ -659,95 +580,18 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Whitelist management ────────────────────────────────
-  socket.on('get-whitelist', () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) return;
-    const rows = db.prepare('SELECT id, username, created_at FROM whitelist ORDER BY username').all();
-    rows.forEach(r => { r.created_at = utcStamp(r.created_at); });
-    socket.emit('whitelist-list', rows);
-  });
-
   // Admin panel actions with no setting of their own to log under.
   const auditAdmin = (action, targetName = null, details = undefined) => {
     if (typeof logAudit === 'function') logAudit({ actor: socket.user, action, target_name: targetName, details });
   };
 
-  socket.on('whitelist-add', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) return;
-    if (!data || typeof data !== 'object') return;
-    const username = typeof data.username === 'string' ? data.username.trim() : '';
-    if (!username || username.length < 3 || username.length > 20) {
-      return socket.emit('error-msg', 'Username must be 3-20 characters');
-    }
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      return socket.emit('error-msg', 'Invalid username format');
-    }
-
-    try {
-      db.prepare('INSERT OR IGNORE INTO whitelist (username, added_by) VALUES (?, ?)').run(username, socket.user.id);
-      auditAdmin('whitelist_add', username);
-      socket.emit('error-msg', `Added "${username}" to whitelist`);
-      const rows = db.prepare('SELECT id, username, created_at FROM whitelist ORDER BY username').all();
-      rows.forEach(r => { r.created_at = utcStamp(r.created_at); });
-      socket.emit('whitelist-list', rows);
-    } catch {
-      socket.emit('error-msg', 'Failed to add to whitelist');
-    }
-  });
-
-  socket.on('whitelist-remove', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) return;
-    if (!data || typeof data !== 'object') return;
-    const username = typeof data.username === 'string' ? data.username.trim() : '';
-    if (!username) return;
-
-    db.prepare('DELETE FROM whitelist WHERE username = ?').run(username);
-    auditAdmin('whitelist_remove', username);
-    socket.emit('error-msg', `Removed "${username}" from whitelist`);
-    const rows = db.prepare('SELECT id, username, created_at FROM whitelist ORDER BY username').all();
-    rows.forEach(r => { r.created_at = utcStamp(r.created_at); });
-    socket.emit('whitelist-list', rows);
-  });
-
-  socket.on('whitelist-toggle', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) return;
-    if (!data || typeof data !== 'object') return;
-    const enabled = data.enabled === true ? 'true' : 'false';
-    db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('whitelist_enabled', ?)").run(enabled);
-    auditAdmin('server_setting_update', 'whitelist_enabled', { key: 'whitelist_enabled', value: enabled });
-    socket.emit('error-msg', `Whitelist ${enabled === 'true' ? 'enabled' : 'disabled'}`);
-  });
-
-  // ── Server invite code ──────────────────────────────────
-  socket.on('generate-server-code', () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
-      return socket.emit('error-msg', 'Only admins can manage server codes');
-    }
-    const code = generateUniqueSharedCode();
-    db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run('server_code', code);
-    auditAdmin('server_code_new');
-    emitSettingChanged('server_code', code);
-    socket.emit('error-msg', `Server invite code generated: ${code}`);
-  });
-
-  socket.on('clear-server-code', () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
-      return socket.emit('error-msg', 'Only admins can manage server codes');
-    }
-    db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run('server_code', '');
-    auditAdmin('server_code_clear');
-    emitSettingChanged('server_code', '');
-    socket.emit('error-msg', 'Server invite code cleared');
-  });
-
   // ── Managed invite links (multi-code menu) ──────────────
   // (#5470) invite_users lets a trusted member hand out invite links without
-  // being handed the whole server with them. What an invite can actually do
-  // is already bounded: redeeming one only ever joins public, top-level
-  // channels (see _resolveAutoJoinChannels), so a link can't reach a private
-  // channel no matter which ids it names. What still needs bounding is other
-  // people's links (a member with invite_users has no business revoking the
-  // admin's server-wide link), so they only see and edit their own.
+  // being handed the whole server with them. A link lets people into the
+  // server and can give them a role, which takes being able to give that role
+  // (linkRoleRefusal). What still needs bounding is other people's links (a
+  // member with invite_users has no business revoking the admin's link), so
+  // they only see and edit their own.
   const _canManageInvites = () =>
     socket.user.isAdmin ||
     userHasPermission(socket.user.id, 'manage_server') ||
@@ -756,7 +600,7 @@ module.exports = function register(socket, ctx) {
   // True for the people who own the invite system as a whole, rather than
   // just their own links.
   const _canManageAllInvites = () =>
-    socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
+    userHasPermission(socket.user.id, 'manage_server');
 
   // The row, but only if this user is allowed to touch it.
   const _ownedInvite = (id) => {
@@ -766,27 +610,26 @@ module.exports = function register(socket, ctx) {
     return row.created_by === socket.user.id ? row : null;
   };
 
-  // True if `code` already names a channel, the server code, the legacy vanity
-  // code, or another invite link: anything join-channel could ambiguously
-  // resolve. Invite codes are checked first at join time, so a collision would
-  // silently shadow a real channel; reject up front instead.
+  // True if `code` already names a channel or another invite link.
   const _inviteCodeTaken = (code, excludeId = null) => {
     if (db.prepare('SELECT 1 FROM channels WHERE code = ?').get(code)) return true;
-    const ss = db.prepare("SELECT value FROM server_settings WHERE key IN ('server_code', 'vanity_code')").all();
-    if (ss.some(r => r.value && r.value === code)) return true;
     const dup = db.prepare('SELECT id FROM invite_codes WHERE code = ?').get(code);
     return !!(dup && dup.id !== excludeId);
   };
 
-  // Normalise an admin-supplied channel list into a JSON string of positive
-  // ints (capped). Returns '' for "all public", or null if the input is invalid.
-  const _normaliseInviteChannels = (channels) => {
-    if (channels == null) return '[]';
-    if (!Array.isArray(channels)) return null;
-    const ids = [...new Set(channels.map(n => parseInt(n)).filter(n => Number.isInteger(n) && n > 0))];
-    if (ids.length > 500) return null;
-    return JSON.stringify(ids);
+  // The role a link gives: an id, null for none, or undefined when it is not
+  // one they may put on a link, which they are told.
+  const _inviteRole = (roleId) => {
+    if (roleId == null || roleId === '') return null;
+    const id = Number(roleId);
+    const refusal = Number.isInteger(id) ? runSync(linkRoleRefusal(db, id, socket.user.id)) : 'Role not found';
+    if (!refusal) return id;
+    socket.emit('error-msg', refusal);
   };
+  // What the audit log calls a link. Its code would let whoever reads the log
+  // in, and give them the role on it.
+  const _linkName = ({ id, label }) => label || `#${id}`;
+  const _roleName = (id) => (id ? db.prepare('SELECT name FROM roles WHERE id = ?').get(id)?.name ?? null : null);
 
   // hours <= 0 / falsy → never expires (null). Stored as a UTC string that
   // sorts identically to SQLite's CURRENT_TIMESTAMP for the expiry comparison.
@@ -823,15 +666,15 @@ module.exports = function register(socket, ctx) {
     // 0 = unlimited. Admins and manage_server are uncapped.
     let maxInvtUsesSetting = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_invite_uses'").get()?.value, 10);
     if (Number.isNaN(maxInvtUsesSetting)) maxInvtUsesSetting = 0;
-    const restrictUses = !socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
+    const restrictUses = !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
     if (restrictUses && (maxUses > maxInvtUsesSetting || maxUses <= 0)) {
       return socket.emit('error-msg', `Invite links are limited to ${maxInvtUsesSetting} uses.`);
     }
     if (maxUses > 100000) return socket.emit('error-msg', `maxUses value must be <= 100000.`);
 
     const label = typeof data.label === 'string' ? data.label.trim().slice(0, 60) : '';
-    const channels = _normaliseInviteChannels(data.channels);
-    if (channels === null) return socket.emit('error-msg', 'Invalid channel selection');
+    const roleId = _inviteRole(data.roleId);
+    if (roleId === undefined) return;
     const expiresAt = _inviteExpiryStamp(data.expiresInHours);
 
     // Custom slug (optional) or an auto-generated 8-char hex code.
@@ -848,15 +691,15 @@ module.exports = function register(socket, ctx) {
       code = generateUniqueSharedCode();
     }
 
-    const info = db.prepare(
-      'INSERT INTO invite_codes (code, label, channels, enabled, max_uses, expires_at, created_by) VALUES (?, ?, ?, 1, ?, ?, ?)'
-    ).run(code, label, channels, maxUses, expiresAt, socket.user.id);
+    const { lastInsertRowid: id } = db.prepare(
+      'INSERT INTO invite_codes (code, label, role_id, role_by, enabled, max_uses, expires_at, created_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?)'
+    ).run(code, label, roleId, roleId && socket.user.id, maxUses, expiresAt, socket.user.id);
 
     if (typeof logAudit === 'function') {
       logAudit({
         actor: socket.user, action: 'invite_code_create',
-        target_type: 'invite_code', target_name: code,
-        details: { label, maxUses, expiresAt, channels: channels || 'all' }
+        target_type: 'invite_code', target_name: _linkName({ id, label }),
+        details: { label, maxUses, expiresAt, ...(roleId ? { roleName: _roleName(roleId) } : {}) }
       });
     }
     socket.emit('toast', { message: `Invite link created: ${code}`, type: 'success' });
@@ -874,10 +717,20 @@ module.exports = function register(socket, ctx) {
     const sets = [];
     const vals = [];
     if (typeof data.label === 'string') { sets.push('label = ?'); vals.push(data.label.trim().slice(0, 60)); }
-    if ('channels' in data) {
-      const channels = _normaliseInviteChannels(data.channels);
-      if (channels === null) return socket.emit('error-msg', 'Invalid channel selection');
-      sets.push('channels = ?'); vals.push(channels);
+    const roleId = 'roleId' in data ? Number(data.roleId) || null : row.role_id;
+    const roleRefusal = roleId && runSync(linkRoleRefusal(db, roleId, socket.user.id));
+    // Whoever saves it with its role answers for that from now on, so a link
+    // that waits for someone who can't give it any more works again. So does
+    // whoever switches one on that nobody answers for.
+    const takesOver = roleId && (('roleId' in data && runSync(linkRoleRefusal(db, roleId, row.role_by))) || (data.enabled && !row.enabled && !row.role_by));
+    // More uses, more time or switching it on hands its role to more people,
+    // so that takes being able to give it, as putting it there does.
+    if (roleRefusal && (takesOver || roleId !== row.role_id || 'maxUses' in data || 'expiresInHours' in data || (data.enabled && !row.enabled))) {
+      return socket.emit('error-msg', roleRefusal);
+    }
+    if (roleId !== row.role_id || takesOver) {
+      sets.push('role_id = ?', 'role_by = ?');
+      vals.push(roleId, roleId && socket.user.id);
     }
     if ('maxUses' in data) {
       // make sure maxUses value is defined and valid
@@ -890,7 +743,7 @@ module.exports = function register(socket, ctx) {
       // 0 = unlimited. Admins and manage_server are uncapped.
       let maxInvtUsesSetting = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_invite_uses'").get()?.value, 10);
       if (Number.isNaN(maxInvtUsesSetting)) maxInvtUsesSetting = 0;
-      const restrictUses = !socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
+      const restrictUses = !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
       if (restrictUses && (maxUses > maxInvtUsesSetting || maxUses <= 0)) {
         return socket.emit('error-msg', `Invite links are limited to ${maxInvtUsesSetting} uses.`);
       }
@@ -908,9 +761,10 @@ module.exports = function register(socket, ctx) {
     if (typeof logAudit === 'function') {
       logAudit({
         actor: socket.user, action: 'invite_code_update',
-        target_type: 'invite_code', target_name: row.code,
+        target_type: 'invite_code', target_name: _linkName(row),
         // The new value of each field that was set (vals lines up with sets).
-        details: Object.fromEntries(sets.map((s, i) => [s.split(' ')[0], vals[i]]))
+        details: Object.fromEntries(sets.map((s, i) => [s.split(' ')[0], vals[i]]).filter(([field]) => field !== 'role_by')
+          .map(([field, value]) => (field === 'role_id' ? ['roleName', _roleName(value) || 'none'] : [field, value])))
       });
     }
     socket.emit('toast', { message: `Invite link updated`, type: 'success' });
@@ -928,41 +782,16 @@ module.exports = function register(socket, ctx) {
     if (typeof logAudit === 'function') {
       logAudit({
         actor: socket.user, action: 'invite_code_delete',
-        target_type: 'invite_code', target_name: row.code, details: {}
+        target_type: 'invite_code', target_name: _linkName(row), details: {}
       });
     }
     socket.emit('toast', { message: `Invite link ${row.code} deleted`, type: 'success' });
     sendInviteCodes();
   });
 
-  // ── Registration token (#5344) ──────────────────────────
-  // Independent of the whitelist: admin can use either, both, or
-  // neither. The token is a 16-char hex string the admin shares
-  // out-of-band; new registrants must enter it on the signup form.
-  socket.on('generate-registration-token', () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
-      return socket.emit('error-msg', 'Only admins can manage the registration token');
-    }
-    const token = crypto.randomBytes(8).toString('hex');
-    db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run('registration_token', token);
-    auditAdmin('registration_token_new');
-    emitSettingChanged('registration_token', token);
-    socket.emit('error-msg', `Registration token generated: ${token}`);
-  });
-
-  socket.on('clear-registration-token', () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
-      return socket.emit('error-msg', 'Only admins can manage the registration token');
-    }
-    db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run('registration_token', '');
-    auditAdmin('registration_token_clear');
-    emitSettingChanged('registration_token', '');
-    socket.emit('error-msg', 'Registration token cleared');
-  });
-
   // ── Run cleanup ─────────────────────────────────────────
   socket.on('run-cleanup-now', async () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
+    if (!userHasPermission(socket.user.id, 'manage_server')) {
       return socket.emit('error-msg', 'Only admins can run cleanup');
     }
     if (typeof global.runAutoCleanup === 'function') {
@@ -987,23 +816,21 @@ module.exports = function register(socket, ctx) {
   // A role-gated channel counts only when its gate lets them in: a bot
   // there reads every message through its callback.
   const canBotChannel = (channelId) => {
-    const ch = db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE id = ?').get(channelId);
-    if (!ch || ch.is_dm) return false;
-    if (socket.user.isAdmin) return true;
-    if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(ch.id, socket.user.id)) return false;
-    return ctx.roleGateAllows(socket.user.id, ch);
+    const ch = db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(channelId);
+    return !!ch && !ch.is_dm && !ctx.openRefusal(socket.user, channelId);
   };
   // Someone else's bot: seen, never its token or callback secret, and not
-  // changed (where it sends messages, with what secret) except by the admin
-  // or its creator.
-  const ownsBot = (webhook) => socket.user.isAdmin || webhook.created_by === socket.user.id;
+  // changed (where it sends messages, with what secret) except by its creator
+  // or an administrator ranked above them: a bot acts with its creator's rank.
+  const ownsBot = (webhook) => webhook.created_by === socket.user.id
+    || (socket.user.isAdmin && mayUndo(socket.user.id, webhook.created_by));
   const visibleWebhookRows = rows => rows
     .filter(webhook => socket.user.isAdmin || canBotChannel(webhook.channel_id))
     .map(webhook => ownsBot(webhook) ? webhook : { ...webhook, token: null, callback_secret: null });
 
   socket.on('create-webhook', (data) => {
     if (!data || typeof data !== 'object') return;
-    const _canWebhooks = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
 
     if (data.channelCode) {
@@ -1068,7 +895,7 @@ module.exports = function register(socket, ctx) {
   });
 
   socket.on('get-webhooks', (data) => {
-    const _canWebhooks = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks) return;
 
     if (data && typeof data === 'object' && data.channelCode) {
@@ -1100,7 +927,7 @@ module.exports = function register(socket, ctx) {
 
   socket.on('delete-webhook', (data) => {
     if (!data || typeof data !== 'object') return;
-    const _canWebhooks = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
 
     // Per-channel variant uses webhookId, bot-manager uses id
@@ -1108,7 +935,7 @@ module.exports = function register(socket, ctx) {
     if (!webhookId || isNaN(webhookId)) return;
     const _delWh = db.prepare('SELECT channel_id, created_by FROM webhooks WHERE id = ?').get(webhookId);
     if (!_delWh || !canBotChannel(_delWh.channel_id)) return socket.emit('error-msg', 'Webhook not found');
-    if (!ownsBot(_delWh)) return socket.emit('error-msg', 'Only the person who made this bot, or the admin, can delete it');
+    if (!ownsBot(_delWh)) return socket.emit('error-msg', 'Only the person who made this bot, or an administrator above them, can delete it');
 
     revokeBotVoiceAccess?.(webhookId, 'Webhook was deleted');
     const _delName = db.prepare('SELECT name FROM webhooks WHERE id = ?').get(webhookId)?.name || null;
@@ -1136,7 +963,7 @@ module.exports = function register(socket, ctx) {
 
   socket.on('toggle-webhook', (data) => {
     if (!data || typeof data !== 'object') return;
-    const _canWebhooks2 = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks2 = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks2) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
 
     const webhookId = parseInt(data.webhookId || data.id);
@@ -1144,7 +971,7 @@ module.exports = function register(socket, ctx) {
 
     const wh = db.prepare('SELECT is_active, channel_id, created_by FROM webhooks WHERE id = ?').get(webhookId);
     if (!wh || !canBotChannel(wh.channel_id)) return socket.emit('error-msg', 'Webhook not found');
-    if (!ownsBot(wh)) return socket.emit('error-msg', 'Only the person who made this bot, or the admin, can turn it on or off');
+    if (!ownsBot(wh)) return socket.emit('error-msg', 'Only the person who made this bot, or an administrator above them, can turn it on or off');
     const newState = wh.is_active ? 0 : 1;
     db.prepare('UPDATE webhooks SET is_active = ? WHERE id = ?').run(newState, webhookId);
     auditAdmin('webhook_update', db.prepare('SELECT name FROM webhooks WHERE id = ?').get(webhookId)?.name || null, { active: !!newState });
@@ -1169,7 +996,7 @@ module.exports = function register(socket, ctx) {
   });
 
   socket.on('update-webhook', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
+    if (!userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
     if (!data || typeof data !== 'object') return;
     const webhookId = parseInt(data.id);
     if (isNaN(webhookId)) return;
@@ -1179,7 +1006,7 @@ module.exports = function register(socket, ctx) {
     if (data.can_use_voice !== undefined && !socket.user.isAdmin) {
       return socket.emit('error-msg', 'Only admins can change a bot\'s voice permission');
     }
-    if (!ownsBot(wh)) return socket.emit('error-msg', 'Only the person who made this bot, or the admin, can change it');
+    if (!ownsBot(wh)) return socket.emit('error-msg', 'Only the person who made this bot, or an administrator above them, can change it');
 
     if (data.channel_id !== undefined) {
       const requestedChannelId = parseInt(data.channel_id);
@@ -1284,7 +1111,7 @@ module.exports = function register(socket, ctx) {
   // 3.13.0: fire a synthetic test event to a webhook's callback URL so
   // admins can verify the bot is reachable from the admin UI.
   socket.on('test-webhook', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
+    if (!userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
     if (!data || typeof data !== 'object') return;
     const webhookId = parseInt(data.id || data.webhookId);
     if (isNaN(webhookId)) return;
@@ -1312,18 +1139,18 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
 
     const isAdmin = socket.user.isAdmin;
-    const canMod = isAdmin || userHasPermission(socket.user.id, 'kick_user') || userHasPermission(socket.user.id, 'ban_user');
+    const canBan = userHasPermission(socket.user.id, 'ban_user');
+    const canMod = canBan || userHasPermission(socket.user.id, 'manage_access');
     const canSeeAll = canMod || userHasPermission(socket.user.id, 'view_all_members');
 
     let channelOnly = null;
     if (!canSeeAll) {
       const channelCode = data && typeof data.channelCode === 'string' ? data.channelCode : null;
       if (channelCode) {
-        const ch = db.prepare('SELECT id, role_gate FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
-        // Its members are listed for people in the channel, and through its
-        // gate, not for anyone who knows its code.
-        const inIt = ch && !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(ch.id, socket.user.id)
-          && ctx.roleGateAllows(socket.user.id, ch);
+        const ch = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
+        // Its members are listed for people who can open the channel, not for
+        // anyone who knows its code.
+        const inIt = ch && !ctx.openRefusal(socket.user, ch.id);
         if (inIt && userHasPermission(socket.user.id, 'view_channel_members', ch.id)) {
           channelOnly = ch.id;
         }
@@ -1347,7 +1174,7 @@ module.exports = function register(socket, ctx) {
           SELECT u.id, u.username, COALESCE(u.display_name, u.username) as displayName,
                  u.is_admin, u.created_at, u.avatar, u.avatar_shape, u.status, u.status_text
           FROM users u
-          LEFT JOIN bans b ON u.id = b.user_id
+          LEFT JOIN active_bans b ON u.id = b.user_id
           ORDER BY u.created_at DESC
         `).all();
       }
@@ -1368,7 +1195,7 @@ module.exports = function register(socket, ctx) {
         userRoles[r.user_id].push({ id: r.role_id, name: r.name, level: r.level, color: r.color, color2: r.color2, color_shimmer: r.color_shimmer });
       });
 
-      const bannedRows = db.prepare('SELECT user_id FROM bans').all();
+      const bannedRows = db.prepare('SELECT user_id FROM active_bans').all();
       const bannedIds = new Set(bannedRows.map(r => r.user_id));
 
       const channelCounts = {};
@@ -1386,19 +1213,14 @@ module.exports = function register(socket, ctx) {
 
       // Moderators see the channels they can see themselves, and no invite
       // codes: a code is enough to join, so listing every channel's code
-      // handed private channels to anyone with kick or ban permission.
-      const seenBy = new Set();
-      if (canMod && !isAdmin) {
-        for (const c of db.prepare('SELECT c.id, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.is_dm = 0').all(socket.user.id)) {
-          if (ctx.roleGateAllows(socket.user.id, c)) seenBy.add(c.id);
-        }
-      }
-      const visible = (id) => isAdmin || seenBy.has(id);
+      // handed private channels to every moderator.
+      const seenBy = canMod ? ctx.openChannels(socket.user.id) : new Set();
+      const visible = (id) => seenBy.has(id);
       let allChannels = [];
       if (canMod) {
         allChannels = db.prepare('SELECT id, name, code, parent_channel_id FROM channels WHERE is_dm = 0 ORDER BY position, name').all()
           .filter(c => visible(c.id))
-          .map(c => ({ id: c.id, name: c.name, code: isAdmin ? c.code : undefined, parentId: c.parent_channel_id }));
+          .map(c => ({ id: c.id, name: c.name, code: isAdmin ? c.code : undefined, parentId: c.parent_channel_id, ...memberRules(ctx, socket.user, c) }));
       }
 
       const userChannelMap = {};
@@ -1414,12 +1236,12 @@ module.exports = function register(socket, ctx) {
         });
       }
 
-      // Upload storage per member (#5521). Moderator-only: it is a moderation
+      // Upload storage per member (#5521). For whoever can ban: it is a moderation
       // signal, not something every member needs to see about everyone else.
       // The DM figure is a size, never a hint at what was sent: DM attachments
       // are encrypted client-side and stay unreadable to the server.
       let usage = null;
-      if (canMod) {
+      if (canBan) {
         try { usage = getUploadUsage(); } catch (err) {
           console.warn('get-all-members: upload usage unavailable:', err.message);
         }
@@ -1470,10 +1292,10 @@ module.exports = function register(socket, ctx) {
         } : undefined,
         callerPerms: {
           isAdmin, canMod,
-          canPromote: isAdmin || userHasPermission(socket.user.id, 'promote_user'),
-          canKick: isAdmin || userHasPermission(socket.user.id, 'kick_user'),
-          canBan: isAdmin || userHasPermission(socket.user.id, 'ban_user'),
-          canInvite: isAdmin || userHasPermission(socket.user.id, 'invite_users') || userHasPermission(socket.user.id, 'manage_server'),
+          canPromote: userHasPermission(socket.user.id, 'promote_user'),
+          canAdd: allChannels.some(c => c.canAdd), canRemove: allChannels.some(c => c.canRemove),
+          canBan,
+          canInvite: userHasPermission(socket.user.id, 'invite_users') || userHasPermission(socket.user.id, 'manage_server'),
         }
       });
     } catch (err) {
@@ -1487,7 +1309,7 @@ module.exports = function register(socket, ctx) {
   // logs still name come after, by their stored username and id.
   socket.on('search-members', (data, cb) => {
     if (typeof cb !== 'function') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'view_audit_log')) return cb({ error: 'Permission denied' });
+    if (!userHasPermission(socket.user.id, 'view_audit_log')) return cb({ error: 'Permission denied' });
     const query = typeof data?.query === 'string' ? data.query.trim().toLowerCase().slice(0, 40) : '';
     const idOnly = !!data?.idOnly;
     if (!query || (idOnly && !/^\d+$/.test(query))) return cb({ results: [] });
@@ -1530,6 +1352,7 @@ module.exports = function register(socket, ctx) {
     const target = db.prepare('SELECT id, username, password_version, totp_secret, totp_enabled FROM users WHERE id = ?').get(userId);
     if (!target) return cb({ error: 'User not found' });
     if (target.id === socket.user.id) return cb({ error: 'Use Settings → Account to change your own password' });
+    if (!outranks(socket.user.id, target.id)) return cb({ error: 'You can only do that for people ranked below you' });
 
     // MFA gate (#5300 hardening): admin reset is a powerful escalation path
     // (admin learns user's new login secret), so we require the target to
@@ -1587,7 +1410,7 @@ module.exports = function register(socket, ctx) {
   // ══════════════════════════════════════════════════════════
 
   function _canManageAutomod() {
-    return socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
+    return userHasPermission(socket.user.id, 'manage_server');
   }
 
   // ── Idle-online accounts (v3.46.0) ──────────────────────
@@ -1595,13 +1418,12 @@ module.exports = function register(socket, ctx) {
   // without posting, joining voice, or changing status. That is the signature
   // of a client parked to log the server rather than a person: a real client
   // trips auto-away. Read-only and non-destructive; it's a light to look at,
-  // not an action. Gated to admins and moderators (kick/ban/audit), the same
-  // people who can already see the full member list.
+  // not an action. For whoever can ban, reads the audit log or sees every
+  // member anyway.
   function _canSeeOversight() {
     return socket.user.isAdmin ||
            userHasPermission(socket.user.id, 'view_audit_log') ||
            userHasPermission(socket.user.id, 'ban_user') ||
-           userHasPermission(socket.user.id, 'kick_user') ||
            userHasPermission(socket.user.id, 'view_all_members');
   }
 

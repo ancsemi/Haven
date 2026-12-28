@@ -11,6 +11,12 @@ _maxAttachments() {
   return Number.isFinite(n) ? Math.max(1, Math.min(50, n)) : 10;
 },
 
+// Why files can't go in a channel, or null.
+_uploadRefusal(code = this.currentChannel) {
+  if (this.channels?.find(c => c.code === code)?.media_enabled === 0) return t('media.uploads_disabled');
+  return this._hasPermHere('upload_files', code) ? null : t('media.uploads_not_allowed');
+},
+
 _composerAttachmentCount() {
   return (this._imageQueue?.length || 0) + (this._fileQueue?.length || 0);
 },
@@ -24,8 +30,8 @@ _queueComposerFiles(files) {
   // One toast for the whole batch when there is nowhere to send it, rather
   // than one per file from the queue functions below.
   if (!this.currentChannel) return this._showToast(t('media.select_channel_first'), 'error');
-  const ch = this.channels.find(c => c.code === this.currentChannel);
-  if (ch && ch.media_enabled === 0) return this._showToast(t('media.uploads_disabled'), 'error');
+  const refusal = this._uploadRefusal();
+  if (refusal) return this._showToast(refusal, 'error');
   const max = this._maxAttachments();
   for (const file of list) {
     if (this._composerAttachmentCount() >= max) {
@@ -41,6 +47,8 @@ _queueComposerFiles(files) {
 _queueThreadFiles(files) {
   const list = Array.from(files || []).filter(Boolean);
   if (!list.length) return;
+  const refusal = this._uploadRefusal();
+  if (refusal) return this._showToast(refusal, 'error');
   const max = this._maxAttachments();
   for (const file of list) {
     if ((this._threadPending?.length || 0) >= max) {
@@ -373,7 +381,7 @@ _renderTagPopupList(query, results) {
     applied.has(norm.norm) ||
     (results || []).some(tag => String(tag.name).toLocaleLowerCase() === norm.norm)
   );
-  if (norm && !exact && this._hasPerm && this._hasPerm('manage_tags')) {
+  if (norm && !exact && this._hasPermHere?.('manage_tags')) {
     const create = document.createElement('button');
     create.className = 'tag-popup-item tag-popup-create';
     create.type = 'button';
@@ -576,10 +584,8 @@ _queueGeneralFile(file) {
   if (!file) return;
   const code = this.currentChannel;
   if (!code) return this._showToast(t('media.select_channel_first'), 'error');
-  const _ch = this.channels.find(c => c.code === code);
-  if (_ch && _ch.media_enabled === 0) {
-    return this._showToast(t('media.uploads_disabled'), 'error');
-  }
+  const refusal = this._uploadRefusal(code);
+  if (refusal) return this._showToast(refusal, 'error');
   const maxMb = this._uploadCapMb();
   if (file.size > maxMb * 1024 * 1024) {
     return this._showToast(t('media.file_too_large', { maxMb }), 'error');

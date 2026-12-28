@@ -9,11 +9,12 @@
 // token goes to nobody, admins included: its settings screen only ever
 // shows a masked hint. The rest go to admins only, here and in every live
 // update below, and the audit log records that they changed, not the value.
+// The Events channel is logged: it is read there by name (src/auditChannels.js).
 // import_authors_cleared and fcm_hide_default_applied are markers the server
 // keeps for itself (src/importAuthors.js, src/database.js).
-const NEVER_SENT_SETTINGS = new Set(['ferry_bot_token', 'import_authors_cleared', 'fcm_hide_default_applied']);
+const NEVER_SENT_SETTINGS = new Set(['ferry_bot_token', 'import_authors_cleared', 'fcm_hide_default_applied', 'role_order', 'everyone_from_role', 'channel_codes_converted']);
 const ADMIN_ONLY_SETTINGS = new Set([
-  'giphy_api_key', 'klipy_api_key', 'tenor_api_key', 'server_code', 'registration_token',
+  'giphy_api_key', 'klipy_api_key', 'tenor_api_key',
   'turn_password', 'turnstile_secret_key',
   // A channel code, and usually a private staff channel's.
   'audit_events_channel',
@@ -73,7 +74,7 @@ function createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onRe
     const _quietKeys = new Set(['channel_cat_order', 'channel_cat_sort', 'channel_tag_sorts', 'channel_sort_mode']);
     if (!_quietKeys.has(key) && typeof logAudit === 'function') {
       const _short = (v) => typeof v === 'string' && v.length > 120 ? v.slice(0, 117) + '...' : v;
-      const _secret = NEVER_SENT_SETTINGS.has(key) || ADMIN_ONLY_SETTINGS.has(key);
+      const _secret = NEVER_SENT_SETTINGS.has(key) || (ADMIN_ONLY_SETTINGS.has(key) && key !== 'audit_events_channel');
       logAudit({
         actor, action: 'server_setting_update',
         target_type: 'setting', target_name: key,

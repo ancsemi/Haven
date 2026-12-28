@@ -81,7 +81,8 @@ _updateLargeServerVisibility() {
   const options = document.getElementById('voice-relay-builtin-options');
   if (options) options.style.display = mode === 'builtin' && installed ? '' : 'none';
   const install = document.getElementById('voice-relay-install');
-  if (install) install.style.display = mode === 'builtin' && !installed ? '' : 'none';
+  // Only the Owner can install it, as it runs new software on the host.
+  if (install) install.style.display = mode === 'builtin' && !installed && this.user?.isOwner ? '' : 'none';
   const saveRow = document.getElementById('voice-relay-save')?.parentElement;
   if (saveRow) saveRow.style.display = mode === 'builtin' && !installed ? 'none' : '';
   this._updateRelayPortHint();

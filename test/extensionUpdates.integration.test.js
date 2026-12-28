@@ -20,7 +20,7 @@ test('admin API rejects anonymous and non-admin callers and rechecks authorizati
   require('../src/routes/extensionUpdates')({
     app,
     verifyToken: token => token === 'scoped' ? { id: 'admin', purpose: 'connect' } : { id: token },
-    verifyAdminFromDb: user => user.id === 'admin' && admin,
+    verifyOwnerFromDb: user => user.id === 'admin' && admin,
     extensionUpdater: {
       check: async () => { invoked++; return {}; },
       apply: async (token, user, authorized) => {
@@ -33,7 +33,7 @@ test('admin API rejects anonymous and non-admin callers and rechecks authorizati
   });
   // server.js registers them with the same dependencies.
   const serverSource = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-  assert.match(serverSource, /require\('\.\/src\/routes\/extensionUpdates'\)\(\{ app, verifyToken, verifyAdminFromDb, extensionUpdater, late \}\)/);
+  assert.match(serverSource, /require\('\.\/src\/routes\/extensionUpdates'\)\(\{ app, verifyToken, verifyOwnerFromDb, extensionUpdater, late \}\)/);
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
     server.once('listening', resolve);
@@ -65,7 +65,7 @@ test('a successful update broadcasts a reload notification to connected clients'
   require('../src/routes/extensionUpdates')({
     app,
     verifyToken: () => ({ id: 'admin' }),
-    verifyAdminFromDb: () => true,
+    verifyOwnerFromDb: () => true,
     extensionUpdater: {
       check: async () => ({}),
       apply: async (token, user, authorized) => {

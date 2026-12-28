@@ -165,7 +165,7 @@ _openOrganizeModal(parentCode, serverLevel) {
     const backBtn = document.getElementById('organize-back-btn');
     if (backBtn) backBtn.style.display = 'none';
     // Hide admin-only controls (move/tag) for non-admin users at server level
-    const canManage = this.user?.isAdmin || this._hasPerm('manage_server') || this._hasPerm('create_channel');
+    const canManage = this.user?.isAdmin || this._hasPerm('manage_server') || this._hasGlobalPerm('create_channel');
     document.querySelector('.organize-controls')?.style.setProperty('display', canManage ? '' : 'none');
     this._renderOrganizeList();
     document.getElementById('organize-modal').style.display = 'flex';

@@ -53,10 +53,8 @@ _applyMessageNsfw(el, nsfw) {
 },
 
 // Whether the menu offers the mark on this message. The server checks again.
-_canSetMessageNsfw(msgEl, isDm) {
-  const own = !!msgEl && String(msgEl.dataset.userId) === String(this.user?.id);
-  if (isDm) return own;
-  return own || !!this.user?.isAdmin || !!this._canModerate?.() || !!this._hasPerm?.('delete_message');
+_canSetMessageNsfw(msgEl) {
+  return !!msgEl && this._canMarkMessage(String(msgEl.dataset.userId) === String(this.user?.id));
 },
 
 _setMessageNsfw(msgId, nsfw) {

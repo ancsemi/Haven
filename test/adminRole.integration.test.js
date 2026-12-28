@@ -81,7 +81,7 @@ test('a new server\'s admin wears the Admin role, and a transfer passes it on', 
   s.close();
 
   assert.ok(serverRoles(bobId).includes('Admin'), 'the new admin has the Admin role');
-  assert.deepEqual(serverRoles(adminId), ['Former Admin'], 'the old admin keeps Former Admin only');
+  assert.deepEqual(serverRoles(adminId).sort(), ['Admin', 'Member'], 'the old Owner keeps their roles');
 
   // Reset roles to default: the Admin role comes back, on the current admin,
   // and admin_role_id points at it rather than at a deleted role.
@@ -113,7 +113,7 @@ test('a converted server whose admin deleted the Admin role does not get it back
     const out = run(`
       const db = require('./src/database').initDatabase();
       const id = db.prepare("SELECT value FROM server_settings WHERE key = 'admin_role_id'").get().value;
-      const count = db.prepare("SELECT COUNT(*) c FROM roles WHERE level = 99").get().c;
+      const count = db.prepare("SELECT COUNT(*) c FROM roles WHERE name = 'Admin'").get().c;
       process.stdout.write(JSON.stringify({ id, count }));
     `);
     const { id, count } = JSON.parse(out.slice(out.lastIndexOf('{"id"')));
@@ -145,7 +145,7 @@ test('a server converted by the first version of the migration gets its role id 
       const db = require('./src/database').initDatabase();
       const id = db.prepare("SELECT value FROM server_settings WHERE key = 'admin_role_id'").get().value;
       const role = db.prepare('SELECT name, level FROM roles WHERE id = ?').get(id);
-      const count = db.prepare("SELECT COUNT(*) c FROM roles WHERE level = 99").get().c;
+      const count = db.prepare("SELECT COUNT(*) c FROM roles WHERE name = 'Admin'").get().c;
       process.stdout.write(JSON.stringify({ role, count }));
     `);
     const { role, count } = JSON.parse(out.slice(out.lastIndexOf('{"role"')));

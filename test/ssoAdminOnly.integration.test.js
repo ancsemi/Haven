@@ -53,7 +53,7 @@ test('only the admin changes single sign-on settings', async (t) => {
   for (const [key, value] of Object.entries(attempts)) {
     const refused = h.next(M, 'error-msg');
     M.emit('update-server-setting', { key, value });
-    assert.match(String(await refused), /admin/, key);
+    assert.match(String(await refused), /Owner/, key);
     assert.equal(setting(key), before[key], key + ' is unchanged');
   }
 

@@ -43,12 +43,11 @@ module.exports = function register(socket, ctx) {
   const mutedNotice = () => muteNotice(getActiveMute(db, uid()));
   // New accounts wait before adding events, as they do before posting.
   const { youngAccountWait } = createPostingWait(socket, ctx);
-  const moderates = (ch) => socket.user.isAdmin || userHasPermission(uid(), 'delete_message', ch.id);
-  // Adding an event is posting: a read-only calendar takes the override, as
-  // a read-only channel does for messages.
-  const mayPost = (ch) => socket.user.isAdmin || !ch.read_only || userHasPermission(uid(), 'read_only_override', ch.id);
+  const moderates = (ch) => userHasPermission(uid(), 'delete_message', ch.id);
+  // Adding an event is posting.
+  const mayPost = (ch) => userHasPermission(uid(), 'send_messages', ch.id);
   const postRefusal = (ch) => (!mayPost(ch) ? 'Only some members can add events to this calendar'
-    : (socket.user.isAdmin ? null : mutedNotice() || youngAccountWait(ch.id)?.message || null));
+    : mutedNotice() || (socket.user.isAdmin ? null : youngAccountWait(ch.id)?.message) || null);
   // A moderator changing or removing someone else's event goes on the audit
   // log, as deleting someone else's message does.
   const auditOthers = (action, row, ch) => {
@@ -179,7 +178,7 @@ module.exports = function register(socket, ctx) {
       if (!found) return cb({ error: 'Event not found' });
       // An answer puts their name in front of the channel, as a reaction
       // does, so a timeout holds it back too.
-      const muted = socket.user.isAdmin ? null : mutedNotice();
+      const muted = mutedNotice();
       if (muted) return cb({ error: muted });
       cal.setRsvp(db, found.row.id, uid(), status);
       announce(found.ch, found.row.id);

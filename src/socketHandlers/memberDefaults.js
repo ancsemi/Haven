@@ -31,7 +31,7 @@ module.exports = function register(socket, ctx) {
   // Same gate as the rest of the server settings. Any error denies.
   const canManage = () => {
     try {
-      return !!(socket.user && (socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server')));
+      return !!(socket.user && userHasPermission(socket.user.id, 'manage_server'));
     } catch (err) {
       console.warn('[member-defaults] permission check failed:', err.message);
       return false;

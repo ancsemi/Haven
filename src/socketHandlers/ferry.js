@@ -16,6 +16,7 @@
  */
 
 const { reachableChannel } = require('./channelAccess');
+const { everyonePerms, setEveryonePerms } = require('../everyone');
 
 const SNOWFLAKE = /^[0-9]{15,25}$/;
 const DIRECTIONS = new Set(['both', 'to_discord', 'to_haven']);
@@ -38,7 +39,7 @@ module.exports = function register(socket, ctx) {
   const isAdmin = () => !!socket.user?.isAdmin;
   // Scoped to the channel being acted on, so a channel-scoped role grant of
   // use_ferry works and a server-wide one is not required.
-  const canUseFerry = (channelId) => isAdmin() || userHasPermission(socket.user.id, 'use_ferry', channelId);
+  const canUseFerry = (channelId) => userHasPermission(socket.user.id, 'use_ferry', channelId);
 
   // ── Shared payload builders ─────────────────────────────
 
@@ -79,7 +80,7 @@ module.exports = function register(socket, ctx) {
                     WHERE rp.role_id = r.id AND rp.permission = 'use_ferry' AND rp.allowed = 1) AS can_ferry
       FROM roles r
       ORDER BY r.level DESC, r.name COLLATE NOCASE
-    `).all();
+    `).all().concat({ id: 0, name: 'Everyone', level: 0, color: null, can_ferry: everyonePerms(db).includes('use_ferry') ? 1 : 0 });
   }
 
   function configPayload() {
@@ -166,11 +167,13 @@ module.exports = function register(socket, ctx) {
     const roleId = parseInt(data?.roleId);
     if (!Number.isInteger(roleId)) return;
 
-    const role = db.prepare('SELECT id, name FROM roles WHERE id = ?').get(roleId);
+    const role = roleId === 0 ? { name: 'Everyone' } : db.prepare('SELECT id, name FROM roles WHERE id = ?').get(roleId);
     if (!role) return socket.emit('error-msg', 'Role not found');
 
     try {
-      if (data.allowed) {
+      if (roleId === 0) {
+        setEveryonePerms(db, [...everyonePerms(db).filter(p => p !== 'use_ferry'), ...(data.allowed ? ['use_ferry'] : [])]);
+      } else if (data.allowed) {
         db.prepare(
           "INSERT OR IGNORE INTO role_permissions (role_id, permission, allowed) VALUES (?, 'use_ferry', 1)"
         ).run(roleId);
@@ -243,7 +246,7 @@ module.exports = function register(socket, ctx) {
       `).run(channel.id, guildId, guild.name, discordChannelId, dChannel.name, direction, outMode, socket.user.id,
         Number.isInteger(dChannel.type) ? dChannel.type : null);
 
-      logAudit({ actor: socket.user, action: 'ferry_link_create', target_type: 'channel', target_id: channel.id,
+      logAudit({ actor: socket.user, action: 'ferry_link_create', target_type: 'channel', target_id: channel.id, target_name: channel.name,
         details: { guild: guild.name, discord_channel: dChannel.name, direction, out_mode: outMode } });
       sendConfig();
     } catch (err) {
@@ -260,7 +263,8 @@ module.exports = function register(socket, ctx) {
     const id = parseInt(data?.id);
     if (!Number.isInteger(id)) return;
 
-    const link = db.prepare('SELECT id, discord_channel_type FROM ferry_links WHERE id = ?').get(id);
+    const link = db.prepare(`SELECT l.id, l.discord_channel_type, l.channel_id, c.name AS channel_name
+      FROM ferry_links l LEFT JOIN channels c ON c.id = l.channel_id WHERE l.id = ?`).get(id);
     if (!link) return socket.emit('error-msg', 'Pairing not found');
 
     const sets = [];
@@ -280,7 +284,7 @@ module.exports = function register(socket, ctx) {
     args.push(id);
     db.prepare(`UPDATE ferry_links SET ${sets.join(', ')} WHERE id = ?`).run(...args);
 
-    logAudit({ actor: socket.user, action: 'ferry_link_update', target_type: 'channel', target_id: id,
+    logAudit({ actor: socket.user, action: 'ferry_link_update', target_type: 'channel', target_id: link.channel_id, target_name: link.channel_name,
       details: { direction: data.direction, out_mode: data.outMode, active: data.isActive } });
     sendConfig();
   });
@@ -296,13 +300,14 @@ module.exports = function register(socket, ctx) {
     // Which topic matches which Discord post is forgotten with the pairing,
     // so pairing the same forums again later starts clean instead of
     // threading new replies into posts from before.
-    const gone = db.prepare('SELECT channel_id, discord_channel_id FROM ferry_links WHERE id = ?').get(id);
+    const gone = db.prepare(`SELECT l.channel_id, l.discord_channel_id, c.name AS channel_name
+      FROM ferry_links l LEFT JOIN channels c ON c.id = l.channel_id WHERE l.id = ?`).get(id);
     if (gone) {
       db.prepare('DELETE FROM ferry_forum_threads WHERE channel_id = ? AND discord_forum_id = ?')
         .run(gone.channel_id, gone.discord_channel_id);
     }
     db.prepare('DELETE FROM ferry_links WHERE id = ?').run(id);
-    logAudit({ actor: socket.user, action: 'ferry_link_delete', target_type: 'channel', target_id: id, details: {} });
+    logAudit({ actor: socket.user, action: 'ferry_link_delete', target_type: 'channel', target_id: gone?.channel_id, target_name: gone?.channel_name, details: {} });
     sendConfig();
   });
 

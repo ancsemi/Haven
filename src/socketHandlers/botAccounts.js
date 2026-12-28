@@ -18,13 +18,12 @@
 
 const bots = require('../botAccounts');
 const { issueBotToken, forgetSession, provisionNewUser } = require('../auth');
-const { joinDefaultChannels } = require('./channelList');
 
 module.exports = function register(socket, ctx) {
   const { io, db, userHasPermission, emitOnlineUsers, broadcastVoiceUsers, logAudit, auditStream, messageLog } = ctx;
   const { channelUsers, voiceUsers } = ctx.state;
   const audit = typeof logAudit === 'function' ? logAudit : () => {};
-  const canCreate = () => !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'manage_bots');
+  const canCreate = () => !!userHasPermission(socket.user.id, 'manage_bots');
   const botId = (data) => (data && Number.isInteger(data.botId) ? data.botId : null);
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
 
@@ -75,7 +74,7 @@ module.exports = function register(socket, ctx) {
 
   // The stream switch is for whoever can edit the bot and read the audit
   // log themselves.
-  const canStream = () => !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'view_audit_log');
+  const canStream = () => !!userHasPermission(socket.user.id, 'view_audit_log');
 
   socket.on('set-bot-audit-stream', (data, cb) => {
     const done = reply(cb);
@@ -83,7 +82,7 @@ module.exports = function register(socket, ctx) {
     if (!a) return done({ error: 'Bot not found' });
     if (!canStream()) return done({ error: 'You need View Audit Log to change this' });
     const on = !!(data && data.on);
-    if (on && !a.bot.is_admin && !userHasPermission(a.bot.id, 'view_audit_log')) {
+    if (on && !userHasPermission(a.bot.id, 'view_audit_log')) {
       return done({ error: 'Give this bot the View Audit Log permission first, then turn this on.' });
     }
     if (!!a.bot.bot_audit_stream === on) return done({ ok: true });
@@ -131,10 +130,7 @@ module.exports = function register(socket, ctx) {
       const id = db.prepare('INSERT INTO users (username, password_hash, is_bot, bot_created_by) VALUES (?, ?, 1, ?)')
         .run(checked.name, bots.NO_PASSWORD, socket.user.id).lastInsertRowid;
       // The roles and channels a new member gets, without the welcome post.
-      // A member with no channel by then joins the default ones when they
-      // first connect; a bot joins them now, so its page shows them.
       provisionNewUser(db, id, checked.name, io, { welcome: false });
-      if (!db.prepare('SELECT 1 FROM channel_members WHERE user_id = ?').get(id)) joinDefaultChannels(db, id);
       bot = bots.getBot(db, id);
       token = issueBotToken(db, bot);
     } catch (err) {
@@ -231,7 +227,7 @@ module.exports = function register(socket, ctx) {
       return done({ error: posted ? 'This bot has posted messages, so only the admin can delete it' : "You don't have permission to delete bots" });
     }
     try {
-      ctx.removeAccount({ id: a.bot.id, username: a.bot.username, display_name: a.bot.display_name }, posted, 'Bot deleted');
+      ctx.accountDeletion.deleteByStaff([a.bot], { by: socket.user, scrub: posted, reason: 'Bot deleted', notice: 'Your account has been deleted by an admin.' });
     } catch (err) {
       console.error('[bots] delete failed:', err.message);
       return done({ error: 'Could not delete the bot' });

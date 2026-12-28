@@ -13,7 +13,7 @@ const { pickTopicTags, topicTitle, topicAuthorRefusal, closedByModerator } = req
 const { nsfwAllowed } = require('../messageNsfw');
 const { deliverSteps } = require('../db/transactionSteps');
 const { getActiveMute, muteNotice } = require('../db/messagePosting');
-const { messageChannel, messageChannelMember, messageAuthor } = require('../db/messageManagement');
+const { messageChannel, messageAuthor } = require('../db/messageManagement');
 const { topicForMeta, setTopicMeta } = require('../db/forums');
 const { isCohost, creditCohost } = require('../topicCohosts');
 const createPermissions = require('./asyncPermissions');
@@ -32,13 +32,13 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       // writes lock in. Someone outside the forum learns nothing about it.
       const channel = yield messageChannel(tx, null, { messageId: data.messageId });
       if (!channel || !channel.is_forum || channel.is_dm) return refuse('Not a forum topic');
-      if (!user.isAdmin && (!(yield messageChannelMember(tx, channel.id, user.id)) || !(yield perms.roleGateAllows(user.id, channel)))) {
+      if (yield perms.openRefusal(user, channel.id)) {
         return refuse('Not a forum topic');
       }
       const topic = yield topicForMeta(tx, channel.id, data.messageId);
       if (!topic || topic.thread_id) return refuse('Not a forum topic');
       const mine = topic.user_id === user.id;
-      const isMod = !!user.isAdmin || !!(yield perms.userHasPermission(user.id, 'delete_message', channel.id));
+      const isMod = !!(yield perms.userHasPermission(user.id, 'delete_message', channel.id));
       const cohost = !mine && !isMod && !!(yield isCohost(tx, topic.id, user.id));
       if (!mine && !isMod && !cohost) return refuse('You don\'t have permission to edit this topic');
       const closing = typeof data.closed === 'boolean' && data.closed !== !!topic.closed;
@@ -49,7 +49,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       if (!isMod) {
         const refusal = topicAuthorRefusal({
           mute: muteNotice(yield getActiveMute(tx, user.id)),
-          mayEdit: yield perms.userHasPermission(user.id, 'edit_own_messages', channel.id),
+          mayEdit: yield perms.mayEditOwn(user.id, channel.id),
           archived: topic.is_archived,
         });
         if (refusal) return refuse(refusal);

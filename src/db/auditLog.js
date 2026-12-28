@@ -2,8 +2,11 @@
 
 const { utcStamp } = require('../socketHandlers/helpers');
 const { hideChannelCodes, ROW_SELECT } = require('../auditStream');
+const { nameChannels } = require('../auditChannels');
+const { runAsync } = require('./transactionSteps');
 
-async function readAuditLog(db, opts, user) {
+// mayOpen(channel): whether this reader can open it, so may see its name.
+async function readAuditLog(db, opts, user, mayOpen) {
   const limit = Math.max(1, Math.min(200, parseInt(opts?.limit, 10) || 50));
   const beforeId = parseInt(opts?.beforeId, 10) || 0;
   // afterId pages forward instead, oldest first: a bot following the log
@@ -43,10 +46,11 @@ async function readAuditLog(db, opts, user) {
     db.prepare(ROW_SELECT + whereSql + ` ORDER BY a.id ${afterId > 0 ? 'ASC' : 'DESC'} LIMIT ?`).all(...params, limit),
     db.prepare('SELECT DISTINCT action FROM audit_log ORDER BY action ASC').all(),
   ]);
-  // Times go out as UTC with a Z, as audit-entry sends them. Channel codes
-  // can be used to join a room, so only admins see them here.
+  // Times go out as UTC with a Z, as audit-entry sends them. An invite
+  // link's code is enough to join, so only admins see codes here.
   for (const row of found) row.created_at = utcStamp(row.created_at);
-  const rows = user.isAdmin ? found : found.map(hideChannelCodes);
+  const named = await runAsync(nameChannels(db, found, mayOpen));
+  const rows = user.isAdmin ? named : named.map(hideChannelCodes);
   return { rows, actions: actions.map(row => row.action), hasMore: rows.length === limit };
 }
 

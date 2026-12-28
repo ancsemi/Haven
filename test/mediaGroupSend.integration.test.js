@@ -15,6 +15,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
 const Database = require('better-sqlite3');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3489;
 const BASE = `http://localhost:${PORT}`;
@@ -105,7 +106,7 @@ async function setup() {
   const list = next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'photos'));
   A.emit('create-channel', { name: 'photos' });
   const code = (await list).find((c) => c.name === 'photos').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   A.emit('enter-channel', { code }); B.emit('enter-channel', { code });
   await wait(200);
@@ -165,7 +166,7 @@ test('a channel with media off refuses text that carries a picture on any line',
   A.emit('create-channel', { name: 'words' });
   const code = (await list).find((c) => c.name === 'words').code;
   A.emit('toggle-channel-permission', { code, permission: 'media' });
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   B.emit('enter-channel', { code });
   await wait(200);
@@ -181,7 +182,7 @@ test('a channel with text off takes pictures together but not text with them', a
   A.emit('create-channel', { name: 'gallery-only' });
   const code = (await list).find((c) => c.name === 'gallery-only').code;
   A.emit('toggle-channel-permission', { code, permission: 'text' });
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
   B.emit('enter-channel', { code });
   await wait(200);

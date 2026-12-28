@@ -11,6 +11,7 @@ const { SqliteDatabase: Database } = require('../src/db/sqlite');
 
 const modCases = require('../src/modCases');
 const register = require('../src/socketHandlers/modCases');
+const rankStandIn = require('./rankStandIn');
 
 function freshDb() {
   const db = new Database(':memory:');
@@ -31,7 +32,7 @@ function fakeSocket(user, db, { perms = [], levels = {} } = {}) {
   register(socket, {
     io, db,
     userHasPermission: (_id, p) => user.isAdmin || perms.includes(p),
-    getUserEffectiveLevel: (id) => levels[id] ?? 0,
+    ...rankStandIn((id) => levels[id], (id) => id === 1),
     logAudit: (entry) => audit.push(entry),
   });
   const call = (ev, data) => new Promise(res => handlers[ev](data, res));
@@ -51,7 +52,7 @@ test('kicks, mutes and bans from the audit log land on the history; auto-mod is 
 
 test('a moderator warns with a reason; the member sees it without the notes or who acted', async () => {
   const db = freshDb();
-  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['kick_user'], levels: { 2: 25, 3: 0 } });
+  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['mute_user'], levels: { 2: 25, 3: 0 } });
   assert.equal((await mod.call('warn-user', { userId: 3, reason: '   ' })).ok, false);
   const warned = await mod.call('warn-user', { userId: 3, reason: 'Spam', severity: 4 });
   assert.equal(warned.ok, true);
@@ -68,7 +69,7 @@ test('a moderator warns with a reason; the member sees it without the notes or w
 
 test('warnings and notes go on the audit log with the id of their history record', async () => {
   const db = freshDb();
-  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['kick_user'], levels: { 2: 25, 3: 0 } });
+  const mod = fakeSocket({ id: 2, isAdmin: false, displayName: 'mod' }, db, { perms: ['mute_user'], levels: { 2: 25, 3: 0 } });
   const warned = await mod.call('warn-user', { userId: 3, reason: 'Spam', severity: 2 });
   const noted = await mod.call('add-mod-note', { userId: 3, text: 'keeps posting links' });
   assert.deepEqual(mod.audit.map(e => e.action), ['user_warn', 'user_note']);
@@ -89,7 +90,7 @@ test('a history record made from the audit log gives back its id', () => {
 
 test('nobody warns someone at or above their rank, an admin, or themselves; plain members cannot look', async () => {
   const db = freshDb();
-  const mod = fakeSocket({ id: 2, isAdmin: false }, db, { perms: ['kick_user'], levels: { 2: 25, 4: 25 } });
+  const mod = fakeSocket({ id: 2, isAdmin: false }, db, { perms: ['mute_user'], levels: { 2: 25, 4: 25 } });
   assert.equal((await mod.call('warn-user', { userId: 4, reason: 'x' })).ok, false);
   assert.equal((await mod.call('warn-user', { userId: 1, reason: 'x' })).ok, false);
   assert.equal((await mod.call('warn-user', { userId: 2, reason: 'x' })).ok, false);
@@ -100,7 +101,7 @@ test('nobody warns someone at or above their rank, an admin, or themselves; plai
 
 test('a revoked record stays in the history but its points drop off', async () => {
   const db = freshDb();
-  const admin = fakeSocket({ id: 1, isAdmin: true, displayName: 'admin' }, db);
+  const admin = fakeSocket({ id: 1, isAdmin: true, isOwner: true, displayName: 'admin' }, db);
   const { id } = await admin.call('warn-user', { userId: 3, reason: 'Spam', severity: 5 });
   assert.equal(modCases.points(db, 3), 5);
   assert.equal((await admin.call('revoke-mod-case', { id })).ok, true);

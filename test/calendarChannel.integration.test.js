@@ -40,6 +40,7 @@ test('calendar channels: events, answers, live updates and who may change what',
   assert.strictEqual(row.is_calendar, 1);
   assert.strictEqual(row.is_forum, 0);
   const code = row.code;
+  assert.strictEqual((await h.ask(A, 'get-channel-permissions', { channelId: row.id })).channel?.kind, 'calendar');
 
   const N = await h.connect(ana.token);
   const B = await h.connect(ben.token);
@@ -121,10 +122,10 @@ test('calendar channels: events, answers, live updates and who may change what',
   const audit = async (action) => (await h.ask(A, 'get-audit-log', { action })).rows;
   const edited = await audit('calendar_event_update');
   assert.deepStrictEqual(edited.map(r => [r.target_id, r.target_name]), [[ev.id, 'ana']]);
-  assert.deepStrictEqual(JSON.parse(edited[0].details), { channel: 'events', title: 'Title match: final' });
+  assert.deepStrictEqual(JSON.parse(edited[0].details), { channel: '#events', title: 'Title match: final' });
   const removed = await audit('calendar_event_delete');
   assert.deepStrictEqual(removed.map(r => [r.target_id, r.target_name]), [[spare.event.id, 'ben']]);
-  assert.deepStrictEqual(JSON.parse(removed[0].details), { channel: 'events', title: 'Spare' });
+  assert.deepStrictEqual(JSON.parse(removed[0].details), { channel: '#events', title: 'Spare' });
 
   // Read-only: members can still read and answer, not add.
   A.emit('toggle-channel-permission', { code, permission: 'read_only' });

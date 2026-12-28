@@ -16,6 +16,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3428, 'protected');
 const REFUSAL = 'This message is protected. Unprotect it first.';
@@ -81,7 +82,7 @@ test('protected messages survive every delete path', async () => {
   const D = await h.connect(dave.token);
 
   const ev = await makeChannel(A, 'evidence');
-  for (const s of [B, C, D]) s.emit('join-channel', { code: ev.code });
+  for (const s of [B, C, D]) joinChannel(A, s, ev.code);
   await wait(400);
   B.emit('enter-channel', { code: ev.code });
   A.emit('enter-channel', { code: ev.code });

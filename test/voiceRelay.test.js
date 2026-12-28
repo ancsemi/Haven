@@ -23,6 +23,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 let mediasoupClient = null, FakeHandler = null, fakeParameters = null, FakeMediaStreamTrack = null;
 let haveRelay = false;
@@ -120,7 +121,7 @@ test('a call goes through the voice relay once the admin turns it on', { skip: !
   const made = next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'hall'));
   A.emit('create-channel', { name: 'hall' });
   const code = (await made).find((c) => c.name === 'hall').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
 
   // Not in the call yet: no relay.

@@ -41,7 +41,7 @@ _makeEdgeScroller(listEl, edge = 48, maxSpeed = 18) {
 },
 
 _setupChannelDragDrop() {
-  const canManage = this.user?.isAdmin || this._hasPerm('manage_server') || this._hasPerm('create_channel');
+  const canManage = this.user?.isAdmin || this._hasPerm('manage_server') || this._hasGlobalPerm('create_channel');
   const list = document.getElementById('channel-list');
   if (!list || !canManage) return;
 
@@ -813,7 +813,7 @@ _updateChannelVoiceIndicators() {
           if (isNaN(userId) || userId === this.user.id || item.dataset.isBot === 'true') return;
           e.preventDefault();
           e.stopPropagation();
-          this._showVoiceUserMenu(item, userId, item.dataset.username || '');
+          this._showVoiceUserMenu(item, userId, item.dataset.username || '', code);
         });
       });
     } else {

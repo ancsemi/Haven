@@ -7,6 +7,7 @@
 
 const assert = require('node:assert/strict');
 const { onBothServers, packet, emit } = require('./bothServers');
+const accessLists = require('../src/accessLists');
 
 onBothServers('polls, topic edits and read markers', async (t, server) => {
   const { db, account, connect, channelWith, drain } = server;
@@ -90,6 +91,12 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
     const set = async values => {
       for (const [column, value] of Object.entries(values)) await db.prepare(`UPDATE channels SET ${column} = ? WHERE id = ?`).run(value, channel.id);
     };
+    // A line for Everyone in the channel's access list, while the check runs.
+    const without = async (permission, check) => {
+      await db.prepare('INSERT INTO channel_access (channel_id, permission, allowed) VALUES (?, ?, 0)').run(channel.id, permission);
+      await check();
+      await db.prepare('DELETE FROM channel_access WHERE channel_id = ? AND permission = ?').run(channel.id, permission);
+    };
     const rule = (name, check) => st.test(name, async () => {
       const before = await count('messages WHERE channel_id = ?', channel.id);
       await check();
@@ -105,10 +112,16 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
       assert.equal(await refused({ ...request, images: ['/uploads/a.png'] }), 'Media uploads are disabled in this channel');
       await set({ media_enabled: 1 });
     });
-    await rule('read-only', async () => {
-      await set({ read_only: 1 });
+    await rule('pictures need uploading there', () => without('upload_files', async () => {
+      assert.equal(await refused({ ...request, images: ['/uploads/a.png'] }), 'You can\'t post files in this channel');
+    }));
+    await rule('read-only', () => without('send_messages', async () => {
       assert.equal(await refused(), 'This channel is read-only');
-      await set({ read_only: 0 });
+    }));
+    await rule('sending taken from one person', async () => {
+      await db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'send_messages', 0)").run(channel.id, ruled.id);
+      assert.equal(await refused(), 'This channel is read-only');
+      await db.prepare('DELETE FROM channel_access WHERE channel_id = ? AND user_id = ?').run(channel.id, ruled.id);
     });
     await rule('timeout', async () => {
       await db.prepare('INSERT INTO mutes (user_id, muted_by, expires_at) VALUES (?, ?, ?)')
@@ -131,12 +144,9 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
       await emit(slow, 'unvote-poll', 'poll-updated', { messageId: poll.id, optionIndex: 0 });
       assert.deepEqual(await votes(), []);
     });
-    await rule('role gate', async () => {
-      const role = await db.prepare("INSERT INTO roles (name, level) VALUES ('Poll gate', 5) RETURNING id").get();
-      await set({ role_gate: JSON.stringify({ mode: 'any', roles: [role.id] }) });
+    await rule('seeing the channel', () => without('see_channel', async () => {
       assert.equal(await refused(), 'Not a member of this channel');
-      await set({ role_gate: null });
-    });
+    }));
     await rule('blocked link', async () => {
       const told = new Promise(resolve => creator.once('automod-refused', resolve));
       assert.ok(await refused({ question: 'Look?', options: ['https://not-allowed.example/x', 'No'] }));
@@ -167,6 +177,8 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
     const row = () => db.prepare('SELECT title, tags, closed, nsfw FROM messages WHERE id = ?').get(topic.id);
     const refused = (client, data) => emit(client, 'set-topic-meta', 'error-msg', { messageId: topic.id, title: 'Mine now', ...data });
 
+    // Everyone holds it on a new server.
+    await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'edit_own_messages'").run();
     assert.match(await refused(writer), /permission to edit messages/);
     const role = await db.prepare("INSERT INTO roles (name, level) VALUES ('Editors', 1) RETURNING id").get();
     await db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'edit_own_messages', 1)").run(role.id);
@@ -257,9 +269,9 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
     assert.deepEqual(await state(desk), { reads: { [first.id]: reply.id } });
     assert.deepEqual(await state(await connect(outsider.token)), { reads: {} });
 
-    // A gate the member no longer passes hides the thread too.
+    // A channel the member no longer sees hides the thread too.
     const role = await db.prepare("INSERT INTO roles (name, level) VALUES ('Read gate', 5) RETURNING id").get();
-    await db.prepare('UPDATE channels SET role_gate = ? WHERE id = ?').run(JSON.stringify({ mode: 'any', roles: [role.id] }), channel.id);
+    await accessLists.setRequiredRoles(db, channel.id, [role.id]);
     assert.deepEqual(await state(desk), { reads: {} });
     await drain(peer);
     assert.equal(strayed, 0);

@@ -3,7 +3,7 @@
 /**
  * Moderator and admin actions that used to leave no trace now go on the
  * audit log: deleting someone else's message, pins, channel settings, the
- * whitelist, removing someone from a channel, and settings with the value
+ * invite links, removing someone from a channel, and settings with the value
  * they had before.
  *
  *   node --test test/auditCoverage.integration.test.js
@@ -12,6 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3504, 'audit-coverage');
 
@@ -29,7 +30,7 @@ test('moderator actions are on the audit log', async () => {
   const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'lobby'));
   A.emit('create-channel', { name: 'lobby' });
   const lobby = (await made).find((c) => c.name === 'lobby');
-  B.emit('join-channel', { code: lobby.code });
+  joinChannel(A, B, lobby.code);
   await wait(300);
   A.emit('enter-channel', { code: lobby.code });
   B.emit('enter-channel', { code: lobby.code });
@@ -44,7 +45,7 @@ test('moderator actions are on the audit log', async () => {
   let row = await latest(A, 'message_pin');
   assert.ok(row, 'pin logged');
   assert.strictEqual(row.target_name, 'bob');
-  assert.strictEqual(JSON.parse(row.details).channel, 'lobby');
+  assert.strictEqual(JSON.parse(row.details).channel, '#lobby');
 
   A.emit('delete-message', { messageId: msg.id, channelCode: lobby.code });
   await wait(200);
@@ -58,9 +59,13 @@ test('moderator actions are on the audit log', async () => {
   assert.deepStrictEqual(JSON.parse(row.details), { setting: 'slow_mode_seconds', value: 10 });
   assert.strictEqual(row.target_name, 'lobby');
 
-  A.emit('whitelist-add', { username: 'carol' });
+  A.emit('create-invite-code', { label: 'for carol', maxUses: 1 });
   await wait(200);
-  assert.strictEqual((await latest(A, 'whitelist_add')).target_name, 'carol');
+  assert.strictEqual(JSON.parse((await latest(A, 'invite_code_create')).details).label, 'for carol');
+  A.emit('create-invite-code', { code: 'secretlink', maxUses: 1 });
+  await wait(200);
+  assert.match(JSON.stringify(await latest(A, 'invite_code_create')), /"target_name":"#\d+"/);
+  assert.doesNotMatch(JSON.stringify(await latest(A, 'invite_code_create')), /secretlink/, 'a code is a way in');
 
   A.emit('update-server-setting', { key: 'server_name', value: 'First' });
   await wait(150);
@@ -76,5 +81,5 @@ test('moderator actions are on the audit log', async () => {
   assert.ok(removed.success);
   row = await latest(A, 'channel_member_remove');
   assert.strictEqual(row.target_name, 'bob');
-  assert.strictEqual(JSON.parse(row.details).channel, 'lobby');
+  assert.strictEqual(JSON.parse(row.details).channel, '#lobby');
 });

@@ -18,9 +18,9 @@ test('an admin sets the default notification level of a channel and everyone see
   M.emit('set-channel-default-notify', { code: general.code, mode: 'muted' });
   await wait(300);
   assert.strictEqual((await h.channels(A)).find((c) => c.code === general.code).default_notify, 'all', 'a member cannot change it');
-  const role = await h.ask(A, 'create-role', { name: 'Room manager', scope: 'channel', level: 20, permissions: ['manage_channel_settings'] });
+  const role = await h.ask(A, 'create-role', { name: 'Room manager', level: 20, permissions: ['manage_channel_settings'] });
   assert.ok(role.success);
-  assert.ok((await h.ask(A, 'assign-role', { userId: member.id, roleId: role.roleId, channelId: general.id })).success);
+  assert.ok((await h.ask(A, 'assign-role', { userId: member.id, roleId: role.roleId })).success);
   assert.ok((await h.channels(M)).find(ch => ch.id === general.id)?.canManageSettings);
   const denied = h.next(M, 'error-msg');
   M.emit('set-channel-default-notify', { code: general.code, mode: 'muted' });

@@ -30,7 +30,6 @@ _listenFeatureEvents() {
 
   // ── Threads ───────────────────────────────────────
   this.socket.on('thread-messages', async (data) => {
-    this._applyThreadClosed?.(!!data.closed);
     if (data.parentUsername) {
       this._setThreadParentHeader({
         userId: data.parentUserId || null,
@@ -67,6 +66,8 @@ _listenFeatureEvents() {
     if (data.messages) {
       data.messages.forEach(msg => this._appendThreadMessage(msg));
     }
+    // After the replies are there: having any decides what may be written.
+    this._applyThreadClosed?.(!!data.closed);
     this._forumBlogAfterLoad?.();
     this._resetThreadJump?.();
     this._threadJumpToMention?.();
@@ -174,7 +175,7 @@ _listenFeatureEvents() {
       if (stillIn) {
         try { this.voice.leave(); } catch (err) { console.warn('[Voice] leave after removal failed', err); }
         this._showToast(
-          t('toasts.kicked_from_voice', { by: data.kickedBy || data.reason || t('toasts.a_moderator') }),
+          t('toasts.removed_from_voice', { by: data.kickedBy || data.reason || t('toasts.a_moderator') }),
           'error'
         );
       }
@@ -250,83 +251,6 @@ _listenFeatureEvents() {
     if (dmEl) dmEl.scrollIntoView({ behavior: this._scrollBehavior(), block: 'nearest' });
     // Re-enable any disabled DM buttons
     document.querySelectorAll('.user-dm-btn[disabled]').forEach(b => { b.disabled = false; b.style.opacity = ''; });
-  });
-
-  // ── Channel code rotated (dynamic codes) ────────
-  this.socket.on('channel-code-rotated', (data) => {
-    const ch = this.channels.find(c => c.id === data.channelId);
-    if (!ch) return;
-    const wasViewing = this.currentChannel === data.oldCode;
-    const wasInVoiceHere = !!(this.voice && this.voice.currentChannel === data.oldCode);
-    this._migrateChannelCodeState(data.oldCode, data.newCode);
-    this._updatePersistedChannelCode(data.channelId, data.newCode);
-    ch.code = data.newCode;
-    // Update display_code too (admins see real code, non-admins see masked)
-    if (ch.display_code && ch.display_code !== '••••••••') ch.display_code = data.newCode;
-    // CRITICAL (#5347): if we're in voice on the rotated channel, the
-    // voice manager is still holding the OLD code as its currentChannel.
-    // Without updating it, every voice-rejoin / request-voice-users /
-    // voice-mute-state / etc. sent from this client uses the old code,
-    // the server can't find it (the DB row's code column was just
-    // updated), and we get the infinite "server says voice channel is
-    // gone" loop. Migrate every voice-side code reference too.
-    if (wasInVoiceHere) {
-      console.log(`[Voice] channel code rotated mid-call: ${data.oldCode} -> ${data.newCode}`);
-      this.voice._healPeerConnectionsAfterChannelRotation?.(data.oldCode);
-    }
-    this._renderChannels();
-    // If currently viewing this channel, update the header code display
-    if (this.currentChannel === data.newCode) {
-      const codeDisplay = document.getElementById('channel-code-display');
-      if (codeDisplay) codeDisplay.textContent = ch.display_code || data.newCode;
-    }
-    // If the code changed while we were actively viewing this channel,
-    // any in-flight old-code history/presence replies are now ignored by
-    // the exact channelCode guards in the listeners below. Re-issue the
-    // active-channel fetches immediately under the new code so the chat
-    // pane and member sidebar don't sit blank until the user manually
-    // switches away and back.
-    if (wasViewing) {
-      this._oldestMsgId = null;
-      this._noMoreHistory = false;
-      this._loadingHistory = false;
-      this._historyBefore = null;
-      this._newestMsgId = null;
-      this._noMoreFuture = true;
-      this._loadingFuture = false;
-      this._historyAfter = null;
-
-      this.socket.emit('enter-channel', { code: data.newCode });
-      this.socket.emit('get-messages', { code: data.newCode });
-      this.socket.emit('get-channel-members', { code: data.newCode });
-      this.socket.emit('request-online-users', { code: data.newCode });
-      this.socket.emit('request-voice-users', { code: data.newCode });
-
-      if (this._switchChannelSafetyTimer) clearTimeout(this._switchChannelSafetyTimer);
-      this._pendingChannelHistoryCode = data.newCode;
-      this._switchChannelSafetyTimer = setTimeout(() => {
-        if (this._pendingChannelHistoryCode === data.newCode && this.currentChannel === data.newCode) {
-          console.warn(`[channel-code-rotated] no message-history for ${data.newCode} within 5s - forcing resync`);
-          this._forceFullResync?.('channel-code-rotated-timeout');
-        }
-      }, 5000);
-    } else if (wasInVoiceHere) {
-      this.socket.emit('request-voice-users', { code: data.newCode });
-    }
-    if (this.user.isAdmin) {
-      this._showToast(t('toasts.channel_code_rotated', { name: ch.name }), 'info');
-    }
-  });
-
-  // ── Channel code settings updated ───────────────
-  this.socket.on('channel-code-settings-updated', (data) => {
-    const ch = this.channels.find(c => c.id === data.channelId);
-    if (ch && data.settings) {
-      ch.code_visibility = data.settings.code_visibility;
-      ch.code_mode = data.settings.code_mode;
-      ch.code_rotation_type = data.settings.code_rotation_type;
-      ch.code_rotation_interval = data.settings.code_rotation_interval;
-    }
   });
 
   // ── Webhook events ──────────────────────────────
@@ -434,8 +358,7 @@ _listenMessageChanges() {
     document.getElementById('admin-controls').style.display = canCreate ? 'block' : 'none';
     // Same gate as login and roles-updated, so a moderator who changes their
     // display name keeps the Admin tab instead of losing it until reload.
-    const canModerate = data.user.isAdmin || (this.user.effectiveLevel || 0) >= 25;
-    document.getElementById('admin-mod-panel').style.display = (canModerate || this._hasAnyAdminSettingsAccess()) ? 'block' : 'none';
+    document.getElementById('admin-mod-panel').style.display = this._hasAnyAdminSettingsAccess() ? 'block' : 'none';
   });
 
   this.socket.on('user-renamed', (data) => {
@@ -663,7 +586,7 @@ _listenMessageChanges() {
   this.socket.on('messages-received', (data) => {
     if (data.channelCode === this.currentChannel) {
       // Reload the channel to show the moved messages in correct order
-      this.socket.emit('join-channel', { code: this.currentChannel }, () => {});
+      this.switchChannel(this.currentChannel);
     }
   });
 
@@ -837,13 +760,13 @@ _listenAdminAndPrefs() {
       const group = ch ? this._groupName(ch) : t('groups.default_name');
       this._showToast(data.reason ? t('groups.removed_reason', { group, reason: data.reason }) : t('groups.removed', { group }), 'error');
     } else {
-      // A kick is from one channel, not the server: name it when known.
+      // One channel, not the server: name it when known.
       const ch = this.channels?.find(c => c.code === data.channelCode);
       if (ch && ch.name) {
         const channel = ch.name;
-        this._showToast(data.reason ? t('toasts.kicked_from_channel_reason', { channel, reason: data.reason }) : t('toasts.kicked_from_channel', { channel }), 'error');
+        this._showToast(data.reason ? t('toasts.removed_from_channel_reason', { channel, reason: data.reason }) : t('toasts.removed_from_channel', { channel }), 'error');
       } else {
-        this._showToast(data.reason ? t('toasts.kicked_from_server_reason', { reason: data.reason }) : t('toasts.kicked_from_server'), 'error');
+        this._showToast(data.reason ? t('toasts.removed_from_some_channel_reason', { reason: data.reason }) : t('toasts.removed_from_some_channel'), 'error');
       }
     }
     if (this.currentChannel === data.channelCode) {
@@ -853,6 +776,8 @@ _listenAdminAndPrefs() {
   });
 
   this.socket.on('banned', (data) => {
+    // Their account is banned: the page about it shows why and until when.
+    if (data.account) return this._openBanPage();
     this._showToast(data.reason ? t('toasts.banned_from_server_reason', { reason: data.reason }) : t('toasts.banned_from_server'), 'error');
     setTimeout(() => {
       this._clearChannelCodeMap();
@@ -932,20 +857,6 @@ _listenAdminAndPrefs() {
     // so the panel can say which one is actually in effect. (#5489)
     this.serverEnvSettings = envInfo || {};
     this._syncGifButton();
-    // TEMPORARY (#5649): a one-time notice to admins that channel access moved
-    // from roles to the channel's Required roles. Remove after the 4.8.x cycle.
-    if (settings && settings.role_gate_notice === '1' && !this._roleGateNoticeShown &&
-        (this.user?.isAdmin || this._hasPerm?.('manage_roles') || this._hasPerm?.('manage_server'))) {
-      this._roleGateNoticeShown = true;
-      const modal = document.getElementById('role-gate-notice-modal');
-      if (modal) {
-        modal.style.display = 'flex';
-        document.getElementById('role-gate-notice-ok')?.addEventListener('click', () => {
-          modal.style.display = 'none';
-          this.socket.emit('update-server-setting', { key: 'role_gate_notice', value: '0' });
-        }, { once: true });
-      }
-    }
     this._applyServerSettings();
     this._renderChannelTemplates();
     this._maybeShowSetupWizard();
@@ -957,6 +868,7 @@ _listenAdminAndPrefs() {
     if (data.key === 'gif_search_available') this._syncGifButton();
     this._applyServerSettings();
     if (data.key === 'channel_templates') this._renderChannelTemplates();
+    if (data.key === 'who_can_join' && this._inviteCodes) this._renderInviteCodes(this._inviteCodes);
     if (data.key === 'hide_disabled_channel_badges' || data.key === 'category_layout' || data.key === 'category_short_names') this._renderChannels?.();
   });
 

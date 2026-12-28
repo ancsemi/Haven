@@ -23,7 +23,7 @@ test('a calendar is refused as either side of a merge', () => {
 test('adding an event checks the timeout and the new-account wait like a message', () => {
   assert.match(src, /const mutedNotice = \(\) => muteNotice\(getActiveMute\(db, uid\(\)\)\);/);
   assert.match(src, /const \{ youngAccountWait \} = createPostingWait\(socket, ctx\);/);
-  assert.match(src, /socket\.user\.isAdmin \? null : mutedNotice\(\) \|\| youngAccountWait\(ch\.id\)\?\.message \|\| null/);
+  assert.match(src, /: mutedNotice\(\) \|\| \(socket\.user\.isAdmin \? null : youngAccountWait\(ch\.id\)\?\.message\) \|\| null/);
   assert.doesNotMatch(src, /datetime\('now'\)/, 'no hand-written mute query');
 });
 

@@ -13,6 +13,7 @@ const assert = require('node:assert');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 let relay;
 const relayed = [];
@@ -56,7 +57,7 @@ test('a bot post pushes the channel members', async () => {
   const list = h.next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'alerts'));
   A.emit('create-channel', { name: 'alerts' });
   const code = (await list).find((c) => c.name === 'alerts').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
 
   const made = h.next(A, 'webhook-created', (w) => w && w.name === 'Watcher');

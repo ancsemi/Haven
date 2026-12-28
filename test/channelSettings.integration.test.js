@@ -20,12 +20,16 @@ async function heardDuring(socket, event, work) {
 }
 
 function helpers({ db }) {
-  // A role holding these permissions, given to someone everywhere or in one channel.
+  // These permissions for someone: everywhere through a role, or in one channel's access list.
   async function grant(person, permissions, channelId = null) {
-    const role = await db.prepare('INSERT INTO roles (name, level, scope) VALUES (?, 10, ?) RETURNING id')
-      .get(`Role ${person.id} ${permissions.join(' ')}`, channelId ? 'channel' : 'server');
+    if (channelId) {
+      for (const permission of permissions) await db.prepare('INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, ?, 1)').run(channelId, person.id, permission);
+      return;
+    }
+    const role = await db.prepare("INSERT INTO roles (name, level, scope) VALUES (?, 10, 'server') RETURNING id")
+      .get(`Role ${person.id} ${permissions.join(' ')}`);
     for (const permission of permissions) await db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)').run(role.id, permission);
-    await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(person.id, role.id, channelId);
+    await db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)').run(person.id, role.id);
     return role.id;
   }
   const channel = id => db.prepare('SELECT * FROM channels WHERE id = ?').get(id);
@@ -130,11 +134,11 @@ onBothServers('channel settings', async (t, server) => {
       [['slow_mode_seconds', 20], ['notification_type', 'announcement'], ['welcome_messages', true], ['welcome_messages', false]]);
   });
 
-  await t.test('a role gate keeps out someone who is in the channel but lacks the role', async () => {
+  await t.test('the access list keeps out someone who is in the channel but may not see it', async () => {
     const mod = await account('Gated');
     await grant(mod, ['manage_channel_settings', 'rename_channel', 'create_channel']);
     const { channel, clients: [own] } = await channelWith([mod], 'Gated', 'c0033006');
-    await db.prepare('UPDATE channels SET role_gate = ? WHERE id = ?').run(JSON.stringify({ mode: 'all', roles: [999999] }), channel.id);
+    await db.prepare("INSERT INTO channel_access (channel_id, permission, allowed) VALUES (?, 'see_channel', 0)").run(channel.id);
     const { code } = channel;
     assert.match(await emit(own, 'set-slow-mode', 'error-msg', { code, interval: 5 }), /permission/);
     assert.equal(await emit(own, 'rename-channel', 'error-msg', { code, name: 'Open' }), 'Channel not found');
@@ -209,6 +213,8 @@ onBothServers('admin lists', async (t, server) => {
   // New servers come with the filter on and a list of allowed sites.
   await db.prepare("DELETE FROM server_settings WHERE key = 'automod_enabled'").run();
   await db.prepare('DELETE FROM automod_domains').run();
+  // Everyone may invite on a new server.
+  await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'invite_users'").run();
   const boss = await account('Chief', { isAdmin: true });
   const manager = await account('Manager'), inviter = await account('Inviter'), member = await account('Member');
   await grant(manager, ['manage_server', 'view_audit_log']);
@@ -222,16 +228,18 @@ onBothServers('admin lists', async (t, server) => {
   }), []);
 
   await t.test('invite links: all of them, only your own, or none', async () => {
-    const add = db.prepare('INSERT INTO invite_codes (code, created_by, expires_at, channels, enabled) VALUES (?, ?, ?, ?, ?)');
-    await add.run('chiefone', boss.id, '2020-01-01 00:00:00', '[3,4]', 1);
-    await add.run('guideone', inviter.id, '2999-01-01 00:00:00', 'broken', 0);
-    const list = async client => (await emit(client, 'get-invite-codes', 'invite-codes-list')).sort((a, b) => a.code.localeCompare(b.code));
+    const role = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Linked', 1, 'server') RETURNING id").get();
+    const add = db.prepare('INSERT INTO invite_codes (code, created_by, expires_at, enabled, role_id, role_by) VALUES (?, ?, ?, ?, ?, ?)');
+    await add.run('chiefone', boss.id, '2020-01-01 00:00:00', 1, role.id, boss.id);
+    await add.run('guideone', inviter.id, '2999-01-01 00:00:00', 0, null, null);
+    const list = async client => (await emit(client, 'get-invite-codes', 'invite-codes-list')).sort((a, b) => a.id - b.id);
     const all = await list(admin);
-    assert.deepEqual(all.map(({ code, is_expired: expired, enabled, channels, expires_at: at }) => [code, expired, enabled, channels, at]), [
-      ['chiefone', true, true, [3, 4], '2020-01-01T00:00:00Z'],
-      ['guideone', false, false, [], '2999-01-01T00:00:00Z'],
+    assert.deepEqual(all.map(row => [row.code, row.is_expired, row.enabled, row.role?.name, row.waiting, row.expires_at]), [
+      ['chiefone', true, true, 'Linked', false, '2020-01-01T00:00:00Z'],
+      ['guideone', false, false, undefined, false, '2999-01-01T00:00:00Z'],
     ]);
-    assert.deepEqual(await list(staff), all);
+    assert.deepEqual(all.map(row => row.created_by_name), ['Chief', 'Inviter']);
+    assert.deepEqual(await list(staff), [{ ...all[0], code: null, may_give: false }, all[1]], 'a role they could not give keeps its code to itself');
     assert.deepEqual((await list(guide)).map(row => row.code), ['guideone']);
     await silent(visitor, 'get-invite-codes', 'invite-codes-list');
   });

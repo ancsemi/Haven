@@ -5,60 +5,47 @@
 // setupSocketHandlers and shared by the role handlers (roles.js) and server
 // template imports.
 
+const { sync } = require('../channelMembership');
+const viewAs = require('../viewAs');
+const { recheck } = require('./viewAs');
+
 module.exports = function createRoleRefresh(ctx) {
   const {
-    io, db, state, userHasPermission, getUserEffectiveLevel,
-    getUserPermissions, getUserGlobalPermissions, getUserRoles,
-    emitOnlineUsers, getEnrichedChannels, onRolesChanged
+    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, memberView, onRolesChanged, cutOff
   } = ctx;
 
-  // ── Helper: live-refresh for 'view_all_channels' ────────
-  // A role that grants view_all_channels changes what its holder can SEE, so
-  // push them a rebuilt channel list (joining the new rooms) the same way
-  // applyRoleChannelAccess does, instead of it only appearing on next login.
-  function roleGrantsSeeAll(roleId) {
-    return !!db.prepare(
-      "SELECT 1 FROM role_permissions WHERE role_id = ? AND permission = 'view_all_channels' AND allowed = 1"
-    ).get(roleId);
+  function sendChannelList(s) {
+    const list = viewAs.through(s, () => getEnrichedChannels(s.user.id, s.user.isAdmin, (room) => s.join(room)));
+    viewAs.leaveUnseen(s, list);
+    s.emit('channels-list', list);
+    return list;
   }
   function pushChannelList(userId) {
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        s.emit('channels-list', getEnrichedChannels(userId, s.user.isAdmin, (room) => s.join(room)));
-      }
+    for (const [, s] of io.sockets.sockets) if (s.user && s.user.id === userId) sendChannelList(s);
+  }
+
+  // The live side of a change in who is in which channel, as given by
+  // src/channelMembership.js: out of the rooms and calls of what they lost,
+  // and a fresh list, which joins the rooms of what they gained.
+  function follow(changes, reason) {
+    for (const [userId, theirs] of Map.groupBy(changes, c => c.userId)) {
+      cutOff?.(userId, theirs.filter(c => !c.joined).map(c => c.code), reason);
+      pushChannelList(userId);
     }
   }
 
-  // ── Helper: undo view_all_channels auto-joins ───────────
-  // Granting the permission writes a real membership row for every channel, so
-  // losing it has to take those rows back. Without this, demoting a mod leaves
-  // them sitting in every private channel on the server, which is the opposite
-  // of what demoting someone means. No-ops when they still hold the permission
-  // through some other role, and never touches memberships they got another
-  // way. (#5512)
-  function syncSeeAllMemberships(userId) {
-    const row = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if (row && row.is_admin) return;
-    if (userHasPermission(userId, 'view_all_channels')) return;
-
-    const losing = db.prepare(`
-      SELECT c.code FROM channel_members cm
-      JOIN channels c ON c.id = cm.channel_id
-      WHERE cm.user_id = ? AND cm.auto_all_channels = 1
-    `).all(userId);
-    if (!losing.length) return;
-
-    db.prepare('DELETE FROM channel_members WHERE user_id = ? AND auto_all_channels = 1').run(userId);
-
-    // Leaving the rooms matters as much as the rows do: a socket still in
-    // channel:<code> keeps receiving live messages from a channel the user can
-    // no longer open.
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        losing.forEach(ch => s.leave(`channel:${ch.code}`));
-        s.emit('channels-list', getEnrichedChannels(userId, s.user.isAdmin, (room) => s.join(room)));
-      }
-    }
+  // Someone's roles or settings changed, and with them what they see and what
+  // they may do in each channel.
+  function syncChannels(userId) {
+    follow(sync(db, { userId }));
+    pushChannelList(userId);
+  }
+  function syncEveryone() {
+    memberView?.permissionsChanged();
+    const changes = sync(db);
+    follow(changes);
+    const done = new Set(changes.map(c => c.userId));
+    for (const id of new Set([...io.sockets.sockets.values()].filter(s => s.user).map(s => s.user.id))) if (!done.has(id)) pushChannelList(id);
   }
 
   // ── Notify helper: push one user's recomputed role state to their sockets ──
@@ -66,22 +53,33 @@ module.exports = function createRoleRefresh(ctx) {
   // user's role ASSIGNMENTS (assign/revoke/promote) or to the PERMISSIONS of a
   // role they already hold (update-role / reset-roles-to-default).
   function pushUserRoleState(userId) {
+    memberView?.permissionsChanged();
     onRolesChanged?.(userId);
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === userId) {
-        s.user.roles = getUserRoles(userId);
-        s.user.effectiveLevel = getUserEffectiveLevel(userId);
-        s.emit('roles-updated', {
-          roles: s.user.roles,
-          effectiveLevel: s.user.effectiveLevel,
-          permissions: getUserPermissions(userId),
-          globalPermissions: getUserGlobalPermissions(userId)
-        });
-      }
-    }
+    for (const [, s] of io.sockets.sockets) if (s.user && s.user.id === userId) sendRoleState(s);
   }
 
-  // A role's permissions or level changed. Everyone online gets fresh member
+  // What one connection is told about its person's roles, or about those it
+  // is viewing the server as.
+  function sendRoleState(s) {
+    const viewed = s.viewAs;
+    recheck(db, s);
+    const now = viewAs.through(s, () => roleState(s.user.id));
+    const { roles, effectiveLevel, isOwner, isAdmin } = now;
+    Object.assign(s.user, { roles, effectiveLevel, isOwner, isAdmin });
+    // The admin-only live updates (secrets among them) follow the role.
+    if (isAdmin) s.join('admins'); else s.leave('admins');
+    s.emit('roles-updated', now);
+    if (viewed && !s.viewAs) sendChannelList(s);
+  }
+
+  // The order changed, so everyone's rank may have.
+  function refreshEveryone() {
+    const ids = new Set([...io.sockets.sockets.values()].filter(s => s.user && !s.user.isBot).map(s => s.user.id));
+    for (const id of ids) pushUserRoleState(id);
+    for (const [code] of state.channelUsers) emitOnlineUsers(code);
+  }
+
+  // A role's permissions or looks changed. Everyone online gets fresh member
   // lists (badges and ordering), and each holder of the roles gets their own
   // recomputed permission set: the payload-less roles-updated broadcast only
   // nudges open Role Management screens, so without this a moderator granted
@@ -92,13 +90,18 @@ module.exports = function createRoleRefresh(ctx) {
     for (const roleId of roleIds) {
       const affected = db.prepare('SELECT DISTINCT user_id FROM user_roles WHERE role_id = ?').all(roleId);
       for (const row of affected) pushUserRoleState(row.user_id);
-      // Granting view_all_channels grows every holder's visible channel set,
-      // so their lists are refreshed live, as assign-role does; losing it
-      // takes back the memberships it added.
-      if (roleGrantsSeeAll(roleId)) for (const row of affected) pushChannelList(row.user_id);
-      else for (const row of affected) syncSeeAllMemberships(row.user_id);
     }
+    for (const [, s] of io.sockets.sockets) if (s.viewAs?.some(id => roleIds.includes(id))) sendRoleState(s);
+    syncEveryone();
   }
 
-  return { roleGrantsSeeAll, pushChannelList, syncSeeAllMemberships, pushUserRoleState, refreshRoleHolders };
+  // The same for what Everyone may do. Offline people too, as it can open
+  // every channel or close them again.
+  function refreshAllMembers() {
+    for (const [code] of state.channelUsers) emitOnlineUsers(code);
+    for (const { id } of db.prepare('SELECT id FROM users').all()) pushUserRoleState(id);
+    syncEveryone();
+  }
+
+  return { sendChannelList, sendRoleState, pushChannelList, follow, syncChannels, syncEveryone, pushUserRoleState, refreshRoleHolders, refreshEveryone, refreshAllMembers };
 };

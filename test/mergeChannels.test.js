@@ -14,6 +14,7 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
 const { normalize } = require('../src/mergeChannels');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3541;
 const h = createHarness(PORT, 'merge-channels');
@@ -43,7 +44,7 @@ test('merging a Ferry import into the channel copied by hand', async (t) => {
     for (let i = 0; i < 30; i++) {
       const row = db.prepare('SELECT id, code FROM channels WHERE name = ?').get(name);
       if (row) {
-        for (const s of [A, B]) { s.emit('join-channel', { code: row.code }); await wait(100); }
+        for (const s of [A, B]) { joinChannel(A, s, row.code); await wait(100); }
         return row;
       }
       await wait(100);

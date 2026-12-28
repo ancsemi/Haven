@@ -12,7 +12,13 @@ const registerAppActivity = require('../src/socketHandlers/appActivity');
 
 function setup() {
   const db = new Database(':memory:');
-  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT, is_admin INTEGER DEFAULT 0, created_at TEXT);
+  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT, is_admin INTEGER DEFAULT 0, is_bot INTEGER DEFAULT 0, is_guest INTEGER DEFAULT 0, created_at TEXT);
+           CREATE TABLE bans (user_id INTEGER); CREATE VIEW active_bans AS SELECT * FROM bans;
+           CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, channel_id INTEGER);
+           CREATE TABLE roles (id INTEGER PRIMARY KEY, scope TEXT);
+           CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);
+           CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER);
+           CREATE TABLE user_role_perms (user_id INTEGER, permission TEXT, channel_id INTEGER, allowed INTEGER);
            CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
            CREATE TABLE user_preferences (user_id INTEGER, key TEXT, value TEXT);
            INSERT INTO users (id, status) VALUES (1, 'online'), (2, 'invisible');`);

@@ -1,5 +1,6 @@
 'use strict';
 
+const { since } = require('../messageHistory');
 const { parseBorderTransform, toReplyContext, utcStamp } = require('../socketHandlers/helpers');
 const { REPLY_CONTEXT_SELECT } = require('./messagePosting');
 
@@ -21,8 +22,9 @@ function threadParent(db, parentId, { channelId, sending = false } = {}) {
   `).get(parentId, ...(channelId === undefined ? [] : [channelId]));
 }
 
-function threadMessages(db, parentId, channelId) {
+function threadMessages(db, parentId, { channelId, start = null } = {}) {
   const scope = channelId === undefined ? '' : `AND m.channel_id = ? AND ${threadHistoryVisible('m')}`;
+  const read = since(db, start);
   return db.prepare(`
     SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username,
            m.webhook_avatar, m.imported_from, m.is_archived, m.silent, m.nsfw,
@@ -31,9 +33,9 @@ function threadMessages(db, parentId, channelId) {
            COALESCE(u.avatar_shape, 'circle') AS avatar_shape, u.border, u.border_transform,
            COALESCE(u.animate_profile, 'trigger') AS animate_profile
     FROM messages m LEFT JOIN users u ON m.user_id = u.id
-    WHERE m.thread_id = ? ${scope}
+    WHERE m.thread_id = ? ${scope}${read.sql}
     ORDER BY m.created_at ASC, m.id ASC
-  `).all(parentId, ...(channelId === undefined ? [] : [channelId]));
+  `).all(parentId, ...(channelId === undefined ? [] : [channelId]), ...read.params);
 }
 
 function threadReplyContexts(db, ids, parentId, channelId) {
@@ -48,11 +50,12 @@ function threadReplyContexts(db, ids, parentId, channelId) {
   return db.prepare(`${REPLY_CONTEXT_SELECT} WHERE m.id IN (${marks})`).all(...ids);
 }
 
-function threadReplyTarget(tx, replyTo, parentId, channelId) {
+function threadReplyTarget(tx, replyTo, parentId, channelId, start) {
+  const read = since(tx, start);
   return tx.prepare(`${REPLY_CONTEXT_SELECT}
-    WHERE m.id = ? AND m.thread_id = ? AND m.channel_id = ? AND ${threadHistoryVisible('m')}
+    WHERE m.id = ? AND m.thread_id = ? AND m.channel_id = ? AND ${threadHistoryVisible('m')}${read.sql}
     FOR SHARE OF m
-  `).get(replyTo, parentId, channelId);
+  `).get(replyTo, parentId, channelId, ...read.params);
 }
 
 function insertThreadReply(db, { channelId, userId, content, parentId, replyTo, silent, blogComment = 0 }) {
@@ -102,7 +105,8 @@ function threadSummaries(db, parentIds, channelId) {
   return db.kind === 'postgres' ? counts.then(withCounts) : withCounts(counts);
 }
 
-function channelThreads(db, channelId) {
+function channelThreads(db, channelId, start = null) {
+  const read = since(db, start, 'p');
   const visible = db.kind === 'postgres'
     ? `AND t.channel_id = p.channel_id AND ${threadHistoryVisible('p')} AND ${threadHistoryVisible('t')}`
     : '';
@@ -112,11 +116,11 @@ function channelThreads(db, channelId) {
            COALESCE(p.persona_username, p.webhook_username, u.display_name, u.username, '[Deleted User]') AS username,
            u.id AS user_id, COUNT(t.id) AS reply_count, MAX(t.created_at) AS last_reply_at
     FROM messages p JOIN messages t ON t.thread_id = p.id LEFT JOIN users u ON p.user_id = u.id
-    WHERE p.channel_id = ? AND p.thread_id IS NULL ${visible}
+    WHERE p.channel_id = ? AND p.thread_id IS NULL ${visible}${read.sql}
     GROUP BY p.id${db.kind === 'postgres' ? ', u.id' : ''}
     ORDER BY last_reply_at DESC, p.id DESC
     LIMIT 500
-  `).all(channelId);
+  `).all(channelId, ...read.params);
 }
 
 function formatChannelThreads(threads, newCounts) {

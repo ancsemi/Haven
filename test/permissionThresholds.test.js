@@ -45,7 +45,7 @@ test('roles at or above a level get the permission ticked', () => {
   assert.deepEqual(perms(db, 3), [], 'below the level: nothing');
   assert.deepEqual(perms(db, 4), [], 'channel roles never had it');
   assert.deepEqual(perms(db, 5), [], 'level 0 groups never had it');
-  assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'permission_thresholds'").get().value, '{}');
+  assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'permission_thresholds'").get(), undefined);
 });
 
 test('someone who had it through their own rank keeps it as an exception', () => {

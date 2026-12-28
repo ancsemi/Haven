@@ -229,10 +229,10 @@ onBothServers('profiles, preferences and encryption keys', async (t, server) => 
   });
 });
 
-onBothServers('profile cards follow the member list switch', async (t, server) => {
+onBothServers('profile cards go by View Channel Members', async (t, server) => {
   const { db, account, channelWith } = server;
-  // Set before anyone connects: the SQLite server reads it once.
-  await db.prepare("INSERT INTO server_settings (key, value) VALUES ('member_list_needs_permission', 'true') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+  // Everyone holds the permission on a new server.
+  await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'view_channel_members'").run();
   const [admin, waiting, hidden, writer] = [await account('Boss', { isAdmin: true }), await account('Waiting'), await account('Hidden'), await account('Writer')];
   const { channel, clients: [socket, boss] } = await channelWith([waiting, admin, hidden, writer], 'Lobby', 'e0022010');
   await db.prepare("INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, 'hello')").run(channel.id, writer.id);
@@ -242,8 +242,28 @@ onBothServers('profile cards follow the member list switch', async (t, server) =
   assert.equal((await card(socket, writer)).displayName, 'Writer', 'someone who wrote where they can read');
   assert.equal((await card(socket, waiting)).displayName, 'Waiting', 'themselves');
   assert.equal((await card(boss, hidden)).displayName, 'Hidden', 'staff');
-  const role = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Let in', 1, 'channel') RETURNING id").get();
-  await db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'view_channel_members', 1)").run(role.id);
-  await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(waiting.id, role.id, channel.id);
+  await db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'view_channel_members', 1)").run(channel.id, waiting.id);
   assert.equal((await card(socket, hidden)).displayName, 'Hidden', 'given the permission in a channel both are in');
+});
+
+onBothServers('the member list, the @ list and new DMs go by View Channel Members', async (t, server) => {
+  const { db, account, channelWith } = server;
+  await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'view_channel_members'").run();
+  const people = [await account('Boss', { isAdmin: true }), await account('Plain'), await account('Other')];
+  const [admin, plain, other] = people.map(person => person.id);
+  const { channel, clients: [boss, socket] } = await channelWith(people, 'Hall', 'e0022011');
+  const shown = async (client, event, answer, key) => {
+    const got = packet(client, answer, data => data.channelCode === channel.code);
+    client.emit(event, { code: channel.code });
+    return (await got)[key].map(person => person.id).sort((a, b) => a - b);
+  };
+  const listed = client => shown(client, 'enter-channel', 'online-users', 'users');
+  const named = client => shown(client, 'get-channel-members', 'channel-members', 'members');
+
+  assert.deepEqual([await listed(socket), await named(socket)], [[plain], [plain]]);
+  assert.deepEqual(await listed(boss), [admin, plain, other], 'staff');
+  assert.match(String(await emit(socket, 'start-dm', 'error-msg', { targetUserId: other })), /cannot message this person yet/);
+  await db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'view_channel_members', 1)").run(channel.id, plain);
+  assert.deepEqual([await listed(socket), await named(socket)], [[admin, plain, other], [admin, plain, other]]);
+  assert.ok((await emit(socket, 'start-dm', 'dm-opened', { targetUserId: other })).code);
 });

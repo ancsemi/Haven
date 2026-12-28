@@ -1,25 +1,4 @@
 ﻿/* Haven core styles, part 14 of 16: role management, density and zoom, panel layout, burn-after-read, polls and the DM pane. Loaded in order by style.css; the order matters. */
-/* ── Role management modal ───────────────────────────── */
-/* Make the role-modal flex its body so the sidebar/detail panes grow with the
-   modal and the Close button pins to the bottom-right at any resize size. */
-.role-management-modal {
-  display: flex;
-  flex-direction: column;
-  width: min(95vw, 45rem);
-  max-width: 95vw;
-  height: min(85vh, 40rem);
-  min-height: 22.5rem;
-  padding-bottom: 1.125rem;
-}
-.role-management-modal > .role-editor-layout {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
-}
-.role-management-modal > .modal-actions {
-  flex-shrink: 0;
-  margin-top: 0.75rem;
-}
 .role-editor-layout {
   display: flex;
   gap: 1rem;
@@ -41,12 +20,6 @@
   max-height: 100%;
   overflow-y: auto;
 }
-.role-sidebar-level {
-  font-size: 0.7em;
-  font-style: italic;
-  opacity: 0.6;
-  margin-left: auto;
-}
 .role-sidebar-item {
   display: flex;
   align-items: center;
@@ -63,18 +36,6 @@
 .role-sidebar-item.active {
   background: var(--accent, #5865f2);
   color: var(--accent-text);
-}
-/* Separates the synthetic Admin role from the real roles in the sidebar. */
-.role-sidebar-divider {
-  height: 1px;
-  margin: 0.375rem 0.25rem;
-  background: var(--border, rgba(255,255,255,0.12));
-}
-.role-sidebar-section-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  font-style: italic;
-  opacity: 0.65;
 }
 .role-color-dot {
   width: 0.625rem;
@@ -139,27 +100,6 @@ html.haven-background .pa-marquee-track,
 html.haven-background .led.pulse,
 html.haven-background .main::after,
 html.haven-background .main::before { animation-play-state: paused; }
-
-/* Role editor: the gradient switches and a sample name in the role's style. */
-.role-gradient-opts {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.375rem;
-}
-.role-style-preview {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-  padding: 0.375rem 0.625rem;
-  border-radius: 0.375rem;
-  background: var(--bg-tertiary);
-  font-size: 0.8125rem;
-}
-.role-style-preview-name {
-  font-weight: 600;
-}
 .role-detail {
   flex: 1;
   min-width: 0;

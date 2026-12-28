@@ -139,11 +139,10 @@ async function forumChecks(t, db, extras) {
     assert.deepEqual(await aliceSocket.call('vote-topic', { messageId: topic.id, value: 1 }), { error: 'Votes are turned off in this forum' });
     await db.prepare('UPDATE channels SET forum_votes = 1 WHERE id = ?').run(forum.id);
 
-    // The role gate closes the forum to a member without the role.
-    const role = await db.prepare("INSERT INTO roles (name, level) VALUES ('Forum gate', 5) RETURNING id").get();
-    await db.prepare('UPDATE channels SET role_gate = ? WHERE id = ?').run(JSON.stringify({ mode: 'any', roles: [role.id] }), forum.id);
+    // The access list closes the forum to a member who may not see it.
+    await db.prepare("INSERT INTO channel_access (channel_id, permission, allowed) VALUES (?, 'see_channel', 0)").run(forum.id);
     assert.deepEqual(await aliceSocket.call('vote-topic', { messageId: topic.id, value: 1 }), { error: 'Not a member of this channel' });
-    await db.prepare('UPDATE channels SET role_gate = NULL WHERE id = ?').run(forum.id);
+    await db.prepare('DELETE FROM channel_access WHERE channel_id = ?').run(forum.id);
     assert.equal(await vote(topic.id, alice.id), undefined);
   });
 

@@ -50,7 +50,7 @@ function setup({ members, cached, confirmed = true, admin = false }) {
   const app = {
     ...load('app-groups.js', globals),
     ...load('app-channel-context.js', globals),
-    user: { id: ME, isAdmin: admin },
+    user: { id: ME, isAdmin: admin, isOwner: admin },
     channels: [{ code: CODE, name: 'Crew', is_dm: 1, is_group: 1, group_members: cached }],
     unreadCounts: {},
     _dmCtxMenuEl: menu,

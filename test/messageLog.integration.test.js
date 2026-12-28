@@ -12,6 +12,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3663, 'message-log');
 
@@ -25,9 +26,9 @@ async function asAdmin() {
   return adminAccount;
 }
 
-async function makeChannel(A, name) {
+async function makeChannel(A, name, isPrivate = false) {
   const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === name));
-  A.emit('create-channel', { name });
+  A.emit('create-channel', { name, isPrivate });
   return (await made).find((c) => c.name === name);
 }
 
@@ -44,13 +45,13 @@ test('a bot hears of deletes and edits, with the text only while they are logged
   const B = await h.connect(bob.token);
   const lobby = await makeChannel(A, 'lobby');
 
-  // A new bot joins the channels a new member gets, so the one it must not
-  // hear from is made after it.
+  // The bot is in every open channel, so the one it must not hear from is
+  // private.
   const made = await h.ask(A, 'create-bot', { name: 'logbot' });
   const R = await h.connect(made.token);
-  const secret = await makeChannel(A, 'secret');
-  for (const ch of [lobby, secret]) B.emit('join-channel', { code: ch.code });
-  R.emit('join-channel', { code: lobby.code });
+  const secret = await makeChannel(A, 'secret', true);
+  for (const ch of [lobby, secret]) joinChannel(A, B, ch.code);
+  joinChannel(A, R, lobby.code);
   await wait(300);
   for (const sock of [A, B]) sock.emit('enter-channel', { code: lobby.code });
   await wait(200);
@@ -139,7 +140,7 @@ test('moderators find deletes and edits in the Message Logs, and preserve and wi
   const C = await h.connect(carl.token);
   A.emit('update-server-setting', { key: 'message_log_days', value: '7' });
   const room = await makeChannel(A, 'logroom');
-  C.emit('join-channel', { code: room.code });
+  joinChannel(A, C, room.code);
   await wait(300);
   for (const sock of [A, C]) sock.emit('enter-channel', { code: room.code });
   await wait(200);
@@ -176,7 +177,7 @@ test('a ban that leaves a placeholder logs only the banned member\'s messages as
   const E = await h.connect(erin.token);
   A.emit('update-server-setting', { key: 'message_log_days', value: '7' });
   const room = await makeChannel(A, 'banroom');
-  for (const sock of [D, E]) sock.emit('join-channel', { code: room.code });
+  for (const sock of [D, E]) joinChannel(A, sock, room.code);
   await wait(300);
   for (const sock of [A, D, E]) sock.emit('enter-channel', { code: room.code });
   await wait(200);

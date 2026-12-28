@@ -395,7 +395,7 @@ module.exports = function register(socket, ctx) {
     if (!voiceRoom || !voiceRoom.has(socket.user.id)) return;
     const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(data.code);
     if (!channel) return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_music_queue', channel.id)) {
+    if (!userHasPermission(socket.user.id, 'manage_music_queue', channel.id)) {
       return socket.emit('error-msg', 'You do not have permission to manage the music queue');
     }
     const queue = musicQueues.get(data.code) || [];
@@ -413,7 +413,7 @@ module.exports = function register(socket, ctx) {
     if (!voiceRoom || !voiceRoom.has(socket.user.id)) return;
     const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(data.code);
     if (!channel) return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_music_queue', channel.id)) {
+    if (!userHasPermission(socket.user.id, 'manage_music_queue', channel.id)) {
       return socket.emit('error-msg', 'You do not have permission to manage the music queue');
     }
     const queue = musicQueues.get(data.code) || [];
@@ -436,7 +436,7 @@ module.exports = function register(socket, ctx) {
     if (!voiceRoom || !voiceRoom.has(socket.user.id)) return;
     const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(data.code);
     if (!channel) return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_music_queue', channel.id)) {
+    if (!userHasPermission(socket.user.id, 'manage_music_queue', channel.id)) {
       return socket.emit('error-msg', 'You do not have permission to manage the music queue');
     }
     const queue = musicQueues.get(data.code) || [];

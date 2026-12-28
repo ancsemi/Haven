@@ -13,7 +13,7 @@
 
 const { mergeChannels, preview } = require('../mergeChannels');
 const forumUnread = require('../forumUnread');
-const { clearChannelRuntimeState } = require('../channelRotation');
+const { clearChannelRuntimeState } = require('../channelRuntime');
 
 const CODE = /^[a-f0-9]{8}$/i;
 

@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3446;
 const BASE = `http://localhost:${PORT}`;
@@ -83,12 +84,14 @@ test('a channel joined on one device reports its voice room on the other too', a
   await next(desktop, 'channels-list');
   const phone = await connect(carol.token);
   const listed = next(desktop, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.code === code));
-  phone.emit('join-channel', { code });
+  const links = next(A, 'invite-codes-list', (l) => l.length);
+  A.emit('create-invite-code', { channels: [(await made).find((c) => c.name === 'lounge').id], maxUses: 1 });
+  phone.emit('join-channel', { code: (await links)[0].code });
   assert.ok(await listed, 'the desktop app lists the channel joined on the phone');
 
   // Dave joins its voice room: the desktop app hears about it.
   const D = await connect(dave.token);
-  D.emit('join-channel', { code });
+  joinChannel(A, D, code);
   await wait(400);
   const heard = next(desktop, 'voice-count-update', (d) => d && d.code === code && d.count === 1);
   D.emit('voice-join', { code });
@@ -103,7 +106,7 @@ test('a channel joined on one device reports its voice room on the other too', a
   const made2 = next(second, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'later'));
   A.emit('create-channel', { name: 'later' });
   const code2 = (await made2).find((c) => c.name === 'later').code;
-  D.emit('join-channel', { code: code2 });
+  joinChannel(A, D, code2);
   await wait(400);
   const heard2 = next(second, 'voice-count-update', (d) => d && d.code === code2 && d.count === 1);
   D.emit('voice-join', { code: code2 });

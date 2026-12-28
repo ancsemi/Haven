@@ -16,6 +16,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
 const Database = require('better-sqlite3');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3415;
 const BASE = `http://localhost:${PORT}`;
@@ -117,8 +118,8 @@ test('role hand-outs, anonymous polls and DM deletes follow the rules', async ()
   const list = next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'polls'));
   A.emit('create-channel', { name: 'polls' });
   const polls = (await list).find((c) => c.name === 'polls');
-  B.emit('join-channel', { code: polls.code });
-  M.emit('join-channel', { code: polls.code });
+  joinChannel(A, B, polls.code);
+  joinChannel(A, M, polls.code);
   await wait(400);
   for (const s of [A, B, M]) s.emit('enter-channel', { code: polls.code });
   await wait(300);

@@ -11,7 +11,7 @@ const test = require('node:test');
 const Database = require('better-sqlite3');
 const botComponents = require('../src/botComponents');
 const { createAdminRole, trimAdminRolePerms } = require('../src/roleDefaults');
-const { ADMIN_ONLY_PERMS, VALID_ROLE_PERMS } = require('../src/socketHandlers/helpers');
+const { POWER_PERMS, VALID_ROLE_PERMS } = require('../src/socketHandlers/helpers');
 
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
@@ -44,6 +44,7 @@ function freshDb() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, level INTEGER, scope TEXT, color TEXT, icon TEXT);
+    CREATE TABLE everyone_permissions (permission TEXT PRIMARY KEY);
     CREATE TABLE role_permissions (role_id INTEGER, permission TEXT, allowed INTEGER, PRIMARY KEY (role_id, permission));
     CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
   `);
@@ -54,20 +55,20 @@ const perms = (db, id) => db.prepare('SELECT permission FROM role_permissions WH
 test('a new Admin role holds every permission but the admin-only ones', () => {
   const db = freshDb();
   const held = perms(db, createAdminRole(db));
-  assert.deepEqual(held.filter(p => ADMIN_ONLY_PERMS.includes(p)), []);
-  assert.equal(held.length, VALID_ROLE_PERMS.length - ADMIN_ONLY_PERMS.length);
+  assert.deepEqual(held.filter(p => POWER_PERMS.includes(p)), []);
+  assert.equal(held.length, VALID_ROLE_PERMS.length - POWER_PERMS.length);
 });
 
 test('an older Admin role loses its admin-only permissions once, and only that role', () => {
   const db = freshDb();
   const insert = db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, 1)');
   db.exec("INSERT INTO roles (id, name, level, scope) VALUES (7, 'Admin', 99, 'server'), (8, 'Co-owner', 90, 'server')");
-  for (const id of [7, 8]) for (const p of ['manage_server', 'transfer_admin', 'kick_user']) insert.run(id, p);
+  for (const id of [7, 8]) for (const p of ['manage_server', 'manage_roles', 'mute_user']) insert.run(id, p);
   db.prepare("INSERT INTO server_settings (key, value) VALUES ('admin_role_id', '7')").run();
 
   trimAdminRolePerms(db);
-  assert.deepEqual(perms(db, 7), ['kick_user']);
-  assert.deepEqual(perms(db, 8).sort(), ['kick_user', 'manage_server', 'transfer_admin'], 'a role the admin set up on purpose is left alone');
+  assert.deepEqual(perms(db, 7), ['mute_user']);
+  assert.deepEqual(perms(db, 8).sort(), ['manage_roles', 'manage_server', 'mute_user'], 'a role the admin set up on purpose is left alone');
 
   // The admin puts one back on purpose afterwards: it stays.
   insert.run(7, 'manage_server');

@@ -16,7 +16,6 @@
 const { MODES, MODE_NAMES } = require('../forumVotes');
 const { deliverSteps, inOrder } = require('../db/transactionSteps');
 const { getActiveMute } = require('../db/messagePosting');
-const { messageChannelMember } = require('../db/messageManagement');
 const { roomCode, roomForSettings, updateRoomSettings } = require('../db/channelSettings');
 const { voteTotals, saveVote, clearVote, voteTarget, messagePlace, isBlogPart } = require('../db/forums');
 const createPermissions = require('./asyncPermissions');
@@ -28,10 +27,8 @@ function* voteRefusal(tx, perms, user, row, value) {
   let allowed = false;
   try {
     // Only people who can see the forum may vote in it.
-    const member = yield messageChannelMember(tx, row.channel_id, user.id);
-    const banned = yield tx.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id);
-    allowed = !!member && !banned &&
-      (user.isAdmin || (yield perms.roleGateAllows(user.id, { id: row.channel_id, role_gate: row.role_gate })));
+    const banned = yield tx.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id);
+    allowed = !banned && !(yield perms.memberRefusal(user, row.channel_id));
   } catch (err) {
     console.warn('[forum-votes] access check failed, refusing the vote:', err.code || err.message);
     allowed = false;
@@ -81,13 +78,12 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const mode = MODES[data.mode];
     const user = socket.user;
     return deliverSteps(db, function* (tx) {
-      const channel = yield roomForSettings(tx, code, 'id, role_gate');
+      const channel = yield roomForSettings(tx, code, 'id');
       if (!channel) return () => cb({ error: 'Channel not found' });
-      // Changed only from inside the channel, through its gate, as the other
-      // channel settings are.
+      // Changed only from inside the channel, as the other channel settings
+      // are.
       const perms = permissionsFor(tx);
-      if (!user.isAdmin && (!(yield messageChannelMember(tx, channel.id, user.id)) ||
-          !(yield perms.roleGateAllows(user.id, channel)) ||
+      if (!user.isAdmin && ((yield perms.openRefusal(user, channel.id)) ||
           !(yield perms.userHasPermission(user.id, 'manage_channel_settings', channel.id)))) {
         return () => cb({ error: 'You don\'t have permission to change this channel\'s settings' });
       }

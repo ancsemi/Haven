@@ -465,7 +465,6 @@
   }
 
   .channel-info h3 { font-size: 0.875rem; }
-  .channel-code-tag { font-size: 0.625rem; padding: 0.0625rem 0.375rem; }
 
   /* Hide header clutter: search/pin/delete tucked into long-press or sidebar */
   #delete-channel-btn,
@@ -532,7 +531,6 @@
     overflow: hidden;
   }
   .channel-info h3 { font-size: 0.8125rem; max-width: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .channel-code-tag { display: none !important; }
 
   /* Android beta banner: hide on phone, it eats header space */
   .android-beta-banner { display: none !important; }

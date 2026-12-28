@@ -4,32 +4,32 @@
 //           notifications, volume sliders, status bar
 // ═══════════════════════════════════════════════════════════
 
-import SocketMethods   from './modules/app-socket.js?v=4.33.7934';
-import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7927';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.34.7002';
-import UIBindMethods   from './modules/app-ui.js?v=4.33.7933';
-import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
-import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
+import SocketMethods   from './modules/app-socket.js?v=4.34.8006';
+import SocketChannelMethods from './modules/app-socket-channels.js?v=4.34.8009';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.34.8008';
+import UIBindMethods   from './modules/app-ui.js?v=4.34.8003';
+import ComposerMethods from './modules/app-composer.js?v=4.34.8007';
+import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.34.8003';
 import DraftMethods from './modules/app-drafts.js?v=4.29.94';
 import WhatsNewMethods from './modules/app-whats-new.js?v=4.27.25';
 import ComposerListMethods from './modules/app-composer-lists.js?v=4.33.7900';
-import ChannelMenuMethods from './modules/app-channel-menu.js?v=4.33.7901';
+import ChannelMenuMethods from './modules/app-channel-menu.js?v=4.34.8001';
 import VoiceControlMethods from './modules/app-voice-controls.js?v=4.32.12';
-import MediaGalleryMethods from './modules/app-media-gallery.js?v=4.31.59';
-import MessageActionMethods from './modules/app-message-actions.js?v=4.33.7932';
+import MediaGalleryMethods from './modules/app-media-gallery.js?v=4.34.8001';
+import MessageActionMethods from './modules/app-message-actions.js?v=4.34.8004';
 import PipPanelMethods from './modules/app-pip-panels.js?v=4.33.7932';
-import PeopleMethods from './modules/app-people.js?v=4.33.7926';
+import PeopleMethods from './modules/app-people.js?v=4.34.8004';
 import SettingsMethods from './modules/app-settings.js?v=4.32.7802';
-import AdminControlMethods from './modules/app-admin-controls.js?v=4.27.52';
+import AdminControlMethods from './modules/app-admin-controls.js?v=4.34.8008';
 import AdminReauthMethods from './modules/app-admin-reauth.js?v=4.23.8';
 import ExtensionUpdateMethods from './modules/app-extension-updates.js?v=4.17.18';
-import ServerBarMethods from './modules/app-server-bar.js?v=4.32.9';
+import ServerBarMethods from './modules/app-server-bar.js?v=4.34.8001';
 import MobileMethods from './modules/app-mobile.js?v=4.29.50';
-import MediaMethods    from './modules/app-media.js?v=4.31.790';
+import MediaMethods    from './modules/app-media.js?v=4.34.8003';
 import ImageZoomMethods from './modules/app-image-zoom.js?v=4.25.20';
 import MediaGridMethods from './modules/app-media-grid.js?v=4.32.7003';
 import FeedAnchorMethods from './modules/app-feed-anchor.js?v=4.34.7002';
-import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
+import AttachmentMethods from './modules/app-attachments.js?v=4.34.8003';
 import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
 import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.33.7926';
@@ -41,72 +41,77 @@ import SoundMethods from './modules/app-sounds.js?v=4.33.7933';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
-import ContextMethods  from './modules/app-context.js?v=4.32.7600';
-import ChannelMethods  from './modules/app-channels.js?v=4.34.7002';
-import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
+import ContextMethods  from './modules/app-context.js?v=4.34.8006';
+import ChannelMethods  from './modules/app-channels.js?v=4.34.8007';
+import ChannelContextMethods from './modules/app-channel-context.js?v=4.34.8007';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
-import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
+import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.34.8003';
 import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
-import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.34.7002';
-import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.34.7002';
+import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.34.8003';
+import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.34.8006';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
-import MessageMethods  from './modules/app-messages.js?v=4.33.7923';
+import MessageMethods  from './modules/app-messages.js?v=4.34.8004';
 import LinkPreviewMethods from './modules/app-link-previews.js?v=4.33.7922';
-import MessageToolMethods from './modules/app-message-tools.js?v=4.33.7914';
-import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.32.7702';
+import MessageToolMethods from './modules/app-message-tools.js?v=4.34.8005';
+import MoveToThreadMethods from './modules/app-move-to-thread.js?v=4.34.8001';
 import MovePickerMethods from './modules/app-move-picker.js?v=4.33.7914';
-import WindowFillMethods from './modules/app-window-fill.js?v=4.33.7915';
-import UnthreadMethods from './modules/app-unthread.js?v=4.33.7914';
-import UserMethods     from './modules/app-users.js?v=4.33.7933';
+import WindowFillMethods from './modules/app-window-fill.js?v=4.34.8001';
+import UnthreadMethods from './modules/app-unthread.js?v=4.34.8003';
+import UserMethods     from './modules/app-users.js?v=4.34.8006';
 import BirthdayMethods from './modules/app-birthdays.js?v=4.23.11';
-import VoiceMethods    from './modules/app-voice.js?v=4.29.83';
+import VoiceMethods    from './modules/app-voice.js?v=4.34.8007';
 import ThemePickerMethods from './modules/app-theme-picker.js?v=4.25.30';
 import PushToMuteMethods from './modules/app-push-to-mute.js?v=4.24.5';
 import ScreenWebcamMethods from './modules/app-screen-webcam.js?v=4.29.91';
 import StreamTileMethods from './modules/app-stream-tiles.js?v=4.27.56';
-import MusicMethods from './modules/app-music.js?v=4.27.17';
+import MusicMethods from './modules/app-music.js?v=4.34.8001';
 import MusicFileMethods from './modules/app-music-file.js?v=4.27.49';
 import MusicKeyMethods from './modules/app-music-keys.js?v=4.24.19';
 import UtilityMethods  from './modules/app-utilities.js?v=4.33.7910';
-import MessageContentMethods from './modules/app-message-content.js?v=4.33.7922';
+import MessageContentMethods from './modules/app-message-content.js?v=4.34.8004';
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
-import ThreadMethods from './modules/app-threads.js?v=4.32.7700';
-import AdminMethods    from './modules/app-admin.js?v=4.32.7601';
-import BrandingMethods from './modules/app-branding.js?v=4.33.7921';
-import MembersAdminMethods from './modules/app-members-admin.js?v=4.31.7401';
-import AutocompleteMethods from './modules/app-autocomplete.js?v=4.32.7704';
+import ThreadMethods from './modules/app-threads.js?v=4.34.8005';
+import AdminMethods    from './modules/app-admin.js?v=4.34.8008';
+import BrandingMethods from './modules/app-branding.js?v=4.34.8001';
+import MembersAdminMethods from './modules/app-members-admin.js?v=4.34.8007';
+import AutocompleteMethods from './modules/app-autocomplete.js?v=4.34.8003';
 import StatusMethods from './modules/app-status.js?v=4.29.2';
-import DiscordImportMethods from './modules/app-discord-import.js?v=4.33.7933';
-import RoleMethods from './modules/app-roles.js?v=4.32.7702';
-import RoleAssignMethods from './modules/app-role-assign.js?v=4.32.7702';
-import ModerationMethods from './modules/app-moderation.js?v=4.32.7600';
+import DiscordImportMethods from './modules/app-discord-import.js?v=4.34.8007';
+import RoleMethods from './modules/app-roles.js?v=4.34.8007';
+import RoleMenuMethods from './modules/app-role-menu.js?v=4.34.8010';
+import RoleDragMethods from './modules/app-role-drag.js?v=4.34.8001';
+import ChannelPermissionMethods from './modules/app-channel-permissions.js?v=4.34.8010';
+import RolePickerMethods from './modules/app-role-picker.js?v=4.34.8002';
+import ViewAsMethods from './modules/app-view-as.js?v=4.34.8007';
+import LeftChannelMethods from './modules/app-left-channels.js?v=4.34.8007';
+import ModerationMethods from './modules/app-moderation.js?v=4.34.8007';
 import MessageLogMethods from './modules/app-message-logs.js?v=4.32.7601';
 import PlatformMethods from './modules/app-platform.js?v=4.32.7802';
-import SearchMethods   from './modules/app-search.js?v=4.32.7600';
+import SearchMethods   from './modules/app-search.js?v=4.34.8004';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
-import ForumMethods    from './modules/app-forum.js?v=4.34.7003';
+import ForumMethods    from './modules/app-forum.js?v=4.34.8004';
 import ForumBlogMethods from './modules/app-forum-blog.js?v=4.26.4';
 import ForumVoteMethods from './modules/app-forum-votes.js?v=4.24.3';
-import ForumCohostMethods from './modules/app-forum-cohosts.js?v=4.34.7002';
+import ForumCohostMethods from './modules/app-forum-cohosts.js?v=4.34.8003';
 import ForumPictureVoteMethods from './modules/app-forum-picture-votes.js?v=4.24.3';
 import CalendarMethods from './modules/app-calendar.js?v=4.31.7410';
-import RoleToolMethods from './modules/app-role-tools.js?v=4.29.102';
-import ChannelAddMemberMethods from './modules/app-channel-add-members.js?v=4.29.66';
-import PermMatrixMethods from './modules/app-perm-matrix.js?v=4.32.7702';
+import RoleToolMethods from './modules/app-role-tools.js?v=4.34.8007';
+import ChannelAddMemberMethods from './modules/app-channel-add-members.js?v=4.34.8006';
 import CallMethods from './modules/app-calls.js?v=4.22.24';
-import ScalingMethods from './modules/app-scaling.js?v=4.14.3';
-import GroupMethods from './modules/app-groups.js?v=4.32.7800';
-import TemplateMethods from './modules/app-templates.js?v=4.18.7';
+import ScalingMethods from './modules/app-scaling.js?v=4.34.8001';
+import GroupMethods from './modules/app-groups.js?v=4.34.8001';
+import TemplateMethods from './modules/app-templates.js?v=4.34.8007';
 import MemberDefaultsMethods from './modules/app-member-defaults.js?v=4.31.7420';
 import DesktopActivityMethods from './modules/app-desktop-activity.js?v=4.29.68';
-import LoginBrandingMethods from './modules/app-login-branding.js?v=4.27.4';
-import MessageHighlightMethods from './modules/app-message-highlights.js?v=4.22.2';
+import LoginBrandingMethods from './modules/app-login-branding.js?v=4.34.8001';
+import MessageHighlightMethods from './modules/app-message-highlights.js?v=4.34.8003';
 import BotComponentMethods from './modules/app-bot-components.js?v=4.33.7921';
-import BotAccountMethods from './modules/app-bot-accounts.js?v=4.32.7600';
+import BotAccountMethods from './modules/app-bot-accounts.js?v=4.34.8004';
 import MessageGroupingMethods from './modules/message-grouping.js?v=4.25.1';
-import ModCaseMethods from './modules/app-mod-cases.js?v=4.32.7600';
+import ModCaseMethods from './modules/app-mod-cases.js?v=4.34.8006';
+import BanLengthMethods from './modules/app-ban-length.js?v=4.34.8006';
 import BlockedNameMethods from './modules/app-blocked-names.js?v=4.29.15';
 import CallSettingsMethods from './modules/app-call-settings.js?v=4.29.77';
 import MasterVolumeMethods from './modules/app-master-volume.js?v=4.29.71';
@@ -117,9 +122,8 @@ import ThreadUnreadMethods from './modules/app-thread-unread.js?v=4.31.2';
 import ThreadDockMethods from './modules/app-thread-dock.js?v=4.25.7';
 import NavHistoryMethods from './modules/app-nav-history.js?v=4.29.59';
 import TypingMethods from './modules/app-typing.js?v=4.31.7450';
-import MessageNsfwMethods from './modules/app-message-nsfw.js?v=4.25.10';
+import MessageNsfwMethods from './modules/app-message-nsfw.js?v=4.34.8003';
 import MediaPlaybackMethods from './modules/app-media-playback.js?v=4.27.49';
-import PermDraftMethods from './modules/app-perm-draft.js?v=4.26.1';
 import ThreadScrollMethods from './modules/app-thread-scroll.js?v=4.24.26';
 import ChannelCategoryMethods from './modules/app-channel-categories.js?v=4.22.2';
 import ChannelPersonalOrderMethods from './modules/app-channel-personal-order.js?v=4.22.23';
@@ -127,7 +131,7 @@ import BadgeMethods from './modules/app-badges.js?v=4.24.15';
 import SilentMethods from './modules/app-silent.js?v=4.24.32';
 import ReplyPingMethods from './modules/app-reply-ping.js?v=4.29.61';
 import MentionsMethods from './modules/app-mentions.js?v=4.33.7918';
-import SettingsPageMethods from './modules/app-settings-pages.js?v=4.34.7003';
+import SettingsPageMethods from './modules/app-settings-pages.js?v=4.34.8008';
 import EmojiChooseMethods from './modules/app-emoji-choose.js?v=4.31.7317';
 import { startGlyphIcons } from './modules/glyph-icons.js?v=4.27.36';
 import { createCallSettings } from './modules/call-settings.js?v=4.29.77';
@@ -264,28 +268,53 @@ class HavenApp {
       return;
     }
 
-    // Permission helper: true if user is admin or has mod role
-    this._canModerate = () => this.user.isAdmin || (this.user.effectiveLevel || 0) >= 25;
-    this._isServerMod = () => this.user.isAdmin || (this.user.effectiveLevel || 0) >= 50;
+    // user.isAdmin covers the Owner and every administrator, user.isOwner the
+    // one person the server belongs to.
+    // Nobody acts on someone of equal or higher rank. above is who that is
+    // (roleState in src/access.js), none for the Owner, null without a rank.
+    this._outranks = (userId) => Number(userId) !== this.user.id && !!this.user.above && !this.user.above.includes(Number(userId));
+    // In a DM each person has only their own messages to change.
+    const inDm = (code) => !!this.channels?.find(c => c.code === (code || this.currentChannel))?.is_dm;
+    this._canDeleteMessage = (authorId, code) => (Number(authorId) === this.user.id ? this._hasPermHere('delete_own_messages', code)
+      : !inDm(code) && (this._hasPermHere('delete_message', code) || (this._hasPermHere('delete_lower_messages', code) && this._outranks(authorId))));
+    // Changing what you wrote takes what writing there does (mayEditOwn in
+    // src/access.js).
+    this._canEditMessage = (own, code, inThread = false) => {
+      const ch = this.channels?.find(c => c.code === (code || this.currentChannel));
+      return own && this._hasPermHere('edit_own_messages', code) && (this.user.isAdmin || (inThread ? ch?.canReplyInThreads : ch?.canSend) !== false);
+    };
+    // The NSFW mark, and taking off an official one.
+    this._canMarkMessage = (own, code) => own || (!inDm(code) && this._hasPermHere('delete_message', code));
     this._hasPerm = (p) => this.user.isAdmin || (this.user.permissions || []).includes('*') || (this.user.permissions || []).includes(p);
     // Whether Settings should offer the Admin tab at all. One list, shared by
     // the tab switch, the admin panel container and the settings nav, so a
-    // permission added in one place cannot be missed in the others. (#5470:
-    // invite_users was in the nav but not in the tab gate, so holders saw an
-    // Admin tab that did nothing when clicked.)
+    // permission added in one place cannot be missed in the others.
+    // Not invite_users: a new server gives it to everyone, and the sidebar's
+    // Invite button opens the same window.
     // Mirrors the access table in _syncSettingsNav (app-admin.js): anyone who
     // can see at least one admin section must also be allowed onto the tab.
     // A bot's Bot Creators get the tab for the Bots page alone.
     this._hasAnyAdminSettingsAccess = () => this.user.isAdmin || !!this.user.botCreator || [
-      'manage_emojis', 'manage_stickers', 'manage_soundboard', 'manage_roles',
-      'manage_server', 'manage_webhooks', 'manage_bots', 'view_audit_log', 'invite_users',
-      'ban_user', 'kick_user', 'view_all_members', 'manage_badges'
+      'manage_emojis', 'manage_stickers', 'manage_soundboard', 'manage_roles', 'view_as_role',
+      'manage_server', 'manage_webhooks', 'manage_bots', 'view_audit_log',
+      'ban_user', 'view_all_members', 'manage_badges'
     ].some(p => this._hasPerm(p));
-    // Global-only variant: excludes permissions granted via a channel-scoped
-    // role assignment, for gating UI that always performs a server-wide
+    // Global-only variant: excludes permissions a single channel gives, for
+    // gating UI that always performs a server-wide
     // action (e.g. the sidebar "Create Channel" section always creates a
     // top-level channel, regardless of which channel is active). (#5433)
     this._hasGlobalPerm = (p) => this.user.isAdmin || (this.user.globalPermissions || []).includes('*') || (this.user.globalPermissions || []).includes(p);
+    // Who gets the member list: the same people as in get-all-members
+    // (src/socketHandlers/admin.js).
+    this._canListMembers = () => ['view_all_members', 'manage_access', 'ban_user'].some(this._hasGlobalPerm) || this._hasPerm('view_channel_members');
+    // Whether the menu of someone has anything to do to them, beyond what
+    // everyone gets there (_showUserContextMenu in app-context.js).
+    this._canActOn = (userId) => this._outranks(userId) && (['mute_user', 'ban_user', 'promote_user'].some(this._hasPerm)
+      || this._canManageBadges() || this._canRemoveFromChannel(this.channels?.find(c => c.code === this.currentChannel)));
+    // What works in one channel, the open one unless told otherwise: its own
+    // answer where it has one (channelList.js), what works everywhere if not.
+    this._hasPermHere = (p, code) => this.user.isAdmin
+      || (this.channels?.find(c => c.code === (code || this.currentChannel))?.access?.[p] ?? this._hasGlobalPerm(p));
 
     this.customEmojis = []; // [{name, url}], loaded from server
     // Bundled image emoji shipped with Haven (rendered like custom emoji but
@@ -475,11 +504,14 @@ class HavenApp {
     this._setupExtensionUpdates();
     this._setupDiscordImport();
     this._setupServerTemplates();
+    this._initLeftChannels();
     this._setupAuditLog();
     this._setupMessageLogs();
     this._setupBlockedNames();
     this._initRoleManagement();
-    this._initPermMatrix();
+    this._initRoleMenu();
+    this._initViewAs();
+    this._initChannelPermissions();
     this._initServerBranding();
     this._setupResizableSidebars();
     this.modMode = typeof ModMode === 'function' ? new ModMode() : null;
@@ -579,9 +611,7 @@ class HavenApp {
     if (this.user.isAdmin || this._hasPerm('manage_roles') || this._hasPerm('manage_server')) {
       document.getElementById('admin-mod-panel').style.display = 'block';
     }
-    if (this.user.isAdmin || this._hasGlobalPerm('invite_users') || this._hasPerm('manage_server')) {
-      document.getElementById('sidebar-invite-panel').style.display = 'block';
-    }
+    this._syncInviteButton();
     const organizeBtn = document.getElementById('organize-channels-btn');
     if (organizeBtn) organizeBtn.style.display = '';
 
@@ -703,7 +733,12 @@ Object.assign(HavenApp.prototype,
   StatusMethods,
   DiscordImportMethods,
   RoleMethods,
-  RoleAssignMethods,
+  RoleMenuMethods,
+  RoleDragMethods,
+  ChannelPermissionMethods,
+  RolePickerMethods,
+  ViewAsMethods,
+  LeftChannelMethods,
   ModerationMethods,
   MessageLogMethods,
   PlatformMethods,
@@ -716,7 +751,6 @@ Object.assign(HavenApp.prototype,
   ForumPictureVoteMethods,
   CalendarMethods,
   RoleToolMethods,
-  PermMatrixMethods,
   CallMethods,
   ScalingMethods,
   GroupMethods,
@@ -729,6 +763,7 @@ Object.assign(HavenApp.prototype,
   BotAccountMethods,
   MessageGroupingMethods,
   ModCaseMethods,
+  BanLengthMethods,
   ServerMuteMethods,
   DmPinMethods,
   DmSortMethods,
@@ -743,7 +778,6 @@ Object.assign(HavenApp.prototype,
   TypingMethods,
   MessageNsfwMethods,
   MediaPlaybackMethods,
-  PermDraftMethods,
   ThreadScrollMethods,
   MoveToThreadMethods,
   MovePickerMethods,

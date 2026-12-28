@@ -1,5 +1,5 @@
 /**
- * Role templates, role-gated channels, per-role upload caps, channel
+ * Role templates, channels only some roles see, per-role upload caps, channel
  * templates and self-assign role menus.
  *
  * Needs a running Haven server. Boots one on a scratch port and data dir:
@@ -103,7 +103,7 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
 
   // A channel everyone is in, so the gate is the only thing between bob and it.
   let list = next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'gated'));
-  A.emit('create-channel', { name: 'gated', addAllMembers: true });
+  A.emit('create-channel', { name: 'gated' });
   let channels = await list;
   assert.ok(channels, 'gated channel created');
   const gated = channels.find((c) => c.name === 'gated').code;
@@ -120,44 +120,32 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
     assert.strictEqual(roles.find((r) => r.id === alpha.roleId).max_upload_mb, null);
   });
 
-  await t.test('a gate needing ALL roles hides the channel until every role is held', async () => {
+  await t.test('required roles hide the channel until one of them is held', async () => {
     let chs = await channelsOf(B);
-    assert.ok(chs.some((c) => c.code === gated), 'bob sees the channel before the gate');
+    assert.ok(chs.some((c) => c.code === gated), 'bob sees the channel before');
 
-    const res = await ask(A, 'set-channel-role-gate', { code: gated, mode: 'all', roles: [alpha.roleId, beta.roleId] });
-    assert.deepStrictEqual(res.roleGate, { mode: 'all', roles: [alpha.roleId, beta.roleId] });
+    const res = await ask(A, 'set-channel-permissions', { channelId: chs.find((c) => c.code === gated).id,
+      changes: [{ permission: 'see_channel', allowed: false }, ...[alpha, beta].map(({ roleId }) => ({ roleId, permission: 'see_channel', allowed: true }))] });
+    assert.ok(res.success, JSON.stringify(res));
     await wait(300);
 
     chs = await channelsOf(B);
     assert.ok(!chs.some((c) => c.code === gated), 'bob loses the channel with no roles');
     const h = await history(B, gated);
-    assert.ok(h.error && /role/i.test(h.error), `history refused: ${h.error}`);
+    assert.ok(h.error, 'history refused');
 
     await ask(A, 'assign-role', { userId: bob.user.id, roleId: alpha.roleId });
     await wait(300);
     chs = await channelsOf(B);
-    assert.ok(!chs.some((c) => c.code === gated), 'one of two roles is not enough for ALL');
+    const opened = chs.find((c) => c.code === gated);
+    assert.ok(opened, 'one of the roles opens it');
+    assert.ok((await history(B, gated)).history, 'history loads again');
 
-    await ask(A, 'assign-role', { userId: bob.user.id, roleId: beta.roleId });
+    await ask(A, 'revoke-role', { userId: bob.user.id, roleId: alpha.roleId });
     await wait(300);
-    chs = await channelsOf(B);
-    assert.ok(chs.some((c) => c.code === gated), 'both roles open the channel');
-    const ok = await history(B, gated);
-    assert.ok(ok.history, 'history loads once the gate passes');
-
-    const adminChs = await channelsOf(A);
-    assert.ok(adminChs.some((c) => c.code === gated), 'admins are never gated');
-  });
-
-  await t.test('ANY mode opens the channel with one of the roles', async () => {
-    await ask(A, 'revoke-role', { userId: bob.user.id, roleId: beta.roleId });
-    await ask(A, 'set-channel-role-gate', { code: gated, mode: 'any', roles: [alpha.roleId, beta.roleId] });
-    await wait(300);
-    const chs = await channelsOf(B);
-    assert.ok(chs.some((c) => c.code === gated), 'alpha alone is enough for ANY');
-    const gate = JSON.parse(chs.find((c) => c.code === gated).role_gate);
-    assert.strictEqual(gate.mode, 'any');
-    await ask(A, 'assign-role', { userId: bob.user.id, roleId: beta.roleId });
+    assert.ok(!(await channelsOf(B)).some((c) => c.code === gated), 'and losing it closes it');
+    assert.ok((await channelsOf(A)).some((c) => c.code === gated), 'admins are never kept out');
+    for (const roleId of [alpha.roleId, beta.roleId]) await ask(A, 'assign-role', { userId: bob.user.id, roleId });
     await wait(200);
   });
 
@@ -171,12 +159,12 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
     assert.ok(!names.includes('cara'), 'cara lacks them and is not listed, though she is online and a member');
   });
 
-  await t.test('deleting a role drops it from every gate', async () => {
+  await t.test('deleting a role takes its lines off every channel', async () => {
     await ask(A, 'delete-role', { roleId: alpha.roleId });
     await wait(300);
     const chs = await channelsOf(A);
-    const gate = JSON.parse(chs.find((c) => c.code === gated).role_gate);
-    assert.deepStrictEqual(gate.roles, [beta.roleId]);
+    const { lines } = await ask(A, 'get-channel-permissions', { channelId: chs.find((c) => c.code === gated).id });
+    assert.deepStrictEqual(lines.filter((l) => l.roleId).map((l) => l.roleId), [beta.roleId]);
   });
 
   await t.test('the upload cap is the server setting, raised by a role', async () => {
@@ -213,7 +201,7 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
 
   await t.test('a role menu hands out roles by click and by reaction', async () => {
     const made = next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'general'));
-    A.emit('create-channel', { name: 'general', addAllMembers: true });
+    A.emit('create-channel', { name: 'general' });
     const chs = await made;
     const general = chs.find((c) => c.name === 'general').code;
     await wait(300);
@@ -255,7 +243,7 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
 
   await t.test('channel templates send the rest of the setup with the name', async () => {
     const list2 = next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'news' && c.read_only === 1));
-    A.emit('create-channel', { name: 'news', addAllMembers: true, readOnly: true, announcement: true, topic: 'Read me first', slowMode: 15 });
+    A.emit('create-channel', { name: 'news', readOnly: true, announcement: true, topic: 'Read me first', slowMode: 15 });
     const chs = await list2;
     assert.ok(chs, 'the news channel came back read-only');
     const news = chs.find((c) => c.name === 'news');

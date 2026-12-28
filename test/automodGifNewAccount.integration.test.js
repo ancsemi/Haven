@@ -11,6 +11,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3505, 'automod-gif');
 
@@ -28,7 +29,7 @@ test('a new account can send GIFs but not other links', async () => {
   const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'chat'));
   A.emit('create-channel', { name: 'chat' });
   const chat = (await made).find((c) => c.name === 'chat');
-  B.emit('join-channel', { code: chat.code });
+  joinChannel(A, B, chat.code);
   await wait(300);
   B.emit('enter-channel', { code: chat.code });
   await wait(200);

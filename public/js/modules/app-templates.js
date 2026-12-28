@@ -5,7 +5,7 @@ export default {
     if (!box || !applyBtn) return;
     const tk = (k, v) => t(`settings.admin.template.${k}`, v);
     const auth = () => ({ Authorization: `Bearer ${localStorage.getItem('haven_token') || ''}` });
-    const opts = () => ({ mode: $('template-mode').value === 'replace' ? 'replace' : 'merge', posts: $('template-opt-posts').checked, webhooks: $('template-opt-webhooks').checked, joinMembers: $('template-opt-join').checked });
+    const opts = () => ({ mode: $('template-mode').value === 'replace' ? 'replace' : 'merge', posts: $('template-opt-posts').checked, webhooks: $('template-opt-webhooks').checked });
     const call = async (url, body) => {
       const res = await fetch(url, { method: 'POST', headers: { ...auth(), ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) }, body: body instanceof FormData ? body : JSON.stringify(body) });
       const data = await res.json().catch(() => ({}));
@@ -49,7 +49,7 @@ export default {
         await plan();
       } catch (err) { show(this._templateErrorHtml(err)); }
     });
-    ['template-mode', 'template-opt-posts', 'template-opt-webhooks', 'template-opt-join'].forEach((id) => $(id)?.addEventListener('change', () => pending && plan()));
+    ['template-mode', 'template-opt-posts', 'template-opt-webhooks'].forEach((id) => $(id)?.addEventListener('change', () => pending && plan()));
     applyBtn.addEventListener('click', async () => {
       if (!pending || !(await this._showConfirmModal(tk('title'), tk('confirm')))) return;
       applyBtn.disabled = true;

@@ -55,10 +55,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (!socket.currentChannel) return null;
     const channel = await profile.profileChannel(driver, socket.currentChannel);
     if (!channel) return null;
-    const { id, isAdmin } = socket.user;
-    const member = await driver.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, id);
-    if (!member && (!isAdmin || channel.is_dm)) return null;
-    return isAdmin || await permissions.roleGateAllows(id, channel) ? channel : null;
+    return await permissions.openRefusal(socket.user, channel.id) ? null : channel;
   }
 
   // The app reads the user-profile event; a bot may pass a callback too and
@@ -77,7 +74,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
         const chain = await permissions.getChannelRoleChain(channel.id);
         if (chain.length) profile.mergeProfileRoles(roles, await profile.profileChannelRoles(driver, row.id, chain));
       }
-      const seesHidden = socket.user.isAdmin || await permissions.userHasPermission(socket.user.id, 'manage_roles');
+      const seesHidden = await permissions.userHasPermission(socket.user.id, 'manage_roles');
       const online = [...io.sockets.sockets.values()].some(s => s.user && s.user.id === row.id);
       const card = profile.profileCard(row, socket.user.id, online);
 
@@ -129,9 +126,9 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     // (#5482) A moderator-set display name holds. Otherwise the whole
     // Manage Display Names permission is decorative: the moderated user
     // renames themselves straight back and nothing has been moderated.
-    // Cleared when a moderator resets them to their username. Admins are
+    // Cleared when a moderator resets them to their username. The Owner is
     // never locked, so nobody can end up permanently stuck with a name.
-    if (!user.isAdmin && row.display_name_locked) {
+    if (!user.isOwner && row.display_name_locked) {
       return refuse('A moderator set your display name, so you cannot change it yourself');
     }
     // The charset still rules out dots, so a display name cannot carry a

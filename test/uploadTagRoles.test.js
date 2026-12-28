@@ -13,6 +13,7 @@ const Database = require('better-sqlite3');
 const tags = require('../src/uploadTags');
 const { tagAccess, canUseTag, setTagRole } = require('../src/uploadTagRoles');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 function makeDb() {
   const db = new Database(':memory:');
@@ -133,7 +134,7 @@ test('the server offers and applies a limited tag only to its role holders', asy
   const list = h.next(A, 'channels-list', (c) => Array.isArray(c) && c.some((x) => x.name === 'art'));
   A.emit('create-channel', { name: 'art' });
   const code = (await list).find((c) => c.name === 'art').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
 
   const made = await h.ask(A, 'admin-create-tag', { name: 'NSFW' });

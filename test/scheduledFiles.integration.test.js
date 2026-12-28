@@ -13,6 +13,7 @@ const assert = require('node:assert');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
+const joinChannel = require('./joinChannel');
 
 const h = createHarness(3510, 'scheduled-files');
 test.before(() => h.start());
@@ -30,7 +31,7 @@ test('a scheduled message carries files, within the channel rules', async (t) =>
   const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === 'later'));
   A.emit('create-channel', { name: 'later' });
   const code = (await made).find((c) => c.name === 'later').code;
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(300);
 
   db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('max_message_chars', '20')").run();

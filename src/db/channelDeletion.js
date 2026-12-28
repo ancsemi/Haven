@@ -1,11 +1,14 @@
 'use strict';
 
 const protectedMessages = require('../protectedMessages');
+const { ownList } = require('../accessLists');
 const { transactionSteps, serializableSteps } = require('./transactionSteps');
 
 // The parent link is ON DELETE SET NULL. Manual parent deletion calls this
-// for each direct child first. Expiry and empty voice rooms delete only themselves.
+// for each direct child first. Expiry and empty voice rooms delete only
+// themselves, and their sub-channels keep the permissions they went by.
 function* deleteChannelRows(tx, id) {
+  for (const sub of yield tx.prepare('SELECT id FROM channels WHERE parent_channel_id = ? AND access_synced = 1').all(id)) yield* ownList(tx, sub.id);
   yield tx.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)').run(id);
   yield tx.prepare('DELETE FROM pinned_messages WHERE channel_id = ?').run(id);
   yield tx.prepare('DELETE FROM messages WHERE channel_id = ?').run(id);
@@ -46,7 +49,7 @@ async function sweepPostgres(db, notify, audienceForRoom) {
     // Recheck under lock before touching messages or scheduling another expiry.
     try {
       const result = await serializableSteps(db, function* (tx) {
-        const channel = yield tx.prepare(`SELECT id, code, role_gate, is_dm, auto_delete_mode, auto_delete_interval_hours
+        const channel = yield tx.prepare(`SELECT id, code, is_dm, auto_delete_mode, auto_delete_interval_hours
           FROM channels WHERE id = ? AND ${due} FOR UPDATE`).get(id);
         if (channel) return yield* expire(tx, channel, audienceForRoom);
       });

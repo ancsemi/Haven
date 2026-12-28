@@ -5,7 +5,6 @@
 
 const { countAsync } = require('../forumUnread');
 const { deliverSteps } = require('../db/transactionSteps');
-const { messageChannelMember } = require('../db/messageManagement');
 const { topicChannel, muteTopic, unmuteTopic } = require('../db/forums');
 const createPermissions = require('./asyncPermissions');
 
@@ -13,13 +12,12 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const { io, db } = ctx;
   const pg = db.kind === 'postgres';
 
-  // A member whose role no longer opens a gated forum is out of it too.
+  // A member who may no longer see the forum is out of it too.
   // Any error denies.
   function* isMember(tx, channel) {
     if (socket.user.isAdmin) return true;
     try {
-      if (!(yield messageChannelMember(tx, channel.id, socket.user.id))) return false;
-      return !!(yield (pg ? createPermissions(tx) : ctx).roleGateAllows(socket.user.id, channel));
+      return !(yield (pg ? createPermissions(tx) : ctx).memberRefusal(socket.user, channel.id));
     } catch (err) {
       console.warn('[forum-unread] access check failed:', err.code || err.message);
       return false;
@@ -42,7 +40,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   on('get-forum-unread', data => {
     if (!socket.user || !data || typeof data.code !== 'string') return;
     return deliverSteps(db, function* (tx) {
-      const channel = yield tx.prepare('SELECT id, code, is_forum, role_gate FROM channels WHERE code = ?').get(data.code.trim());
+      const channel = yield tx.prepare('SELECT id, code, is_forum FROM channels WHERE code = ?').get(data.code.trim());
       if (!channel || !channel.is_forum || !(yield* isMember(tx, channel))) return;
       return () => sendCount(channel);
     }, err => console.warn('[forum-unread] lookup failed:', err.code || err.message));

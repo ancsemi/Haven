@@ -238,7 +238,6 @@ Select major areas through `data-haven-region`:
 | `navigation-sidebar` | Channels and direct-message sidebar |
 | `account` | Current account identity and account actions |
 | `sidebar-content` | Reorderable sidebar content |
-| `join-channel` | Join-channel section |
 | `create-channel` | Create-channel section |
 | `channels` | Channel list section |
 | `direct-messages` | Direct-message list section |

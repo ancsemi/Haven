@@ -199,12 +199,7 @@ _renderUserItem(u, scoreLookup) {
   // DM + gear. The gear opens the same unified menu as right-click (mod actions
   // sit behind a divider there); it stays visible so touch and keyboard users
   // still have a discoverable way in.
-  const canModThis = (this.user.isAdmin || this._canModerate()) && u.id !== this.user.id;
-  const canPromote = this._hasPerm('promote_user') && u.id !== this.user.id;
-  // A moderator whose role grants ban_user but who sits below the level-25
-  // _canModerate() threshold still needs the gear to appear. (v3.43.0)
-  const canBanThis = this._hasPerm('ban_user') && u.id !== this.user.id;
-  const hasGear = canModThis || canPromote || canBanThis;
+  const hasGear = this._canActOn(u.id);
   const gearBtn = hasGear
     ? `<button class="user-action-btn user-gear-btn" data-uid="${u.id}" data-uname="${this._escapeHtml(u.username)}" title="${t('users.more_actions')}">⚙️</button>`
     : '';
@@ -827,6 +822,13 @@ _profilePastNamesHtml(names) {
   return names?.length ? `<details class="profile-past-names"><summary class="profile-popup-section-label">${t('users.previously_known_as')}</summary><ul>${names.map(n => `<li dir="auto">${this._escapeHtml(n)}</li>`).join('')}</ul></details>` : '';
 },
 
+_profileRolePill(r) {
+  const icon = r.icon ? `<img class="role-icon" src="${this._escapeHtml(r.icon)}" alt="">` : `<span class="profile-role-dot" style="background:${this._roleFill(r, 'var(--text-muted)')}"></span>`;
+  // Shown only to role managers, dimmed, when the role is off for profiles (#5822).
+  const hidden = r.hiddenOnProfile ? ` profile-popup-role-hidden" title="${this._escapeHtml(t('settings.admin.role_form.hidden_on_profile_title'))}` : '';
+  return `<span class="profile-popup-role${hidden}" data-role-id="${r.id}" style="border-color:${this._safeColor(r.color, 'var(--border-light)')}; color:${this._safeColor(r.color, 'var(--text-secondary)')}">${icon}${this._roleNameHtml(r, r.name)}</span>`;
+},
+
 _showProfilePopup(profile) {
   // If this was a hover-triggered popup but the mouse already left, abort
   if (this._isHoverPopup && !this._hoverTarget) return;
@@ -855,12 +857,7 @@ _showProfilePopup(profile) {
 
   // Roles
   const rolesHtml = (profile.roles && profile.roles.length > 0)
-    ? profile.roles.map(r => {
-        const rIcon = r.icon ? `<img class="role-icon" src="${this._escapeHtml(r.icon)}" alt="">` : `<span class="profile-role-dot" style="background:${this._roleFill(r, 'var(--text-muted)')}"></span>`;
-        // Shown only to role managers, dimmed, when the role is off for profiles (#5822).
-        const hidden = r.hiddenOnProfile ? ` profile-popup-role-hidden" title="${this._escapeHtml(t('settings.admin.role_form.hidden_on_profile_title'))}` : '';
-        return `<span class="profile-popup-role${hidden}" style="border-color:${this._safeColor(r.color, 'var(--border-light)')}; color:${this._safeColor(r.color, 'var(--text-secondary)')}">${rIcon}${this._roleNameHtml(r, r.name)}</span>`;
-      }).join('')
+    ? profile.roles.map(r => this._profileRolePill(r)).join('')
     : '';
 
   // Status text badge
@@ -883,10 +880,7 @@ _showProfilePopup(profile) {
 
   // Action buttons. Nickname lives in the unified menu; the gear opens that
   // menu for anyone with mod powers over this user.
-  const canMod = this.user.isAdmin || this._canModerate();
-  const canPromote = this._hasPerm('promote_user');
-  const canBan = this.user.isAdmin || this._hasPerm('ban_user');
-  const gearVisible = !isSelf && (canMod || canPromote || canBan || this._canManageBadges());
+  const gearVisible = this._canActOn(profile.id);
   const gearBtnHtml = gearVisible
     ? `<button class="profile-popup-action-btn profile-gear-btn" title="${this._escapeHtml(t('users.more_actions'))}">⚙️ ${t('users.more_actions')}</button>`
     : '';
@@ -918,7 +912,7 @@ _showProfilePopup(profile) {
       ${this._profileLinksHtml(profile.profileLinks)}
       <div class="profile-popup-divider"></div>
       <div id="profile-popup-activity-slot">${this._profileActivityHtml(profile.activity)}</div>
-      ${rolesHtml ? `<div class="profile-popup-section-label">${t('users.profile_roles_label')}</div><div class="profile-popup-roles">${rolesHtml}</div>` : ''}
+      <div class="profile-popup-section-label profile-roles-section"${rolesHtml ? '' : ' hidden'}>${t('users.profile_roles_label')}</div><div class="profile-popup-roles profile-roles-section"${rolesHtml ? '' : ' hidden'}>${rolesHtml}</div>
       ${this._badgeRowHtml(profile)}
       ${joinDate ? `<div class="profile-popup-section-label">${t('users.member_since_label')}</div><div class="profile-popup-join-date">${joinDate}${birthdayHtml}</div>` : ''}
       <div class="profile-popup-actions">${actionsHtml}</div>
@@ -934,6 +928,8 @@ _showProfilePopup(profile) {
 
   // Hover mode: translucent, non-interactive preview (pointer-events:none via CSS)
   if (this._isHoverPopup) popup.classList.add('profile-popup-hover');
+  popup._addEditRoles = () => this._addEditRoles(popup, profile);
+  if (!this._isHoverPopup) popup._addEditRoles();
 
   document.body.appendChild(popup);
 
@@ -1087,6 +1083,7 @@ _promoteHoverPopup(popup) {
   popup.offsetHeight; // force reflow
   popup.style.animation = '';
   this._bindProfilePopupOutsideClose(popup);
+  popup._addEditRoles?.();
   if (popup.dataset.birthday) this._rainBirthdayConfetti(popup);
 },
 
@@ -1124,6 +1121,7 @@ _positionProfilePopup(popup) {
 },
 
 _closeProfilePopup() {
+  document.getElementById('rm-picker')?._close();
   clearInterval(this._activityProgressTimer);
   this._openProfileUserId = null;
   const existing = document.getElementById('profile-popup');
@@ -1351,14 +1349,15 @@ _watchStream(userId) {
   this._showToast?.(t('voice.requesting_stream'), 'info');
 },
 
-_showVoiceUserMenu(anchorEl, userId, username) {
+// code is the call they are in, which need not be yours.
+_showVoiceUserMenu(anchorEl, userId, username, code = this.voice?.currentChannel) {
   this._closeVoiceUserMenu();
 
   const savedVol = this._getVoiceVolume(userId);
   const isMuted = savedVol === 0;
   const isDeafened = this.voice ? this.voice.isUserDeafened(userId) : false;
-  // Show voice kick for admins and mods with kick_user permission
-  const canKick = this._hasPerm('kick_user');
+  const call = this.channels?.find(c => c.code === code);
+  const canRemove = !!call && this._outranks(userId) && (call.is_dm ? this._canRemoveFromChannel(call) : this._hasPermHere('remove_from_voice', code));
   // Check if user is streaming and has a hidden tile we can restore
   const streams = this._streamInfo || [];
   const isStreaming = streams.some(s => s.sharerId === userId)
@@ -1382,7 +1381,7 @@ _showVoiceUserMenu(anchorEl, userId, username) {
       ${canWatchStream ? `<button class="voice-user-menu-action" data-action="watch-stream">🖥 ${t('users.voice_menu.watch_stream')}</button>` : ''}
       <button class="voice-user-menu-action" data-action="mute-user">${isMuted ? `🔊 ${t('users.voice_menu.unmute')}` : `🔇 ${t('users.voice_menu.mute')}`}</button>
       <button class="voice-user-menu-action ${isDeafened ? 'active' : ''}" data-action="deafen-user">${isDeafened ? `🔊 ${t('users.voice_menu.undeafen')}` : `🔇 ${t('users.voice_menu.deafen')}`}</button>
-      ${canKick ? `<button class="voice-user-menu-action danger" data-action="voice-kick" title="${t('users.voice_menu.voice_kick_title')}">🚪 ${t('users.voice_menu.voice_kick')}</button>` : ''}
+      ${canRemove ? `<button class="voice-user-menu-action danger" data-action="voice-kick">🚪 ${t('users.voice_menu.remove')}</button>` : ''}
     </div>
     <div class="voice-user-menu-hint">
       <small>${t('users.voice_menu.mute_hint')}</small><br>
@@ -1444,11 +1443,9 @@ _showVoiceUserMenu(anchorEl, userId, username) {
           }
         }
       } else if (btn.dataset.action === 'voice-kick') {
-        // Voice Kick: remove this user from voice (server enforces level check)
-        if (this.voice && this.voice.inVoice) {
-          this.socket.emit('voice-kick', { code: this.voice.currentChannel, userId });
-          this._closeVoiceUserMenu();
-        }
+        // Remove from Voice; the server checks the permission and the rank
+        this.socket.emit('voice-kick', { code, userId });
+        this._closeVoiceUserMenu();
       }
     });
   });
@@ -1513,7 +1510,7 @@ _showNicknameDialog(userId, currentUsername, currentDisplayName) {
   const displayName = currentDisplayName || currentUsername;
   // Members with Manage Display Names can flip this modal into editing the
   // target's real (server-wide) display name instead of a private nickname.
-  const canManageNames = userId !== this.user?.id && this._hasPerm('manage_display_names');
+  const canManageNames = this._outranks(userId) && this._hasPerm('manage_display_names');
   const dialog = document.createElement('div');
   dialog.className = 'modal-overlay';
   dialog.style.display = 'flex';

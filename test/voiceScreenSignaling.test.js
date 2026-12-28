@@ -75,6 +75,7 @@ function createRelayHarness() {
     io,
     db: { prepare: () => ({ get: () => ({ streams_enabled: 1 }) }) },
     state,
+    memberRefusal: () => null,
     userHasPermission: () => true,
     getUserEffectiveLevel: () => 0,
     getUserHighestRole: () => null,

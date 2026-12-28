@@ -399,8 +399,8 @@ _sortMediaItems(items) {
 _canBulkDeleteMedia() {
   if (!this.user) return false;
   if (this.user.isAdmin) return true;
-  if (this._hasPerm && this._hasPerm('delete_message')) return true;
-  if (this._hasPerm && this._hasPerm('delete_lower_messages')) return true;
+  if (this._hasPermHere?.('delete_message')) return true;
+  if (this._hasPermHere?.('delete_lower_messages')) return true;
   return false;
 },
 
@@ -632,7 +632,7 @@ _renderMediaGalleryTab(tab) {
 _canManageTags() {
   if (!this.user) return false;
   if (this.user.isAdmin) return true;
-  return !!(this._hasPerm && this._hasPerm('manage_tags'));
+  return !!(this._hasPermHere?.('manage_tags'));
 },
 
 // Keep only items carrying every selected filter tag (case-folded exact

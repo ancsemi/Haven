@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3438;
 const BASE = `http://localhost:${PORT}`;
@@ -84,7 +85,7 @@ test('votes on forum topics', async (t) => {
   A.emit('toggle-channel-permission', { code, permission: 'forum' });
   assert.ok(await list, 'forum mode on');
   A.emit('enter-channel', { code });
-  B.emit('join-channel', { code });
+  joinChannel(A, B, code);
   await wait(200);
   B.emit('enter-channel', { code });
   await wait(200);

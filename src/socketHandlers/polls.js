@@ -9,7 +9,7 @@ const { insertPoll, pollMessage, addPollVote, removePollVotes, pollVotes } = req
 const { pollRequest, pollVotesView, parsePoll } = require('../polls');
 const { deliverSteps, runAsync, inOrder } = require('../db/transactionSteps');
 const { getActiveMute, muteNotice } = require('../db/messagePosting');
-const { messageChannel, messageChannelMember } = require('../db/messageManagement');
+const { messageChannel } = require('../db/messageManagement');
 const createReadPositions = require('../db/readPositions');
 const createPermissions = require('./asyncPermissions');
 const { stripRoleMentions, utcStamp } = require('./helpers');
@@ -17,7 +17,7 @@ const { stripRoleMentions, utcStamp } = require('./helpers');
 // @everyone, @here and @Role ping only from people who may mention everyone;
 // for anyone else the text stays and the ping is stopped.
 function* pingSafeSteps(tx, permissions, user, channelId, text) {
-  if (!text.includes('@') || user.isAdmin || (yield permissions.userHasPermission(user.id, 'mention_everyone', channelId))) return text;
+  if (!text.includes('@') || (yield permissions.userHasPermission(user.id, 'mention_everyone', channelId))) return text;
   const roles = yield tx.prepare('SELECT name FROM roles').all();
   return stripRoleMentions(text.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
 }
@@ -55,7 +55,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
   // PostgreSQL a subscription can outlive the membership it came from.
   function* audience(tx, perms, channel) {
     if (!pg) return null;
-    return new Set((yield ctx.channelMembers(tx, channel, perms)).map(member => member.id));
+    return new Set((yield ctx.channelMembers(tx, channel)).map(member => member.id));
   }
   const inRoom = (code, memberIds) => [...(io.sockets.adapter.rooms.get(`channel:${code}`) || [])]
     .map(id => io.sockets.sockets.get(id))
@@ -66,9 +66,8 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
     if (ids.length) io.to(ids).emit(event, payload);
   }
 
-  function* mayUse(tx, perms, channel) {
-    if (!(yield messageChannelMember(tx, channel.id, socket.user.id))) return false;
-    return !!(socket.user.isAdmin || (yield perms.roleGateAllows(socket.user.id, channel)));
+  function* mayUse(perms, channel) {
+    return !(yield perms.memberRefusal(socket.user, channel.id));
   }
 
   on('create-poll', data => {
@@ -88,7 +87,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
       const perms = permissionsFor(tx);
       const channel = yield messageChannel(tx, code);
       if (!channel) return;
-      if (!(yield* mayUse(tx, perms, channel)) || (yield tx.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id))) {
+      if (!(yield* mayUse(perms, channel)) || (yield tx.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(user.id))) {
         return refuse('Not a member of this channel');
       }
       // A timeout locks this account through its commit, so holding the lock
@@ -101,7 +100,10 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
       if (channel.is_dm) return refuse('Polls are not available in direct messages');
       if (channel.text_enabled === 0) return refuse('Polls are not allowed when text is disabled');
       if (request.images && channel.media_enabled === 0 && !user.isAdmin) return refuse('Media uploads are disabled in this channel');
-      if (channel.read_only === 1 && !user.isAdmin && !(yield perms.userHasPermission(user.id, 'read_only_override', channel.id))) {
+      if (request.images && !(yield perms.userHasPermission(user.id, 'upload_files', channel.id))) {
+        return refuse('You can\'t post files in this channel');
+      }
+      if (!(yield perms.userHasPermission(user.id, 'send_messages', channel.id))) {
         return refuse('This channel is read-only');
       }
       if (yield checks.youngAccount(tx, perms, channel.id)) return;
@@ -137,7 +139,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
     });
   });
 
-  // In the channel the voter has open. Voting needs membership, the role gate
+  // In the channel the voter has open. Voting needs access to the channel
   // and no timeout, as reacting and forum votes do. Anything that is not a
   // vote on a poll here is dropped silently.
   function vote(event, voting) {
@@ -153,7 +155,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
         // writes lock in.
         const perms = permissionsFor(tx);
         const channel = yield messageChannel(tx, code);
-        if (!channel || !(yield* mayUse(tx, perms, channel))) return;
+        if (!channel || !(yield* mayUse(perms, channel))) return;
         const message = yield pollMessage(tx, channel.id, messageId);
         const poll = message?.poll_data ? parsePoll(message.poll_data) : null;
         if (!poll) return;

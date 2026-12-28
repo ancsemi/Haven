@@ -1,7 +1,7 @@
 // ── Auth Page Logic (with theme support + i18n) ───────────────────────────
 
 (async function () {
-  // Preserve invite param across login/register so vanity invite links work for new users
+  // Preserve invite param across login/register so invite links work for new users
   const _urlParams = new URLSearchParams(window.location.search);
   let _pendingInvite = _urlParams.get('invite') || sessionStorage.getItem('haven_pending_invite') || '';
   if (_pendingInvite) sessionStorage.setItem('haven_pending_invite', _pendingInvite);
@@ -41,8 +41,12 @@
   const _oidcError = _urlParams.get('oidc_error') || '';
   if (_oidcError) history.replaceState({}, '', window.location.pathname);
 
+  // Sent here because of a ban. Everyone else who is signed in goes on.
+  const _banned = _urlParams.get('banned') === '1' ? await window.HavenBanPage.arrive() : null;
+  if (_banned) history.replaceState({}, '', window.location.pathname);
+
   // If already logged in, redirect to app
-  if (!_oidcHandoff && localStorage.getItem('haven_token')) {
+  if (!_oidcHandoff && !_banned?.ban && !_banned?.error && localStorage.getItem('haven_token')) {
     window.location.href = _appUrl;
     return;
   }
@@ -120,7 +124,7 @@
   function applyLoginBranding(d) {
     const skipCss = new URLSearchParams(location.search).has('nocss');
     const logo = document.getElementById('auth-server-logo');
-    if (logo && d.login_logo) { logo.src = d.login_logo; logo.hidden = false; }
+    if (logo && d.login_logo) { logo.onerror = () => { logo.hidden = true; }; logo.src = d.login_logo; logo.hidden = false; }
     const msg = document.getElementById('auth-login-message');
     if (msg && d.login_message) { msg.textContent = d.login_message; msg.hidden = false; }
     if (d.login_background && /^\/uploads\//.test(d.login_background)) {
@@ -260,7 +264,7 @@
   const ssoForm = document.getElementById('sso-form');
   const totpForm = document.getElementById('totp-form');
   const forcedChangeForm = document.getElementById('forced-change-form');
-  const banAppealForm = document.getElementById('ban-appeal-form');
+  const banPage = document.getElementById('ban-page');
   const errorEl = document.getElementById('auth-error');
 
   // Pending TOTP challenge state (set after successful password auth)
@@ -269,9 +273,6 @@
   // Holds the temp-pw session token + the password the user typed (which
   // was the temp password). Cleared once the change-password flow completes.
   let _pendingForcedChange = null; // { token, user, originalPassword }
-  // Pending ban appeal (#5457): the credentials the user just proved with a
-  // successful password check, reused to authenticate the appeal submission.
-  let _pendingBanAppeal = null; // { username, password }
 
   function showTotpForm() {
     loginForm.style.display = 'none';
@@ -307,28 +308,15 @@
     hideError();
   }
 
-  // (#5457) Shown when login is rejected because the account is banned. The
-  // reason came back from the server only after the password was verified.
-  function showBanAppeal(username, password, reason) {
-    _pendingBanAppeal = { username, password };
-    loginForm.style.display = 'none';
-    registerForm.style.display = 'none';
-    if (ssoForm) ssoForm.style.display = 'none';
-    totpForm.style.display = 'none';
-    forcedChangeForm.style.display = 'none';
-    document.getElementById('recover-form').style.display = 'none';
-    banAppealForm.style.display = 'flex';
+  // (#5457) Shown when signing in is refused because the account is banned.
+  // What the server says about the ban only comes after the password.
+  function showBanPage(ban) {
+    document.querySelectorAll('.auth-container .auth-form:not(#ban-page-details)').forEach((form) => { form.style.display = 'none'; });
     document.querySelector('.auth-tabs').style.display = 'none';
-    const reasonEl = document.getElementById('ban-appeal-reason');
-    if (reasonEl) {
-      reasonEl.textContent = reason
-        ? `${t('auth.ban_appeal.reason_prefix')} ${reason}`
-        : t('auth.ban_appeal.no_reason');
-    }
-    document.getElementById('ban-appeal-text').value = '';
-    errorEl.style.color = '';
-    document.getElementById('ban-appeal-text').focus();
+    if (eulaNotice) eulaNotice.style.display = 'none';
+    banPage.style.display = 'flex';
     hideError();
+    window.HavenBanPage.show(ban);
   }
 
   // function to swap the active tab and form
@@ -342,6 +330,7 @@
     if (ssoForm) ssoForm.style.display = target === 'sso' ? 'flex' : 'none';
     totpForm.style.display = 'none';
     document.getElementById('recover-form').style.display = 'none';
+    document.getElementById('guest-form').style.display = 'none';
     // The age / ToS checkboxes are only for creating an account, so they show on
     // the register and SSO tabs and stay hidden on login (where the consent note
     // under the button covers re-affirmation). The guest flow re-shows them.
@@ -491,7 +480,7 @@
       if (!res.ok) {
         // ── Banned: offer an appeal instead of a dead-end error (#5457) ──
         if (data.banned) {
-          showBanAppeal(username, password, data.reason);
+          showBanPage(data);
           return;
         }
         return showError(data.error || t('auth.errors.login_failed'));
@@ -521,45 +510,15 @@
     }
   });
 
-  // ── Ban appeal submit (#5457) ─────────────────────────
-  banAppealForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    hideError();
-    if (!_pendingBanAppeal) return showError(t('auth.errors.session_expired'));
-    const appeal = document.getElementById('ban-appeal-text').value.trim();
-    if (!appeal) return showError(t('auth.ban_appeal.errors.empty'));
-    try {
-      const res = await fetch('/api/auth/ban-appeal', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: _pendingBanAppeal.username,
-          password: _pendingBanAppeal.password,
-          appeal
-        })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) return showError(data.error || t('auth.ban_appeal.errors.failed'));
-      _pendingBanAppeal = null;
-      document.getElementById('ban-appeal-text').value = '';
-      document.getElementById('ban-appeal-text').disabled = true;
-      showError(t('auth.ban_appeal.submitted'));
-      errorEl.style.color = 'var(--success, #2ecc71)';
-    } catch (err) {
-      showError(t('auth.errors.connection_error'));
+  window.HavenBanPage.setup({
+    onLeave() {
+      banPage.style.display = 'none';
+      document.querySelector('.auth-tabs').style.display = 'flex';
+      showTab('login');
     }
   });
-
-  document.getElementById('ban-appeal-back-btn').addEventListener('click', (e) => {
-    e.preventDefault();
-    _pendingBanAppeal = null;
-    banAppealForm.style.display = 'none';
-    document.getElementById('ban-appeal-text').disabled = false;
-    loginForm.style.display = 'flex';
-    document.querySelector('.auth-tabs').style.display = 'flex';
-    errorEl.style.color = '';
-    hideError();
-  });
+  if (_banned?.ban) showBanPage(_banned.ban);
+  else if (_banned?.error) showError(_banned.error);
 
   // ── TOTP verification ────────────────────────────────
   totpForm.addEventListener('submit', async (e) => {
@@ -934,6 +893,7 @@
 
       const ssoCaptchaToken = _captchaTokenFor('sso');
       if (ssoCaptchaToken === '') return showError(t('auth.errors.captcha_incomplete'));
+      const inviteCode = _inviteFor('sso');
 
       try {
         const res = await fetch('/api/auth/register', {
@@ -945,10 +905,7 @@
             eulaVersion: '2.0',
             ageVerified: true,
             ssoProfilePicture: profilePicUrl,
-            // (#5344) Reuse the same token field the standard form uses;
-            // when the server requires a token the user will have already
-            // typed it in the visible field.
-            registrationToken: (document.getElementById('reg-token')?.value || '').trim(),
+            inviteCode,
             captchaToken: ssoCaptchaToken || ''
           })
         });
@@ -961,9 +918,10 @@
             ssoUsernameInput.select();
             return showError(t('auth.sso.username_unavailable'));
           }
-          return showError(data.error || t('auth.errors.registration_failed'));
+          return showError(await _signUpRefused(res.status, data.error || t('auth.errors.registration_failed')));
         }
 
+        _forgetInvite();
         // Derive E2E wrapping key from password
         const e2eWrap = await deriveE2EWrappingKey(password);
         sessionStorage.setItem('haven_e2e_wrap', e2eWrap);
@@ -979,12 +937,11 @@
   }
 
   // ── Opt-in Turnstile CAPTCHA on registration ──────────
-  // Rendered only when the server reports it enabled. Two widgets: one for the
-  // standard register form, one for the SSO register step (both hit the same
-  // /register endpoint, which enforces the challenge server-side).
+  // Rendered only when the server reports it enabled, once in each form that
+  // makes an account: register, the SSO register step and Join as Guest. The
+  // server enforces the challenge.
   let _captchaSiteKey = '';
-  let _turnstileMain = null;
-  let _turnstileSso = null;
+  const _turnstile = { reg: null, sso: null, guest: null };
 
   function _loadTurnstileScript() {
     return new Promise((resolve, reject) => {
@@ -1005,15 +962,11 @@
     _captchaSiteKey = siteKey;
     try { await _loadTurnstileScript(); } catch { return; }
     if (!window.turnstile) return;
-    const mainBox = document.getElementById('reg-captcha');
-    if (mainBox && _turnstileMain === null) {
-      const g = document.getElementById('reg-captcha-group'); if (g) g.style.display = '';
-      _turnstileMain = window.turnstile.render(mainBox, { sitekey: siteKey, theme: 'auto' });
-    }
-    const ssoBox = document.getElementById('sso-captcha');
-    if (ssoBox && _turnstileSso === null) {
-      const g = document.getElementById('sso-captcha-group'); if (g) g.style.display = '';
-      _turnstileSso = window.turnstile.render(ssoBox, { sitekey: siteKey, theme: 'auto' });
+    for (const which of Object.keys(_turnstile)) {
+      const box = document.getElementById(`${which}-captcha`);
+      if (!box || _turnstile[which] !== null) continue;
+      document.getElementById(`${which}-captcha-group`).style.display = '';
+      _turnstile[which] = window.turnstile.render(box, { sitekey: siteKey, theme: 'auto' });
     }
   }
 
@@ -1022,33 +975,77 @@
   // token = solved (send it).
   function _captchaTokenFor(which) {
     if (!_captchaSiteKey || !window.turnstile) return null;
-    const id = which === 'sso' ? _turnstileSso : _turnstileMain;
+    const id = _turnstile[which];
     if (id === null || id === undefined) return null;
     return window.turnstile.getResponse(id) || '';
   }
   function _resetCaptcha(which) {
     if (!window.turnstile) return;
-    const id = which === 'sso' ? _turnstileSso : _turnstileMain;
+    const id = _turnstile[which];
     if (id !== null && id !== undefined) { try { window.turnstile.reset(id); } catch { /* widget already removed */ } }
   }
 
   // ── Register ──────────────────────────────────────────
-  // (#5344) If the server requires a registration token, reveal the
-  // token field. Best-effort fetch: if it fails we just leave the
-  // field hidden and the server will reject without the token.
-  // field is also hidden if an invite link is used and is allowed to override the token requirement.
+  // A server that only takes people with an invite link asks for it, unless
+  // they came by one, and one that takes nobody only has the login form. If the
+  // fetch fails all of it is offered, and the server says what is missing.
   // The optional profile picture shows with the server's size limit under it.
   let _regAvatarMaxMb = 0;
+  let _whoCanJoin = 'anyone';
+
+  // The link they came by, or what they pasted: the whole link or its code.
+  function _inviteFor(which) {
+    if (_pendingInvite) return _pendingInvite;
+    const typed = (document.getElementById(`${which}-invite`)?.value || '').trim();
+    const inLink = typed.match(/[?&]invite=([\w-]+)|\/invite\/([\w-]+)/);
+    return inLink ? inLink[1] || inLink[2] : typed;
+  }
+  // It let them in, so there is nothing left for the app to do with it.
+  function _forgetInvite() {
+    sessionStorage.removeItem('haven_pending_invite');
+    _pendingInvite = '';
+    _appUrl = _buildAppUrl();
+  }
+  const _isInviteError = (error) => /invite link/i.test(error || '');
+  // The link lets nobody in. It goes, so they can try again with another one,
+  // or without on a server that takes anyone. Nothing they typed is lost.
+  async function _dropInvite(error) {
+    const had = !!_pendingInvite;
+    _forgetInvite();
+    const url = new URL(window.location.href);
+    url.searchParams.delete('invite');
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    await _initRegistrationForm();
+    return had && _whoCanJoin === 'anyone' ? `${error} ${t('auth.errors.link_not_needed')}` : error;
+  }
+
+  // What to tell someone the server refused. The page follows what it takes now.
+  async function _signUpRefused(status, error) {
+    if (_isInviteError(error)) return _dropInvite(error);
+    if (status === 403) await _initRegistrationForm();
+    return error;
+  }
+  // Nobody can join: every form for a new account goes, with the tabs.
+  function _closeSignUp(closed) {
+    document.querySelector('.auth-container').classList.toggle('sign-up-closed', closed);
+    if (!closed) return;
+    if ([registerForm, ssoForm, document.getElementById('guest-form')].some(form => form.offsetParent)) showTab('login');
+    if (!_pendingInvite) return;
+    _forgetInvite();
+    showError(t('auth.errors.sign_up_closed'));
+  }
+
   async function _initRegistrationForm() {
     try {
-      const r = await fetch('/api/auth/registration-info');
+      const r = await fetch('/api/auth/registration-info', { signal: AbortSignal.timeout(5000) });
       if (!r.ok) return;
       const info = await r.json();
-      if (info && info.requiresToken && (!_pendingInvite || !info.invitesBypassToken)) {
-        const grp = document.getElementById('reg-token-group');
-        const inp = document.getElementById('reg-token');
-        if (grp) grp.style.display = '';
-        if (inp) inp.required = true;
+      _whoCanJoin = info?.whoCanJoin || 'anyone';
+      _closeSignUp(_whoCanJoin === 'nobody');
+      for (const which of ['reg', 'sso', 'guest']) {
+        const ask = _whoCanJoin === 'link' && !_pendingInvite;
+        document.getElementById(`${which}-invite-group`).style.display = ask ? '' : 'none';
+        document.getElementById(`${which}-invite`).required = ask;
       }
       if (info && info.captchaEnabled && info.turnstileSiteKey) {
         _initRegistrationCaptcha(info.turnstileSiteKey);
@@ -1059,6 +1056,7 @@
         document.getElementById('reg-avatar-group').style.display = '';
       }
     } catch (err) { console.warn('[Auth] could not load registration info', err); }
+    finally { document.querySelector('.auth-container').classList.remove('auth-loading'); }
   }
   _initRegistrationForm();
 
@@ -1070,8 +1068,7 @@
     const username = document.getElementById('reg-username').value.trim();
     const password = document.getElementById('reg-password').value;
     const confirm = document.getElementById('reg-confirm').value;
-    const tokenInput = document.getElementById('reg-token');
-    const registrationToken = tokenInput ? tokenInput.value.trim() : '';
+    const inviteCode = _inviteFor('reg');
 
     if (!username || !password || !confirm) return showError(t('auth.errors.fill_all_fields'));
     if (password !== confirm) return showError(t('auth.errors.passwords_no_match'));
@@ -1085,40 +1082,24 @@
       if (avatarFile.size > _regAvatarMaxMb * 1024 * 1024) return showError(t('toasts.image_too_large', { max: _regAvatarMaxMb }));
     }
 
-    const captchaToken = _captchaTokenFor('main');
+    const captchaToken = _captchaTokenFor('reg');
     if (captchaToken === '') return showError(t('auth.errors.captcha_incomplete'));
 
     try {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password, eulaVersion: '2.0', ageVerified: true, registrationToken, inviteCode: _pendingInvite, captchaToken: captchaToken || ''})
+        body: JSON.stringify({ username, password, eulaVersion: '2.0', ageVerified: true, inviteCode, captchaToken: captchaToken || ''})
       });
 
       const data = await res.json();
       if (!res.ok) {
-        _resetCaptcha('main');
+        _resetCaptcha('reg');
 
-        const error = data.error || t('auth.errors.registration_failed');
-
-        // if registration error is due to an invalid invite link, display the invite error and show the registration key field if required.
-        // This allows the user to attempt registration again, with the registration code, or a new invitation link.
-        if (error.toLowerCase().includes('invite link')) {
-          sessionStorage.removeItem('haven_pending_invite');
-          _pendingInvite = '';
-
-          const url = new URL(window.location.href);
-          url.searchParams.delete('invite');
-          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-          _appUrl = _buildAppUrl();
-
-          await _initRegistrationForm();
-        }
-
-        showError(error);
-        return;
+        return showError(await _signUpRefused(res.status, data.error || t('auth.errors.registration_failed')));
       }
 
+      _forgetInvite();
       // Derive E2E wrapping key from password (client-side only, never sent to server)
       const e2eWrap = await deriveE2EWrappingKey(password);
       sessionStorage.setItem('haven_e2e_wrap', e2eWrap);
@@ -1211,14 +1192,20 @@
       if (!checkEula()) return;
       const username = document.getElementById('guest-username').value.trim();
       if (!username) return showError(t('auth.guest.errors.empty'));
+      const captchaToken = _captchaTokenFor('guest');
+      if (captchaToken === '') return showError(t('auth.errors.captcha_incomplete'));
       try {
         const res = await fetch('/api/auth/guest-login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, eulaVersion: '2.0', ageVerified: true })
+          body: JSON.stringify({ username, eulaVersion: '2.0', ageVerified: true, inviteCode: _inviteFor('guest'), captchaToken: captchaToken || '' })
         });
         const data = await res.json();
-        if (!res.ok) return showError(data.error || t('auth.guest.errors.failed'));
+        if (!res.ok) {
+          _resetCaptcha('guest');
+          return showError(await _signUpRefused(res.status, data.error || t('auth.guest.errors.failed')));
+        }
+        _forgetInvite();
         // Guests have no password, so no E2E wrap key. DM tab is hidden
         // for them on the app side.
         localStorage.setItem('haven_token', data.token);
@@ -1244,8 +1231,10 @@
   const OIDC_ERRORS = {
     cancelled: 'auth.oidc.errors.cancelled',
     disabled: 'auth.oidc.errors.disabled',
+    closed: 'auth.oidc.errors.closed',
     no_account: 'auth.oidc.errors.no_account',
-    banned: 'auth.oidc.errors.banned',
+    ip_banned: 'auth.oidc.errors.ip_banned',
+    name_blocked: 'auth.oidc.errors.name_blocked',
     expired: 'auth.oidc.errors.expired',
     provider_unreachable: 'auth.oidc.errors.provider_unreachable',
   };

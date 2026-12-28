@@ -42,6 +42,16 @@ _listenChannelsAndMessages() {
     // saw when the DM had been deleted from the pop-out DM window.
     const openPiPCode = this._activeDMPip;
     this.channels = channels.map(c => c.is_group ? { ...c, dm_target: null } : c);
+    // A channel gives them something they had nowhere, and who they may use it
+    // on comes with it.
+    if (this.channels.some(c => Object.entries(c.access || {}).some(([perm, on]) => on && !this._hasPerm(perm)))) {
+      this.socket.emit('get-role-state', {}, (now) => {
+        if (!now?.permissions) return;
+        Object.assign(this.user, { permissions: now.permissions, above: now.above });
+        this._applyReactionLock();
+        if (this._lastOnlineUsers) this._renderOnlineUsers(this._lastOnlineUsers);
+      });
+    }
     // A DM that is gone from the fresh list must not stay open in the pop-out.
     if (openPiPCode && !this.channels.some(c => c.code === openPiPCode)) this._closeDMPiP?.();
     this._persistChannelCodeMap(channels);
@@ -85,7 +95,7 @@ _listenChannelsAndMessages() {
     // (covers cases where initial push arrived before DOM was ready)
     this.socket.emit('get-voice-counts');
 
-    // Auto-join via invite link (vanity code or channel code in query param)
+    // Opened from an invite link
     const urlParams = new URLSearchParams(window.location.search);
     const inviteCode = urlParams.get('invite');
     if (inviteCode && !this._inviteHandled) {
@@ -125,8 +135,6 @@ _listenChannelsAndMessages() {
     if (activeRotation) {
       const updated = channels.find(c => c.id === activeRotation.channelId);
       if (updated) {
-        const codeDisplay = document.getElementById('channel-code-display');
-        if (codeDisplay) codeDisplay.textContent = updated.display_code || updated.code;
         this.socket.emit('enter-channel', { code: this.currentChannel });
         this._oldestMsgId = null;
         this._noMoreHistory = false;
@@ -158,13 +166,6 @@ _listenChannelsAndMessages() {
     this._renderChannels();
     this._showToast(t('toasts.channel_created', { name: channel.name, code: channel.code }), 'success');
     this.switchChannel(channel.code);
-  });
-
-  this.socket.on('channel-role-gate-updated', (data) => {
-    const ch = this.channels.find(c => c.code === data.code);
-    if (!ch) return;
-    ch.role_gate = data.roleGate ? JSON.stringify(data.roleGate) : null;
-    if (this._ctxMenuChannel === data.code) this._updateChannelFunctionsPanel?.(ch);
   });
 
   // Your own role-menu choice landed (from a click or a reaction); paint every

@@ -2,7 +2,7 @@
 
 function target(db, userId) {
   return db.prepare(
-    'SELECT u.id, COALESCE(u.display_name, u.username) as username FROM users u LEFT JOIN bans b ON u.id = b.user_id WHERE u.id = ? AND b.id IS NULL'
+    'SELECT u.id, COALESCE(u.display_name, u.username) as username FROM users u LEFT JOIN active_bans b ON u.id = b.user_id WHERE u.id = ? AND b.id IS NULL'
   ).get(userId);
 }
 
@@ -46,10 +46,8 @@ async function reserveCode(tx, generateCode, insert) {
   for (let attempt = 0; attempt < 64; attempt++) {
     const code = generateCode();
     const reserved = await tx.prepare(`
-      SELECT 1 FROM server_settings WHERE key IN ('server_code', 'vanity_code') AND value = ?
-      UNION ALL SELECT 1 FROM invite_codes WHERE code = ?
-      LIMIT 1
-    `).get(code, code);
+      SELECT 1 FROM invite_codes WHERE code = ? LIMIT 1
+    `).get(code);
     if (reserved) continue;
     const inserted = await insert(code);
     if (inserted) return { id: inserted.lastInsertRowid, code };

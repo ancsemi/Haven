@@ -15,6 +15,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { io } = require('socket.io-client');
+const joinChannel = require('./joinChannel');
 const {
   startFakeDiscord, GUILD_ID, TEXT_ID, FORUM_ID, TAG_BUG, TAG_STAFF,
 } = require('./fakeDiscord');
@@ -590,7 +591,7 @@ test('a Discord forum and a Haven forum carry posts and replies both ways', asyn
     const M = await connect(member.token);
     const notices = [];
     M.on('error-msg', (m) => notices.push(m));
-    M.emit('join-channel', { code: chat.code });
+    joinChannel(A, M, chat.code);
     await wait(300);
     M.emit('enter-channel', { code: chat.code });
     await wait(200);

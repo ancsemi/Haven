@@ -9,6 +9,7 @@ const messageQuotes = require('./messageQuotes');
 const botComponents = require('./botComponents');
 const botAccounts = require('./botAccounts');
 const modCases = require('./modCases');
+const bans = require('./bans');
 const messageLogStore = require('./messageLogStore');
 const { migrateImportedAuthors } = require('./importAuthors');
 const forumUnread = require('./forumUnread');
@@ -18,6 +19,15 @@ const { migrateTopicCohosts } = require('./topicCohosts');
 const { migrateForumBlog } = require('./forumBlog');
 const { migrateMessageNsfw } = require('./messageNsfw');
 const { convertPermissionThresholds } = require('./permissionThresholds');
+const { convertRoleLevels, freeExceptionsFromRoles } = require('./roleOrder');
+const { convertToEveryone } = require('./everyone');
+const { convertChannelCodes } = require('./inviteCodes');
+const { convertChannelAccess } = require('./accessConversion');
+const { convertKick } = require('./kickConversion');
+const { convertMemberSwitch } = require('./memberListConversion');
+const { convertInviteToken, convertWhitelist, convertDefaultChannels } = require('./joinConversion');
+const { convertReadOnlyOverride } = require('./readOnlyConversion');
+const retired = require('./retiredColumns');
 const { migrateBadges } = require('./badges');
 const { installGuard: installProtectedGuard } = require('./protectedMessages');
 
@@ -91,6 +101,7 @@ function initDatabase() {
       banned_by INTEGER NOT NULL REFERENCES users(id),
       reason TEXT DEFAULT '',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      ends_at DATETIME DEFAULT NULL,
       UNIQUE(user_id)
     );
 
@@ -124,7 +135,19 @@ function initDatabase() {
       ip          TEXT PRIMARY KEY,
       banned_by   INTEGER REFERENCES users(id),
       reason      TEXT DEFAULT '',
-      created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+      created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+      ends_at     DATETIME DEFAULT NULL,
+      user_id     INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    -- What stays of a ban when the account is deleted: a keyed hash of the
+    -- username, and of the single sign-on identity (src/bans.js).
+    CREATE TABLE IF NOT EXISTS banned_names (
+      name_hash     TEXT PRIMARY KEY,
+      identity_hash TEXT DEFAULT NULL,
+      banned_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      ends_at       DATETIME DEFAULT NULL,
+      created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
     -- Recent IPs observed per user. Populated by the socket auth middleware
@@ -198,15 +221,14 @@ function initDatabase() {
       UNIQUE(user_id, version)
     );
 
-    -- Managed invite links. Unlike the single server_code/vanity_code settings,
-    -- each row is its own code with its own channel grant, on/off switch, and
+    -- Managed invite links. Each row is its own code with its own channel
+    -- grant, on/off switch, and
     -- optional expiry (by time and/or distinct-user count). channels is a JSON
     -- array of channel IDs; '' or '[]' means "all public channels".
     CREATE TABLE IF NOT EXISTS invite_codes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT NOT NULL UNIQUE,
       label TEXT DEFAULT '',
-      channels TEXT DEFAULT '',
       enabled INTEGER DEFAULT 1,
       max_uses INTEGER DEFAULT 0,
       expires_at DATETIME DEFAULT NULL,
@@ -292,6 +314,11 @@ function initDatabase() {
   `);
 
   // ── Safe schema migration for existing databases ──────
+  // Bans that end (src/bans.js). Older ones have no end.
+  addColumn('bans', 'ends_at', 'DATETIME DEFAULT NULL');
+  addColumn('ip_bans', 'ends_at', 'DATETIME DEFAULT NULL');
+  addColumn('ip_bans', 'user_id', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL');
+  bans.createViews(db);
   addColumn('messages', 'reply_to', "INTEGER REFERENCES messages(id) ON DELETE SET NULL");
 
   // ── Migration: must_change_password flag on users (#5300) ──
@@ -315,8 +342,7 @@ function initDatabase() {
 
   // ── Migration: is_guest flag on users (#5381) ──────────
   // 1 = ephemeral guest account created via Join-as-Guest. Guests have no
-  // password, can only see/post in channels the admin whitelisted, and are
-  // deleted from the users table when their last socket disconnects so the
+  // password, may do what Everyone may, and are deleted from the users table when their last socket disconnects so the
   // username is freed for the next person who wants it.
   addColumn('users', 'is_guest', "INTEGER DEFAULT 0");
 
@@ -384,27 +410,15 @@ function initDatabase() {
     );
   `);
 
-  // ── Migration: whitelist table ─────────────────────────
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS whitelist (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      username TEXT UNIQUE NOT NULL COLLATE NOCASE,
-      added_by INTEGER REFERENCES users(id),
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
   // ── Migration: seed default server settings ───────────
   const insertSetting = db.prepare(
     'INSERT OR IGNORE INTO server_settings (key, value) VALUES (?, ?)'
   );
-  insertSetting.run('member_visibility', 'online');  // 'all', 'online', 'none'
-  insertSetting.run('member_list_needs_permission', 'false'); // src/memberView.js
+  insertSetting.run('member_visibility', 'online');  // 'all' or 'online'
   insertSetting.run('cleanup_enabled', 'false');       // auto-cleanup toggle
   insertSetting.run('cleanup_max_age_days', '0');      // delete messages older than N days (0 = disabled)
   insertSetting.run('cleanup_max_size_mb', '0');       // delete oldest messages when DB exceeds N MB (0 = disabled)
   insertSetting.run('cleanup_max_uploads_mb', '0');    // delete oldest messages with files when uploads/ exceeds N MB (0 = disabled)
-  insertSetting.run('whitelist_enabled', 'false');     // whitelist toggle
   // Empty on purpose. A stored value always beats SERVER_NAME, so seeding the
   // literal 'HAVEN' here meant a server started with SERVER_NAME=Foo in its
   // compose file was named HAVEN anyway and nothing in the panel explained
@@ -412,12 +426,7 @@ function initDatabase() {
   // back to Haven when that is unset too. (#5489)
   insertSetting.run('server_name', '');                // displayed in sidebar header + server bar
   insertSetting.run('server_icon', '');                // path to uploaded server icon image
-  insertSetting.run('permission_thresholds', '{}');    // retired: permissions come from ticks only (src/permissionThresholds.js)
-  insertSetting.run('server_code', '');                // server-wide invite code (joins all channels)
-  insertSetting.run('default_join_channels', '');       // (#5345) JSON array of channel IDs that server-code/vanity-code joiners get added to (empty = all public)
-  insertSetting.run('registration_token_enabled', 'false'); // (#5344) require a token on the registration form
-  insertSetting.run('invites_bypass_registration_token', 'false'); // Allow invite links to bypass token on the registration form
-  insertSetting.run('registration_token', '');          // (#5344) the token value (admin-generated, rerollable)
+  insertSetting.run('who_can_join', 'anyone');          // or 'link' or 'nobody' (src/inviteCodes.js)
   insertSetting.run('registration_captcha_enabled', 'false'); // opt-in Cloudflare Turnstile CAPTCHA on registration
   insertSetting.run('turnstile_site_key', '');          // Turnstile public site key (safe to expose to the page)
   insertSetting.run('turnstile_secret_key', '');        // Turnstile secret key (server-side verification only, never sent to clients)
@@ -442,14 +451,11 @@ function initDatabase() {
   insertSetting.run('update_banner_admin_only', 'false'); // hide update banner from non-admins
   insertSetting.run('update_channel_early', 'false'); // early access: offer pre-releases too (src/releaseChannel.js)
   insertSetting.run('media_group_layout', 'grid');        // (#5799) pictures sent together: 'grid' or 'stacked' (full size, one under another)
-  insertSetting.run('allow_self_purge', 'false');         // (#5686) members may delete every message they wrote, in one go
   insertSetting.run('session_duration_days', '0');       // login token lifetime in days; 0 = never expire (default for new installs, #5391). Existing installs that were seeded with '7' keep that value until the admin changes it.
   insertSetting.run('idle_signout_hours', '0');          // sign in again after this many hours away from the server; 0 = off
   insertSetting.run('published_themes', '[]');          // JSON array of *.theme.css filenames shown in the theme picker
   insertSetting.run('admin_password_reset_enabled', 'false'); // admin can reset user passwords (#5300), opt-in, defaults off
   insertSetting.run('guests_enabled', 'false');          // (#5381) allow Join-as-Guest on the login page
-  insertSetting.run('guest_channels', '');               // (#5381) CSV of channel IDs guests are auto-joined to (empty = none)
-  insertSetting.run('guests_allow_voice', 'true');       // (#5687) guests may join voice and video; false keeps them to text
   // (#5399) Voice connectivity. Admin-configurable STUN/TURN, served by
   // /api/ice-servers. All empty by default = use the built-in STUN pool.
   insertSetting.run('stun_urls', '');                    // newline/comma separated stun: URIs (empty = built-in defaults)
@@ -476,7 +482,6 @@ function initDatabase() {
   // TURN server) and automod_ban_ip (shared/CGNAT addresses catch bystanders).
   insertSetting.run('automod_enabled', 'true');
   insertSetting.run('automod_link_mode', 'allowlist');        // 'off' | 'allowlist' | 'blocklist'
-  insertSetting.run('automod_link_exempt_level', '50');       // effective level that bypasses link filtering
   insertSetting.run('automod_link_min_account_hours', '24');  // accounts younger than this post no links at all
   insertSetting.run('automod_new_account_post_minutes', '0'); // accounts younger than this post nothing (#5742), off by default
   insertSetting.run('automod_scan_edits', 'true');            // otherwise: post clean, edit in the payload
@@ -814,24 +819,6 @@ function initDatabase() {
   // ── Migration: original_name on messages for file uploads ──
   addColumn('messages', 'original_name', "TEXT DEFAULT NULL");
 
-  // ── Migration: channel code settings columns ─────────────
-  const codeSettingsCols = [
-    { name: 'code_visibility',        sql: "ALTER TABLE channels ADD COLUMN code_visibility TEXT DEFAULT 'public'" },
-    { name: 'code_mode',              sql: "ALTER TABLE channels ADD COLUMN code_mode TEXT DEFAULT 'static'" },
-    { name: 'code_rotation_type',     sql: "ALTER TABLE channels ADD COLUMN code_rotation_type TEXT DEFAULT 'time'" },
-    { name: 'code_rotation_interval', sql: "ALTER TABLE channels ADD COLUMN code_rotation_interval INTEGER DEFAULT 60" },
-    { name: 'code_rotation_counter',  sql: "ALTER TABLE channels ADD COLUMN code_rotation_counter INTEGER DEFAULT 0" },
-    { name: 'code_last_rotated',      sql: "ALTER TABLE channels ADD COLUMN code_last_rotated DATETIME DEFAULT NULL" },
-  ];
-  for (const col of codeSettingsCols) {
-    if (!hasColumn('channels', col.name)) db.exec(col.sql);
-  }
-
-  // ── Migration: per-channel default role (#5389) ──────────
-  // When set, every existing and future member of this channel is granted
-  // this role scoped to this channel via user_roles. NULL = no auto-grant.
-  addColumn('channels', 'default_role_id', "INTEGER DEFAULT NULL REFERENCES roles(id) ON DELETE SET NULL");
-
   // ── Migration: sub-channels (parent_channel_id, position) ──
   addColumn('channels', 'parent_channel_id', "INTEGER DEFAULT NULL REFERENCES channels(id) ON DELETE SET NULL");
   addColumn('channels', 'position', "INTEGER DEFAULT 0");
@@ -912,13 +899,19 @@ function initDatabase() {
       PRIMARY KEY (role_id, permission)
     );
 
+    CREATE TABLE IF NOT EXISTS everyone_permissions (
+      permission TEXT PRIMARY KEY CHECK (permission <> 'administrator')
+    );
+
     CREATE INDEX IF NOT EXISTS idx_user_roles_user ON user_roles(user_id);
     CREATE INDEX IF NOT EXISTS idx_user_roles_channel ON user_roles(channel_id);
   `);
 
   // Seed default roles if none exist
   const roleCount = db.prepare('SELECT COUNT(*) as cnt FROM roles').get();
-  if (roleCount.cnt === 0) {
+  // Only once: a server may do without roles, and what its Owner set for
+  // Everyone must not go back to the stock permissions.
+  if (roleCount.cnt === 0 && !db.prepare("SELECT 1 FROM server_settings WHERE key = 'everyone_from_role'").get()) {
     seedDefaultRoles(db);
   }
 
@@ -1181,10 +1174,6 @@ function initDatabase() {
     // (recurring sweep) instead of being a one-shot.
     { name: 'auto_delete_mode',           sql: "ALTER TABLE channels ADD COLUMN auto_delete_mode TEXT DEFAULT 'delete'" },
     { name: 'auto_delete_interval_hours', sql: "ALTER TABLE channels ADD COLUMN auto_delete_interval_hours INTEGER DEFAULT NULL" },
-    // Role gate: JSON {"mode":"any"|"all","roles":[id,...]}. Membership still
-    // decides who is IN the channel; the gate decides who may open it, on top
-    // of that, so a channel can ask for one of several roles or all of them.
-    { name: 'role_gate',                  sql: "ALTER TABLE channels ADD COLUMN role_gate TEXT DEFAULT NULL" },
     // Forum layout an admin set for everyone: JSON {"view","tile","at"}.
     // A reader's own pick, made after "at", still wins on their browser (#5656).
     { name: 'forum_layout',               sql: "ALTER TABLE channels ADD COLUMN forum_layout TEXT DEFAULT NULL" },
@@ -1290,6 +1279,12 @@ function initDatabase() {
     db.exec("UPDATE invite_codes SET spent = (SELECT COUNT(*) FROM invite_code_uses u WHERE u.invite_code_id = invite_codes.id)");
   }
 
+  // A link made from an old channel, server or custom code (src/inviteCodes.js).
+  addColumn('invite_codes', 'old_code', 'INTEGER DEFAULT 0');
+  // The role it gives, and who put it on the link.
+  addColumn('invite_codes', 'role_id', 'INTEGER DEFAULT NULL REFERENCES roles(id) ON DELETE SET NULL');
+  addColumn('invite_codes', 'role_by', 'INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL');
+
   // ── Migration: webhook_avatar column on messages (Discord import avatars) ──
   addColumn('messages', 'webhook_avatar', "TEXT DEFAULT NULL");
 
@@ -1323,30 +1318,6 @@ function initDatabase() {
 
   // ── Migration: password_version for session invalidation ──
   addColumn('users', 'password_version', "INTEGER DEFAULT 1");
-
-  // ── Migration: mark auto-joins made by view_all_channels ─
-  // The permission inserts a real channel_members row per channel, which is
-  // what makes losing it dangerous: without knowing which rows it created,
-  // revoking cannot take them back and a demoted mod keeps every private
-  // channel. Rows it adds carry this flag; everything else stays 0 and is
-  // never touched by the cleanup. (#5512)
-  addColumn('channel_members', 'auto_all_channels', "INTEGER NOT NULL DEFAULT 0");
-
-  // ── Migration: role-based channel access ────────────────
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS role_channel_access (
-      role_id    INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-      grant_on_promote  INTEGER NOT NULL DEFAULT 0,
-      revoke_on_demote  INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (role_id, channel_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_rca_role ON role_channel_access(role_id);
-    CREATE INDEX IF NOT EXISTS idx_rca_channel ON role_channel_access(channel_id);
-  `);
-
-  // ── Migration: link_channel_access flag on roles ────────
-  addColumn('roles', 'link_channel_access', "INTEGER NOT NULL DEFAULT 0");
 
   // ── Migration: TOTP 2FA columns on users ────────────────
   addColumn('users', 'totp_secret', "TEXT DEFAULT NULL");
@@ -1391,10 +1362,8 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_poll_votes_msg ON poll_votes(message_id);
   `);
 
-  // ── Required roles are membership (#5649) ──
-  // A membership row the gate created is marked, so it can be taken back
-  // when the person stops passing the gate; rows added by hand are not.
-  addColumn('channel_members', 'via_role_gate', "INTEGER NOT NULL DEFAULT 0");
+  // ── What only the upgrade from an older version reads (src/retiredColumns.js) ──
+  if (!retired.upgraded(db)) retired.add(db);
   // One-time: the role-side "grant these channels" lists become Required
   // roles on those channels (any of the roles that granted it), and the
   // role-side switch is turned off. Same intent, one place to see it.
@@ -1425,11 +1394,6 @@ function initDatabase() {
       }
       db.prepare('UPDATE roles SET link_channel_access = 0').run();
       db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('role_links_migrated', '1')").run();
-      // An existing server gets a one-time notice for admins about the change
-      // in how channel access works. Nothing to explain on a fresh install.
-      // TEMPORARY: remove this flag and the notice modal after the 4.8.x cycle.
-      const existing = db.prepare('SELECT COUNT(*) AS c FROM channels WHERE is_dm = 0').get().c;
-      if (existing) db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('role_gate_notice', '1')").run();
       if (converted) console.log(`[migration] Role channel access lists became Required roles on ${converted} channel(s) (#5649)`);
     }
   } catch (err) {
@@ -1512,9 +1476,11 @@ function initDatabase() {
   }
 
   // ── Migration: grant use_tts to all auto-assign roles (default ON) ──
+  // Not once Everyone is there, or it would come back on every start.
   db.prepare(`
     INSERT OR IGNORE INTO role_permissions (role_id, permission, allowed)
     SELECT id, 'use_tts', 1 FROM roles WHERE auto_assign = 1
+      AND NOT EXISTS (SELECT 1 FROM server_settings WHERE key = 'everyone_from_role')
   `).run();
 
   // ── Migration: role icon column ─────────────────────────
@@ -1713,6 +1679,115 @@ function initDatabase() {
     console.error('[perms] Converting level-based permissions failed; roles keep only what is ticked on them:', e.message);
   }
 
+  // ── Migration: role levels become the order of the role list ──
+  try {
+    freeExceptionsFromRoles(db);
+    convertRoleLevels(db);
+  } catch (e) {
+    console.error('[roles] Turning role levels into an order failed:', e.message);
+  }
+
+  // ── Migration: what every member may do moves to Everyone ──
+  try {
+    convertToEveryone(db);
+  } catch (e) {
+    console.error('[roles] Moving permissions to Everyone failed; roles keep what they have:', e.message);
+  }
+
+  // ── Migration: channel codes become invite links ──
+  try {
+    const made = convertChannelCodes(db);
+    if (made) console.log(`[invites] Old channel and server codes are now invite links (${made} made)`);
+  } catch (e) {
+    console.error('[invites] Turning old codes into invite links failed; they stop working until it succeeds:', e.message);
+  }
+
+  // ── Migration: each channel gets one access list ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS channel_access (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      role_id INTEGER DEFAULT NULL REFERENCES roles(id) ON DELETE CASCADE,
+      user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE CASCADE,
+      permission TEXT NOT NULL,
+      allowed INTEGER NOT NULL,
+      CHECK (role_id IS NULL OR user_id IS NULL)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_channel_access_line ON channel_access(channel_id, permission, COALESCE(role_id, 0), COALESCE(user_id, 0));
+    CREATE INDEX IF NOT EXISTS idx_channel_access_user ON channel_access(user_id);
+    CREATE INDEX IF NOT EXISTS idx_channel_access_role ON channel_access(role_id);
+    CREATE TABLE IF NOT EXISTS channel_left (
+      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (channel_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_left_user ON channel_left(user_id);
+  `);
+  // A sub-channel that goes by its parent's list (src/accessLists.js).
+  addColumn('channels', 'access_synced', 'INTEGER NOT NULL DEFAULT 0');
+  // ── Migration: View Channel Members decides without a switch ──
+  try {
+    convertMemberSwitch(db);
+  } catch (e) {
+    console.error('[perms] Dropping the member list switch failed; people without View Channel Members see no members until it succeeds:', e.message);
+  }
+  // ── Migration: Kick becomes Remove from Voice ──
+  try {
+    convertKick(db);
+  } catch (e) {
+    console.error('[perms] Turning Kick into Remove from Voice failed; nobody but administrators removes people from voice until it succeeds:', e.message);
+  }
+
+  try {
+    const converted = convertChannelAccess(db);
+    if (converted && converted.channels) console.log(`[access] Private channels, required roles, read-only and channel roles are now one access list per channel (${converted.channels} channels not open to everyone)`);
+    for (const { name, people } of converted?.made || []) console.log(`[access] New role "${name}" (${people} ${people === 1 ? 'person' : 'people'}), for what could only be set inside a channel. Rename it as you like`);
+    if (converted?.gone.length) console.log(`[access] Those take the place of ${converted.gone.map(n => `"${n}"`).join(', ')}, which only worked inside single channels`);
+  } catch (e) {
+    // Nothing was changed, and without the new permissions nobody but the
+    // administrators sees a channel. Better than running with half of it.
+    console.error('[access] Making the channel access lists failed; members see no channels until it succeeds:', e);
+  }
+
+  // ── Migration: writing in a read-only channel is a line on its list ──
+  try {
+    const opened = convertReadOnlyOverride(db);
+    if (opened) console.log(`[perms] Read-Only Override is gone: whoever had it is allowed to write in the ${opened} read-only channel(s) themselves`);
+  } catch (e) {
+    console.error('[perms] Dropping Read-Only Override failed; only administrators write in read-only channels until it succeeds:', e.message);
+  }
+
+  // ── Migration: no invite token, no whitelist and no default channels ──
+  try {
+    if (convertInviteToken(db)) console.log('[invites] The invite token is an invite link now, and only people with an invite link can make an account');
+  } catch (e) {
+    console.error('[invites] Turning the invite token into an invite link failed; the token stops working until it succeeds:', e.message);
+  }
+  try {
+    const made = convertWhitelist(db);
+    if (made !== null) console.log(`[invites] The whitelist is gone: only people with an invite link can make an account, and the ${made} name(s) on it without one have a link of their own`);
+  } catch (e) {
+    console.error('[invites] Turning the whitelist into invite links failed; it is tried again at the next start:', e.message);
+  }
+  try {
+    const role = convertDefaultChannels(db);
+    if (role) console.log(`[access] Open channels that new members did not start in are now open to the role "${role}", which everyone here has`);
+  } catch (e) {
+    console.error('[access] Dropping the default channels failed; new members start in every open channel until it succeeds:', e.message);
+  }
+
+  try {
+    if (retired.upgraded(db)) retired.drop(db);
+  } catch (e) {
+    console.error('[upgrade] Clearing out the columns nothing reads any more failed; it is tried again at the next start:', e.message);
+  }
+
+  // ── Migration: settings for what follows from permissions now ──
+  // Guests may do what Everyone may, whoever makes a channel gets the usual
+  // permissions in it, and deleting all your own messages goes by Delete Own
+  // Messages.
+  db.prepare("DELETE FROM server_settings WHERE key IN ('guest_channels', 'guests_allow_voice', 'channel_creator_role', 'allow_self_purge')").run();
+
   // ── Migration: let SERVER_NAME through on existing installs (#5489) ──
   // Every install created before this seeded the literal 'HAVEN' into
   // server_name, and a stored name beats the environment, so SERVER_NAME has
@@ -1872,6 +1947,12 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log(actor_id);
     CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action);
+  `);
+  // Entries about invite links held the code, which now can give a role to
+  // whoever reads it there. A link that still exists goes by its label.
+  db.exec(`
+    UPDATE audit_log SET target_name = (SELECT COALESCE(NULLIF(label, ''), '#' || id) FROM invite_codes WHERE code = audit_log.target_name)
+      WHERE action IN ('invite_code_create', 'invite_code_update') AND target_name IN (SELECT code FROM invite_codes)
   `);
   applyDefaultUpdates(db);
   messageHighlights.ensureTable(db);

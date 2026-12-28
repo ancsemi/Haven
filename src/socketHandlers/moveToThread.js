@@ -38,6 +38,7 @@ const { getActiveMute, muteNotice } = require('../db/messagePosting');
 const { moveIntoThread } = require('../moveToThread');
 const { moveOutOfThread } = require('../moveOutOfThread');
 const forumUnread = require('../forumUnread');
+const threadPosting = require('../threadPosting');
 
 module.exports = function register(socket, ctx) {
   const { io, db, userHasPermission, logAudit } = ctx;
@@ -88,9 +89,8 @@ module.exports = function register(socket, ctx) {
     }
     // Into another channel it is posting there, as Move to... checks.
     if (from.id !== to.id && !socket.user.isAdmin) {
-      if (to.read_only === 1 && !userHasPermission(socket.user.id, 'read_only_override', to.id)) {
-        return cb({ error: 'That channel is read-only' });
-      }
+      const needs = threadPosting.threadPermission(db, { id: rootId, is_forum: to.is_forum });
+      if (!userHasPermission(socket.user.id, needs, to.id)) return cb({ error: threadPosting.REFUSALS[needs] });
       const muted = muteNotice(getActiveMute(db, socket.user.id));
       if (muted) return cb({ error: muted });
     }
@@ -142,6 +142,8 @@ module.exports = function register(socket, ctx) {
     if (!channel) return cb({ error: 'That thread no longer exists' });
     if (channel.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
     if (!canMove(channel.id)) return cb({ error: 'You need the Move Messages permission to move messages' });
+    // Out of a thread it is posting in the channel, which may be closed to them.
+    if (!userHasPermission(socket.user.id, 'send_messages', channel.id)) return cb({ error: 'This channel is read-only' });
 
     let result;
     try {

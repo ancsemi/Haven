@@ -775,11 +775,11 @@ async _deleteGroup(code) {
   const attachments = await this._collectDmAttachments(code);
   this.socket.emit('leave-group-dm', { code, attachments });
 },
-/** The server admin deletes the group for everyone in it, with its messages
+/** The Owner deletes the group for everyone in it, with its messages
  *  and attachments, which this app gathers first since it can decrypt them. */
 async _deleteGroupForEveryone(code) {
   const ch = this.channels.find(c => c.code === code);
-  if (!ch || !this.user?.isAdmin) return;
+  if (!ch || !this.user?.isOwner) return;
   const ok = await this._showConfirmModal('⚠️ ' + t('groups.delete_all_confirm', { group: this._groupName(ch) }), '', { danger: true, confirmLabel: t('groups.delete_all') });
   if (!ok) return;
   this._deletingGroup = code;

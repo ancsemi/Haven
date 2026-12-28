@@ -46,7 +46,7 @@ test('a bot account follows the audit log', async () => {
   assert.ok(sub.ok, JSON.stringify(sub));
   assert.ok(Number.isInteger(sub.lastId));
 
-  A.emit('whitelist-add', { username: 'nobody' });
+  A.emit('create-invite-code', { label: 'nobody', maxUses: 1 });
   const warned = await h.ask(A, 'warn-user', { userId: bob.id, reason: 'spam' });
   assert.ok(await h.ask(A, 'add-mod-note', { userId: botId, text: 'about the bot' }));
   const noted = await h.ask(A, 'add-mod-note', { userId: bob.id, text: 'about bob' });

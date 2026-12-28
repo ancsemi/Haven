@@ -52,7 +52,7 @@ function makeElement(id) {
   };
 }
 
-function makeApp(user = { isAdmin: false }) {
+function makeApp(user = { isAdmin: false }, mayUpload = true) {
   const elements = {
     'message-input-area': makeElement('message-input-area'),
     'message-input': makeElement('message-input'),
@@ -85,6 +85,9 @@ function makeApp(user = { isAdmin: false }) {
   app.user = user;
   app._updateReadOnlyNote = () => {};
   app._applyReactionLock = () => {};
+  app._channelBlocksPosting = () => false;
+  // The rule itself is app-attachments.js: files off in the channel, or for you.
+  app._uploadRefusal = (code) => (code === 'voiceonly' || !mayUpload ? 'no files here' : null);
   return { app, elements, dividers };
 }
 
@@ -143,6 +146,14 @@ test('restores text input, send button, and action buttons for a standard channe
   assert.equal(elements['gif-btn'].style.display, '');
   assert.equal(elements['poll-btn'].style.display, '');
   assert.equal(dividers[0].style.display, '');
+});
+
+test('someone who may not upload files gets no upload button, and keeps the rest', () => {
+  const { app, elements } = makeApp(undefined, false);
+  app._updateComposerVisibility({ code: 'general00', text_enabled: 1, media_enabled: 1, read_only: 0 });
+  assert.equal(elements['upload-btn'].style.display, 'none');
+  assert.equal(elements['message-input'].style.display, '');
+  assert.equal(elements['send-btn'].style.display, '');
 });
 
 test('socket channel updates delegate to _updateComposerVisibility', () => {

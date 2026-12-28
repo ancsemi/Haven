@@ -25,7 +25,7 @@ const { takeTicket } = require('../adminReauth');
 const { getDdnsStatus, triggerDdnsNow } = require('../ddns');
 
 module.exports = function registerMaintenance(deps) {
-  const { app, UPLOAD_PATH_RE, isSafeUploadRelPath, moveUploadToDeleted, verifyAdminFromDb, buildBackupFile, db, late } = deps;
+  const { app, UPLOAD_PATH_RE, isSafeUploadRelPath, moveUploadToDeleted, verifyAdminFromDb, verifyOwnerFromDb, buildBackupFile, db, late } = deps;
   // ── Auto-cleanup interval (runs every 15 minutes) ───────
   async function runAutoCleanup() {
     try {
@@ -346,7 +346,7 @@ module.exports = function registerMaintenance(deps) {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!verifyOwnerFromDb(user)) return res.status(403).json({ error: 'Only the Owner can do this' });
     try {
       if (!fs.existsSync(AUTO_BACKUP_DIR)) return res.json({ files: [] });
       const files = fs.readdirSync(AUTO_BACKUP_DIR)
@@ -367,7 +367,7 @@ module.exports = function registerMaintenance(deps) {
   app.get('/api/admin/auto-backups/:name', (req, res) => {
     const entry = takeTicket(req.query.ticket, 'auto-backup');
     if (!entry || entry.data.name !== req.params.name) return res.status(401).json({ error: 'This download link has expired. Try again.' });
-    if (!verifyAdminFromDb({ id: entry.userId })) return res.status(403).json({ error: 'Admin only' });
+    if (!verifyOwnerFromDb({ id: entry.userId })) return res.status(403).json({ error: 'Only the Owner can do this' });
     const name = req.params.name;
     // Path traversal guard: backups are flat zip files only.
     if (!/^[\w.-]+\.zip$/.test(name)) return res.status(400).json({ error: 'Invalid name' });
@@ -380,7 +380,7 @@ module.exports = function registerMaintenance(deps) {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!verifyOwnerFromDb(user)) return res.status(403).json({ error: 'Only the Owner can do this' });
     const name = req.params.name;
     if (!/^[\w.-]+\.zip$/.test(name)) return res.status(400).json({ error: 'Invalid name' });
     const full = path.join(AUTO_BACKUP_DIR, name);
@@ -393,7 +393,7 @@ module.exports = function registerMaintenance(deps) {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!verifyOwnerFromDb(user)) return res.status(403).json({ error: 'Only the Owner can do this' });
     // Reset last-run so runAutoBackup definitely fires.
     try { db.prepare("DELETE FROM server_settings WHERE key = 'auto_backup_last_run'").run(); } catch (err) {
       console.warn('[AutoBackup] Could not reset last-run time, so this run may be skipped:', err.message);
@@ -531,7 +531,7 @@ module.exports = function registerMaintenance(deps) {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!verifyOwnerFromDb(user)) return res.status(403).json({ error: 'Only the Owner can do this' });
     auditHttp(user, 'server_shutdown');
     res.json({ ok: true });
     setTimeout(() => late.shutdown?.('admin'), 500);
@@ -541,7 +541,7 @@ module.exports = function registerMaintenance(deps) {
     const token = req.headers.authorization?.split(' ')[1];
     const user = token ? verifyToken(token) : null;
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!verifyOwnerFromDb(user)) return res.status(403).json({ error: 'Only the Owner can do this' });
     const method = detectInstallMethod();
     const instructions = getUpdateInstructions(method);
     if (!instructions.runnable) {

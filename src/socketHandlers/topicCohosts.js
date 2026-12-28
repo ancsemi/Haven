@@ -10,7 +10,7 @@
 
 const { topicAuthorRefusal } = require('../forumTopics');
 const { getActiveMute, muteNotice } = require('../db/messagePosting');
-const { messageChannel, messageChannelMember } = require('../db/messageManagement');
+const { messageChannel } = require('../db/messageManagement');
 const { topicForMeta } = require('../db/forums');
 const { MAX_COHOSTS, isCohost, cohostsFor, visibleTo } = require('../topicCohosts');
 
@@ -23,20 +23,16 @@ function tellRoom(io, db, code, topic) {
 }
 
 function register(socket, ctx) {
-  const { io, db, userHasPermission, roleGateAllows, floodCheck } = ctx;
+  const { io, db, mayEditOwn, openRefusal, memberRefusal, isAdministrator, floodCheck } = ctx;
 
   // The topic, for someone who can see its forum; null for anyone else.
   function findTopic(data) {
     if (!data || typeof data !== 'object' || !Number.isSafeInteger(data.messageId) || data.messageId <= 0) return null;
     const channel = messageChannel(db, null, { messageId: data.messageId });
     if (!channel || !channel.is_forum || channel.is_dm) return null;
-    if (!mayBeHere(channel, socket.user)) return null;
+    if (openRefusal(socket.user, channel.id)) return null;
     const topic = topicForMeta(db, channel.id, data.messageId);
     return topic && !topic.thread_id ? { channel, topic } : null;
-  }
-  function mayBeHere(channel, user) {
-    if (user.isAdmin) return true;
-    return !!messageChannelMember(db, channel.id, user.id) && !!roleGateAllows(user.id, channel);
   }
 
   socket.on('set-topic-cohosts', (data, callback) => {
@@ -48,7 +44,7 @@ function register(socket, ctx) {
     if (topic.user_id == null || topic.user_id !== socket.user.id) return cb({ error: 'Only the author can choose co-hosts' });
     const refusal = socket.user.isAdmin ? null : topicAuthorRefusal({
       mute: muteNotice(getActiveMute(db, socket.user.id)),
-      mayEdit: userHasPermission(socket.user.id, 'edit_own_messages', channel.id),
+      mayEdit: mayEditOwn(socket.user.id, channel.id),
       archived: topic.is_archived,
     });
     if (refusal) return cb({ error: refusal });
@@ -61,9 +57,9 @@ function register(socket, ctx) {
     // Only people who can read this forum already; it is not a way in.
     for (const id of wanted) {
       if (now.has(id)) continue;
-      const person = db.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(id);
-      const banned = db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(id);
-      if (!person || banned || !messageChannelMember(db, channel.id, id) || !(person.is_admin || roleGateAllows(id, channel))) {
+      const person = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+      const banned = db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(id);
+      if (!person || banned || memberRefusal({ id, isAdmin: isAdministrator(id) }, channel.id)) {
         return cb({ error: 'A co-host has to be a member of this channel' });
       }
       added.push(id);

@@ -24,12 +24,12 @@ function profileServerRoles(db, userId) {
 }
 
 function profileChannel(db, code) {
-  return db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE code = ?').get(code);
+  return db.prepare('SELECT id, is_dm FROM channels WHERE code = ?').get(code);
 }
 
 function profileChannelRoles(db, userId, channelIds) {
   const marks = channelIds.map(() => '?').join(',');
-  const level = db.kind === 'postgres' ? 'MAX(COALESCE(ur.custom_level, r.level))' : 'COALESCE(ur.custom_level, r.level)';
+  const level = db.kind === 'postgres' ? 'MAX(r.level)' : 'r.level';
   return db.prepare(`
     SELECT DISTINCT r.id, r.name, ${level} AS level, r.color, r.color2, r.color_shimmer, COALESCE(r.show_on_profile, 1) AS show_on_profile
     FROM roles r JOIN user_roles ur ON r.id = ur.role_id

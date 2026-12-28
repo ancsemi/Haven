@@ -9,13 +9,10 @@ _updateComposerVisibility(channel) {
   // Show/hide message input; keep upload button visible for media-only channels
   const msgInputArea = document.getElementById('message-input-area');
   const _textOff = !!(channel && channel.text_enabled === 0);
-  const _mediaOff = !!(channel && channel.media_enabled === 0);
-  // Read-only: hide the composer unless this viewer may actually post here.
-  // canOverrideReadOnly is decided per channel by the server. _hasPerm reads a
-  // flat list that merges every channel-scoped grant together, so holding the
-  // override in one channel used to reveal the composer in all of them, and the
-  // send was then refused. (#5468)
-  const _isReadOnly = channel && channel.read_only === 1 && !this.user?.isAdmin && !channel.canOverrideReadOnly;
+  const _mediaOff = !!channel && !!this._uploadRefusal(channel.code);
+  // Hide the composer unless this viewer may actually post here, which the
+  // server decides per channel. (#5468)
+  const _isReadOnly = !!channel && this._channelBlocksPosting(channel.code);
   // A calendar is added to through its own dialog, not the composer.
   const _isCalendar = !!(channel && channel.is_calendar && !channel.is_dm);
   if (msgInputArea) msgInputArea.style.display = (_isReadOnly || _isCalendar || (_textOff && _mediaOff)) ? 'none' : '';
@@ -42,6 +39,8 @@ _updateComposerVisibility(channel) {
   // Upload button tied to media toggle
   const _uploadBtn = document.getElementById('upload-btn');
   if (_uploadBtn) _uploadBtn.style.display = _mediaOff ? 'none' : '';
+  const _voiceBtn = document.getElementById('voice-btn');
+  if (_voiceBtn) _voiceBtn.style.display = _mediaOff ? 'none' : '';
   this._applyReactionLock?.();
   // Dividers: first one only if both upload and text buttons visible, rest if text is on
   const _dividers = document.querySelectorAll('.input-actions-box .input-actions-divider');
@@ -99,28 +98,15 @@ async switchChannel(code) {
   if (_burnDiv) _burnDiv.style.display = isDm ? 'inline-block' : 'none';
   this._burnArmed = false;
   // Self-destructing messages are for channels; DMs have burn-after-read.
-  // Only for people whose role lets them send one (send_self_destruct).
+  // Only for people who may send one: it is also them deleting it.
   const _sdBtn = document.getElementById('self-destruct-btn');
   const _sdDiv = document.getElementById('self-destruct-divider');
-  const _sdHidden = isDm || !this._hasPerm('send_self_destruct');
+  const _sdHidden = isDm || !this._hasPermHere('send_self_destruct') || !this._hasPermHere('delete_own_messages');
   if (_sdBtn) _sdBtn.style.display = _sdHidden ? 'none' : '';
   if (_sdDiv) _sdDiv.style.display = _sdHidden ? 'none' : '';
   this._setSelfDestructArmed(false);
   this._updateHighlightButton?.(isDm);
   this._applyComposerButtons?.();
-  const displayCode = channel ? (channel.display_code || code) : code;
-  const isMaskedCode = (displayCode === '••••••••');
-  document.getElementById('channel-code-display').textContent = isDm ? '' : displayCode;
-  document.getElementById('copy-code-btn').style.display = (isDm || isMaskedCode) ? 'none' : 'inline-flex';
-
-  // Show channel code settings gear for admins / users who can manage this
-  // channel's settings, on non-DM channels (#5467)
-  const codeSettingsBtn = document.getElementById('channel-code-settings-btn');
-  if (codeSettingsBtn) {
-    const canManageThis = this.user.isAdmin || !!(channel && channel.canManageSettings);
-    codeSettingsBtn.style.display = (!isDm && canManageThis) ? 'inline-flex' : 'none';
-  }
-
   // Show the header actions box
   const actionsBox = document.getElementById('header-actions-box');
   if (actionsBox) actionsBox.style.display = 'flex';
@@ -172,7 +158,7 @@ async switchChannel(code) {
   // Show "Select messages" button for admins/mods on non-DM channels
   const moveSelectBtn = document.getElementById('move-select-btn');
   if (moveSelectBtn) {
-    const canMove = !isDm && (this.user.isAdmin || this._canModerate() || this._hasPerm('move_messages'));
+    const canMove = !isDm && this._hasPermHere('move_messages');
     moveSelectBtn.style.display = canMove ? 'inline-flex' : 'none';
   }
   // Exit selection mode when switching channels, unless picking a message
@@ -380,7 +366,7 @@ _updateTopicBar(topic) {
     bar.appendChild(text);
     bar.appendChild(toggle);
   }
-  const canEdit = this.user.isAdmin || this._hasPerm('set_channel_topic');
+  const canEdit = this.user.isAdmin || this._hasPermHere('set_channel_topic');
   const editable = !!topic ? canEdit : canEdit;
   if (topic || canEdit) {
     text.textContent = topic || t('channels.topic_placeholder');
@@ -441,8 +427,6 @@ _showWelcome() {
   // Clear scramble cache when going back to welcome
   const welcomeHeader = document.getElementById('channel-header-name');
   if (welcomeHeader) { delete welcomeHeader.dataset.originalText; welcomeHeader._scrambling = false; }
-  document.getElementById('channel-code-display').textContent = '';
-  document.getElementById('copy-code-btn').style.display = 'none';
   document.getElementById('voice-join-btn').style.display = 'none';
   const indic2 = document.getElementById('voice-active-indicator');
   if (indic2) indic2.style.display = 'none';
@@ -725,7 +709,7 @@ _renderChannels() {
       this.switchChannel(ch.code);
       // A voice-only channel has nothing else to do there, so one click joins.
       // Not from its ... button, which is there to change the channel (#5846).
-      if (!e.target.closest('.channel-more-btn') && this._isVoiceOnlyChannel(ch.code) && this._canUseVoice() &&
+      if (!e.target.closest('.channel-more-btn') && this._isVoiceOnlyChannel(ch.code) && this._canUseVoice(ch.code) &&
           !(this.voice?.inVoice && this.voice.currentChannel === ch.code)) {
         setTimeout(() => this._joinVoice(), 300);
       }
@@ -736,7 +720,7 @@ _renderChannels() {
       const _dblCh = this.channels.find(c => c.code === ch.code);
       if (_dblCh && _dblCh.voice_enabled === 0) return;
       if (this._isVoiceOnlyChannel(ch.code)) return;
-      if (!this.user?.isAdmin && !this.user?.isGuest && !this._hasPerm('use_voice')) return;
+      if (!this._hasPermHere('use_voice', ch.code)) return;
       this.switchChannel(ch.code);
       setTimeout(() => this._joinVoice(), 300);
     });
@@ -1038,6 +1022,7 @@ _renderChannels() {
     hiddenBar.addEventListener('click', () => this._openHiddenChannelsModal());
     list.appendChild(hiddenBar);
   }
+  this._addLeftChannelsBar(list);
 
   // ── DM section (separate pane) ──
   const dmList = document.getElementById('dm-list');
@@ -1272,9 +1257,8 @@ _isVoiceOnlyChannel(code) {
 },
 
 // The same checks _joinVoice makes, without its error toasts.
-_canUseVoice() {
-  if (this.user?.isGuest) return this.serverSettings?.guests_allow_voice !== 'false';
-  return !!(this.user?.isAdmin || this._hasPerm('use_voice'));
+_canUseVoice(code) {
+  return !!this._hasPermHere('use_voice', code);
 },
 
 _getVisualChannelOrder() {

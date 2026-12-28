@@ -3,12 +3,15 @@
 const { generateChannelCode } = require('../auth');
 const automod = require('../automod');
 const mediaGroup = require('../mediaGroup');
+const threadPosting = require('../threadPosting');
 const { looksEncrypted, isGroupEnvelope, sizeCeiling, sizeRefusal } = require('../messageLimits');
+const { since } = require('../messageHistory');
 const { takeSilent } = require('../silentMessages');
 const { parseSlash } = require('../slashParse');
 const { sanitizeText, stripRoleMentions, toReplyContext, utcStamp, NEW_DMS_PER_HOUR } = require('./helpers');
 const { waitMessage } = require('./postingWait');
 const createPermissions = require('./asyncPermissions');
+const { seesMember } = require('../memberView');
 const { REPLY_CONTEXT_SELECT, getActiveMute, muteNotice, insertMessage } = require('../db/messagePosting');
 const { runAsync } = require('../db/transactionSteps');
 const directMessages = require('../db/directMessages');
@@ -24,11 +27,11 @@ async function postingSettings(db) {
   return { ...automod.DEFAULTS, ...Object.fromEntries(rows.map(row => [row.key, row.value])) };
 }
 
-async function textRefusal(db, text, user, saved, { surface, effectiveLevel, markdown = false }) {
+async function textRefusal(db, text, user, saved, { surface, exempt, markdown = false }) {
   if (!text || user.isAdmin || saved.automod_enabled !== 'true') return;
   const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
   const verdict = automod.checkTextWithSettings(text, {
-    isAdmin: user.isAdmin, createdAt: user.createdAt, effectiveLevel, surface, markdown,
+    isAdmin: user.isAdmin, createdAt: user.createdAt, exempt, surface, markdown,
   }, saved, domains);
   return verdict.ok ? null : verdict.message;
 }
@@ -41,13 +44,13 @@ async function checkText(...args) {
 async function creationTopicRefusal(tx, user, perms, channelId, topic) {
   if (user.isAdmin) return;
   const saved = await postingSettings(tx);
-  const effectiveLevel = saved.automod_enabled === 'true' ? await perms.getUserEffectiveLevel(user.id, channelId) : 0;
-  return textRefusal(tx, topic, user, saved, { surface: 'channel', effectiveLevel });
+  const exempt = saved.automod_enabled === 'true' && await perms.userHasPermission(user.id, 'skip_link_filter', channelId);
+  return textRefusal(tx, topic, user, saved, { surface: 'channel', exempt });
 }
 
-function refuseYoungAccount(socket, saved, effectiveLevel) {
+function refuseYoungAccount(socket, saved, exempt) {
   const { isAdmin, createdAt } = socket.user;
-  const minutes = automod.newAccountWaitMinutes({ isAdmin, createdAt, effectiveLevel }, saved);
+  const minutes = automod.newAccountWaitMinutes({ isAdmin, createdAt, exempt }, saved);
   if (minutes <= 0) return false;
   socket.emit('new-account-wait', { minutes, message: waitMessage(minutes) });
   return true;
@@ -78,8 +81,8 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     floodTimes.set(user.id, times);
   }
 
-  function checkSlowMode(user, channel, level) {
-    if (user.isAdmin || !(channel.slow_mode_interval > 0) || level >= 25) return;
+  function checkSlowMode(user, channel, skips) {
+    if (user.isAdmin || !(channel.slow_mode_interval > 0) || skips.slowMode) return;
     const key = String(user.id) + ':' + channel.id;
     const now = Date.now();
     const remaining = Math.ceil(((slowTimes.get(key) || 0) + channel.slow_mode_interval * 1000 - now) / 1000);
@@ -104,7 +107,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     }
   }
 
-  async function checkChannelPosting(tx, socket, channel, permissions, saved) {
+  async function checkChannelPosting(tx, socket, channel, permissions, saved, needs = 'send_messages') {
     const user = socket.user;
     if (!channel.is_dm) {
       // Timeout changes lock this account through commit. Once we hold the
@@ -113,23 +116,23 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       const mute = muteNotice(await getActiveMute(tx, user.id));
       if (mute) throw new Error(mute);
     }
-    if (!user.isAdmin && !await permissions.roleGateAllows(user.id, channel)) {
-      throw new Error('This channel needs a role you do not hold');
+    if (!await permissions.userHasPermission(user.id, 'see_channel', channel.id)) {
+      throw new Error('You no longer have access to this channel');
     }
-    let level = 0;
+    const skips = { filter: false, slowMode: false };
     if (!user.isAdmin && (saved.automod_enabled === 'true' || channel.slow_mode_interval > 0)) {
-      level = await permissions.getUserEffectiveLevel(user.id, channel.id);
+      skips.filter = await permissions.userHasPermission(user.id, 'skip_link_filter', channel.id);
+      skips.slowMode = await permissions.userHasPermission(user.id, 'skip_slow_mode', channel.id);
     }
-    if (!channel.is_self_dm && refuseYoungAccount(socket, saved, level)) return null;
-    if (channel.read_only === 1 && !user.isAdmin &&
-        !await permissions.userHasPermission(user.id, 'read_only_override', channel.id)) {
-      throw new Error('This channel is read-only');
+    if (!channel.is_self_dm && refuseYoungAccount(socket, saved, skips.filter)) return null;
+    if (!await permissions.userHasPermission(user.id, needs, channel.id)) {
+      throw new Error(threadPosting.REFUSALS[needs] || 'This channel is read-only');
     }
     if (channel.text_enabled === 0) throw new Error('Text messages are disabled in this channel');
-    return level;
+    return skips;
   }
 
-  async function cleanRoomText(tx, data, content, user, channel, permissions, saved, level, { thread = false } = {}) {
+  async function cleanRoomText(tx, data, content, user, channel, permissions, saved, skips, { thread = false } = {}) {
     // Thread composers send text directly. The main composer also parses
     // slash commands before a message can reach the database.
     if ((!thread && parseSlash(content)) || needsUnmigratedSend(data, content)) throw new Error(unavailable);
@@ -140,7 +143,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       const roles = await tx.prepare('SELECT name FROM roles').all();
       cleaned = stripRoleMentions(cleaned.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
     }
-    await checkText(tx, cleaned, user, saved, { surface: 'message', effectiveLevel: level, markdown: true });
+    await checkText(tx, cleaned, user, saved, { surface: 'message', exempt: skips.filter, markdown: true });
     return cleaned;
   }
 
@@ -166,9 +169,10 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
         const saved = await postingSettings(tx);
         const age = { createdAt: user.createdAt, isAdmin: false };
         if (automod.newAccountWaitMinutes(age, saved) > 0) {
-          const level = await createPermissions(tx).getUserEffectiveLevel(user.id);
-          if (refuseYoungAccount(socket, saved, level)) return null;
+          const exempt = await createPermissions(tx).userHasPermission(user.id, 'skip_link_filter');
+          if (refuseYoungAccount(socket, saved, exempt)) return null;
         }
+        if (!await runAsync(seesMember(tx, createPermissions(tx), user, targetId))) throw new Error('You cannot message this person yet.');
         const count = await directMessages.recentCount(tx, user.id);
         if (count.n >= NEW_DMS_PER_HOUR) {
           throw new Error('You have started a lot of new conversations in the last hour. Try again later.');
@@ -214,7 +218,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       const channel = await tx.prepare(`
         SELECT c.* FROM channels c
         JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
-        WHERE c.code = ? AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.user_id = cm.user_id)
+        WHERE c.code = ? AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = cm.user_id)
         FOR SHARE OF c, cm
       `).get(user.id, code);
       if (!channel) throw new Error('Not a member of this channel');
@@ -235,8 +239,8 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       }
 
       const permissions = createPermissions(tx);
-      const level = await checkChannelPosting(tx, socket, channel, permissions, saved);
-      if (level === null) return null;
+      const skips = await checkChannelPosting(tx, socket, channel, permissions, saved);
+      if (skips === null) return null;
 
       // Forum topics carry a title, a pick of the forum's tags and the
       // poster's NSFW mark. All three are ignored outside forums, so a stale
@@ -244,7 +248,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       let topic = null;
       if (channel.is_forum) {
         const title = topicTitle(data.title);
-        if (title) await checkText(tx, title, user, saved, { surface: 'message', effectiveLevel: level });
+        if (title) await checkText(tx, title, user, saved, { surface: 'message', exempt: skips.filter });
         topic = { title, tags: pickTopicTags(channel.forum_tags, data.tags), nsfw: data.nsfw === true };
       }
 
@@ -255,29 +259,31 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
           content = split[1];
           breakChain = 1;
         }
-        content = await cleanRoomText(tx, data, content, user, channel, permissions, saved, level);
+        content = await cleanRoomText(tx, data, content, user, channel, permissions, saved, skips);
       } else if (needsUnmigratedSend(data, content)) {
         throw new Error(unavailable);
       }
       if (!content) return null;
 
-      // Reply data is scoped to the same channel and locked through the write.
+      // Reply data is scoped to the same channel, to what the sender may read,
+      // and locked through the write.
       // Ephemeral messages need their own workers before they can be quoted.
       let reply = null;
       if (Number.isSafeInteger(data.replyTo) && data.replyTo > 0) {
+        const read = since(tx, await permissions.historyStart(user.id, channel.id));
         reply = await tx.prepare(`${REPLY_CONTEXT_SELECT}
           WHERE m.id = ? AND m.channel_id = ? AND m.thread_id IS NULL
-            AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
+            AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0${read.sql}
           FOR SHARE OF m
-        `).get(data.replyTo, channel.id);
+        `).get(data.replyTo, channel.id, ...read.params);
       }
-      const slowKey = checkSlowMode(user, channel, level);
+      const slowKey = checkSlowMode(user, channel, skips);
       const row = await insertMessage(tx, {
         channelId: channel.id, userId: user.id, content, replyTo: reply?.id ?? null,
         silent: picked.silent ? 1 : 0, breakChain,
         topicTitle: topic?.title ?? null, topicTags: topic?.tags.length ? JSON.stringify(topic.tags) : null, topicNsfw: topic?.nsfw ? 1 : 0,
       });
-      const members = await channelMembers(tx, channel, permissions);
+      const members = await channelMembers(tx, channel);
       return {
         slowKey, channelId: channel.id, memberIds: new Set(members.map(member => member.id)),
         message: {
@@ -311,22 +317,22 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     const user = socket.user;
     let slowKey;
     const refusalOf = check => { try { check(); return null; } catch (err) { return err.message; } };
-    const levelIn = (perms, channelId) => (user.isAdmin ? 100 : perms.getUserEffectiveLevel(user.id, channelId));
+    const skips = async (perms, permission, channelId) => perms.userHasPermission(user.id, permission, channelId);
     return {
       run: (work, failed) => withPostingTransaction(user, async tx => ({ effect: await runAsync(work(tx)), slowKey }))
         .then(({ effect }) => effect?.(), failed),
       flood: () => refusalOf(() => checkFlood(user)),
-      youngAccount: async (tx, perms, channelId) => refuseYoungAccount(socket, await postingSettings(tx), await levelIn(perms, channelId)),
+      youngAccount: async (tx, perms, channelId) => refuseYoungAccount(socket, await postingSettings(tx), await skips(perms, 'skip_link_filter', channelId)),
       async text(tx, perms, text, { surface, channelId }) {
-        const refusal = await textRefusal(tx, text, user, await postingSettings(tx), { surface, effectiveLevel: await levelIn(perms, channelId) });
+        const refusal = await textRefusal(tx, text, user, await postingSettings(tx), { surface, exempt: await skips(perms, 'skip_link_filter', channelId) });
         return refusal ? () => {
           socket.emit('automod-refused', { surface });
           socket.emit('error-msg', refusal);
         } : null;
       },
       async slowMode(tx, perms, channel) {
-        const level = await levelIn(perms, channel.id);
-        return refusalOf(() => { slowKey = checkSlowMode(user, channel, level); });
+        const slowMode = await skips(perms, 'skip_slow_mode', channel.id);
+        return refusalOf(() => { slowKey = checkSlowMode(user, channel, { slowMode }); });
       },
     };
   }

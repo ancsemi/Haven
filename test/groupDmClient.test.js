@@ -91,7 +91,7 @@ test('a kick from a channel names the channel instead of sounding like the serve
   handlers.kicked({ channelCode: lounge.code, reason: '' });
   handlers.kicked({ channelCode: lounge.code, reason: 'spam' });
   handlers.kicked({ channelCode: 'ffffffff', reason: '' });
-  assert.deepEqual(toasts.map((x) => x.message), ['You were kicked from #lounge', 'You were kicked from #lounge: spam', 'You were kicked']);
+  assert.deepEqual(toasts.map((x) => x.message), ['You were removed from #lounge', 'You were removed from #lounge: spam', 'You were removed from a channel']);
 });
 
 test('a group that goes away closes in the pop-out DM window too', () => {

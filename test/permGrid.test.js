@@ -1,6 +1,6 @@
-// Permissions grid (Settings → Permissions): the seeded defaults, the Users
-// tab chips going through assign-role / revoke-role, and set-user-server-perms
-// leaving alone anything the grid did not show or the editor may not touch.
+// Roles and permissions: the seeded defaults, giving and taking one role, the
+// order of roles, overrides for one member, and what an administrator who is
+// not the Owner still cannot do.
 //
 // Boots a real server on a scratch data dir and drives it over socket.io.
 
@@ -54,7 +54,7 @@ test.before(async () => {
 
 test.after(() => { server?.kill(); try { fs.rmSync(DATA, { recursive: true, force: true }); } catch {} });
 
-test('permissions grid: defaults, chips, and per-user ticks', async (t) => {
+test('roles, their order and member overrides', async (t) => {
   const admin = await post('/api/auth/register', { username: 'admin', password: 'permgrid123', eulaVersion: '2.0', ageVerified: true });
   const bob = await post('/api/auth/register', { username: 'bob', password: 'permgrid123', eulaVersion: '2.0', ageVerified: true });
   const cara = await post('/api/auth/register', { username: 'cara', password: 'permgrid123', eulaVersion: '2.0', ageVerified: true });
@@ -67,10 +67,10 @@ test('permissions grid: defaults, chips, and per-user ticks', async (t) => {
   const { roles: seeded } = await ask(A, 'get-roles', {});
   const byName = Object.fromEntries(seeded.map((r) => [r.name, r]));
 
-  await t.test('a new server seeds Member (auto-assign), Mod and Channel Mod', () => {
-    assert.ok(byName.Member && byName.Mod && byName['Channel Mod'], `seeded: ${seeded.map((r) => r.name).join(', ')}`);
+  await t.test('a new server seeds Member (auto-assign) and Mod', () => {
+    assert.ok(byName.Member && byName.Mod, `seeded: ${seeded.map((r) => r.name).join(', ')}`);
     assert.strictEqual(byName.Member.auto_assign, 1);
-    assert.strictEqual(byName['Channel Mod'].scope, 'channel');
+    assert.ok(seeded.every((r) => r.scope === 'server'), 'roles count in the whole server');
     assert.ok(byName.Mod.permissions.includes('manage_tags'), 'Mod can manage tags like the Server Mod on main');
   });
 
@@ -78,7 +78,6 @@ test('permissions grid: defaults, chips, and per-user ticks', async (t) => {
     const panel = await ask(A, 'get-perm-panel', {});
     assert.ok(Array.isArray(panel.roles) && Array.isArray(panel.users), 'panel has roles and users');
     assert.ok(panel.roles.every((r) => r.level > 0), 'roles above level 0');
-    assert.ok(panel.roles.some((r) => r.scope === 'channel'), 'channel roles are in the grid too');
     const bobRow = panel.users.find((u) => u.id === bob.user.id);
     assert.ok(bobRow && bobRow.roleIds.includes(byName.Member.id), 'bob holds the auto-assigned Member role');
     const denied = await ask(C, 'get-perm-panel', {});
@@ -108,62 +107,95 @@ test('permissions grid: defaults, chips, and per-user ticks', async (t) => {
     assert.strictEqual(res, 'no-handler');
   });
 
-  await t.test('a tick only touches the permissions the grid showed', async () => {
-    // Give bob something the grid does not show.
-    let res = await ask(A, 'set-user-server-perms', { userId: bob.user.id, permissions: ['transfer_admin'], known: ['transfer_admin'] });
-    assert.ok(res.success && res.permissions.includes('transfer_admin'), 'admin granted transfer_admin as an override');
+  const set = (sock, user, permission, allowed) => ask(sock, 'set-user-server-perm', { userId: user.user.id, permission, allowed });
+  const order = async () => (await ask(A, 'get-roles', {})).roles.filter((r) => r.level > 0).sort((a, b) => b.level - a.level).map((r) => r.id);
+  // The Owner puts a role right on top of another one.
+  const putAbove = async (id, other) => {
+    const ids = (await order()).filter((x) => x !== id);
+    ids.splice(ids.indexOf(other), 0, id);
+    const res = await ask(A, 'set-role-order', { roleIds: ids });
+    assert.ok(res.success, JSON.stringify(res));
+  };
 
-    // Now tick use_tts off with a grid that never mentioned transfer_admin.
-    res = await ask(A, 'set-user-server-perms', { userId: bob.user.id, permissions: [], known: ['use_tts'] });
-    assert.ok(res.success, 'save ok');
-    assert.ok(!res.permissions.includes('use_tts'), 'use_tts is off');
-    assert.ok(res.permissions.includes('transfer_admin'), 'transfer_admin survived a save that did not list it');
-    assert.ok(res.permissions.includes('view_history'), 'a Member perm the grid did not list is untouched');
-
-    // Ticking it back on works too.
-    res = await ask(A, 'set-user-server-perms', { userId: bob.user.id, permissions: ['use_tts'], known: ['use_tts'] });
-    assert.ok(res.permissions.includes('use_tts') && res.permissions.includes('transfer_admin'));
-
-    const log = await ask(A, 'get-audit-log', { action: 'user_perms_update' });
-    assert.ok(log.rows && log.rows.length >= 3, 'each save wrote an audit entry');
-    const last = JSON.parse(log.rows[0].details);
-    assert.deepStrictEqual(last.granted, ['use_tts']);
-    assert.strictEqual(log.rows[0].target_id, bob.user.id);
+  await t.test('an override touches one permission and neutral gives it back to the roles', async () => {
+    let res = await set(A, bob, 'use_tts', false);
+    assert.ok(res.success && !res.permissions.includes('use_tts') && res.permissions.includes('view_history'));
+    res = await set(A, bob, 'use_tts', null);
+    assert.ok(res.permissions.includes('use_tts'), 'Member says yes again');
+    res = await set(A, bob, 'ban_user', true);
+    assert.ok(res.permissions.includes('ban_user'));
+    assert.ok((await ask(A, 'revoke-role', { userId: bob.user.id, roleId: byName.Member.id })).success);
+    const row = (await ask(A, 'get-perm-panel', {})).users.find((u) => u.id === bob.user.id);
+    assert.ok(row.permissions.includes('ban_user'), 'an override outlives the roles');
+    assert.ok((await ask(A, 'assign-role', { userId: bob.user.id, roleId: byName.Member.id })).success);
+    assert.ok((await set(A, bob, 'transfer_admin', true)).error, 'handing over the server is no permission');
   });
 
-  await t.test('a non-admin editor cannot strip what they do not hold, nor edit above their level', async () => {
-    // cara: level 40, manage_roles but no ban_user.
-    const editor = await ask(A, 'create-role', { name: 'Editor', level: 40, color: '#0000ff', permissions: ['manage_roles', 'promote_user', 'view_history'] });
-    assert.ok((await ask(A, 'assign-role', { userId: cara.user.id, roleId: editor.roleId })).success);
-    // bob: ban_user as an admin-granted override on Member.
-    let res = await ask(A, 'set-user-server-perms', { userId: bob.user.id, permissions: ['ban_user'], known: ['ban_user'] });
-    assert.ok(res.permissions.includes('ban_user'));
-    await wait(200);
+  const editor = await ask(A, 'create-role', { name: 'Editor', permissions: ['manage_roles', 'promote_user', 'view_history'] });
+  const boss = await ask(A, 'create-role', { name: 'Boss', permissions: [] });
+  await putAbove(editor.roleId, helper.roleId);
+  await putAbove(boss.roleId, editor.roleId);
+  assert.ok((await ask(A, 'assign-role', { userId: cara.user.id, roleId: editor.roleId })).success);
+  await wait(200);
 
-    res = await ask(C, 'set-user-server-perms', { userId: bob.user.id, permissions: [], known: ['ban_user', 'view_history', 'use_tts'] });
-    assert.ok(res.success, `cara can save: ${res.error || ''}`);
-    assert.ok(res.permissions.includes('ban_user'), 'ban_user stays: cara does not hold it');
-    assert.ok(res.permissions.includes('transfer_admin'), 'admin-only override stays');
-    assert.ok(!res.permissions.includes('view_history'), 'view_history, which cara holds, is off');
+  await t.test('a role manager gives only what they hold, to people below them', async () => {
+    assert.ok((await set(C, bob, 'ban_user', false)).error, 'cara does not hold ban_user');
+    assert.ok((await set(C, bob, 'administrator', true)).error);
+    assert.ok((await set(C, bob, 'view_history', false)).success);
+    assert.ok((await set(C, bob, 'view_history', null)).success);
+    assert.ok((await set(C, cara, 'ban_user', true)).error, 'not herself');
+    assert.ok((await set(C, admin, 'view_history', false)).error, 'not the Owner');
 
-    res = await ask(C, 'set-user-server-perms', { userId: bob.user.id, permissions: ['transfer_admin', 'ban_user', 'view_history'], known: ['transfer_admin', 'ban_user', 'view_history'] });
-    assert.ok(res.permissions.includes('view_history'), 'view_history back on');
+    await ask(C, 'update-role', { roleId: helper.roleId, permissions: ['upload_files', 'administrator'] });
+    assert.ok(!(await ask(A, 'get-roles', {})).roles.find((r) => r.id === helper.roleId).permissions.includes('administrator'));
+    assert.ok((await ask(C, 'update-role', { roleId: editor.roleId, name: 'Mine' })).error, 'her own role is not hers to change');
+    assert.ok((await ask(C, 'delete-role', { roleId: boss.roleId })).error);
+    assert.ok((await ask(C, 'assign-role', { userId: bob.user.id, roleId: boss.roleId })).error);
 
-    // bob outranks cara now: she cannot touch him.
-    const boss = await ask(A, 'create-role', { name: 'Boss', level: 60, color: '#ff00ff', permissions: [] });
     assert.ok((await ask(A, 'assign-role', { userId: bob.user.id, roleId: boss.roleId })).success);
     await wait(200);
-    res = await ask(C, 'set-user-server-perms', { userId: bob.user.id, permissions: [], known: ['view_history'] });
-    assert.ok(res.error && /level/i.test(res.error), `refused above her level: ${res.error}`);
-    res = await ask(C, 'assign-role', { userId: bob.user.id, roleId: boss.roleId });
-    assert.ok(res.error, 'a chip for a role at or above her level is refused');
+    assert.ok((await set(C, bob, 'view_history', false)).error, 'bob ranks above her now');
+    assert.ok((await ask(A, 'revoke-role', { userId: bob.user.id, roleId: boss.roleId })).success);
+  });
+
+  await t.test('roles are only moved below your own', async () => {
+    const now = await order();
+    const swap = (a, b) => now.map((id) => (id === a ? b : id === b ? a : id));
+    assert.ok((await ask(C, 'set-role-order', { roleIds: swap(helper.roleId, boss.roleId) })).error);
+    assert.ok((await ask(C, 'set-role-order', { roleIds: swap(helper.roleId, editor.roleId) })).error);
+    assert.ok((await ask(C, 'set-role-order', { roleIds: now.slice(1) })).error, 'every role has to be there');
+    assert.ok((await ask(C, 'set-role-order', { roleIds: [...now.slice(1), now[1]] })).error, 'and once each');
+    assert.deepStrictEqual(await order(), now, 'nothing moved');
+    assert.ok((await ask(C, 'set-role-order', { roleIds: swap(helper.roleId, byName.Member.id) })).success, 'below her she may');
+    const made = await ask(C, 'create-role', { name: 'Hers', below: boss.roleId, permissions: ['ban_user', 'administrator', 'view_history'] });
+    const role = (await ask(A, 'get-roles', {})).roles.find((r) => r.id === made.roleId);
+    assert.deepStrictEqual(role.permissions, ['view_history']);
+    const after = await order();
+    assert.ok(after.indexOf(made.roleId) > after.indexOf(editor.roleId), 'a new role lands below its maker');
+  });
+
+  await t.test('an administrator passes every permission check but has no rank from it', async () => {
+    assert.ok((await ask(A, 'update-role', { roleId: editor.roleId, permissions: ['administrator'] })).success);
+    await wait(300);
+    assert.ok((await set(C, bob, 'ban_user', null)).success, 'every permission is hers to give');
+    assert.ok((await ask(C, 'get-audit-log', {})).rows, 'and she passes other checks');
+    assert.ok((await ask(C, 'delete-role', { roleId: boss.roleId })).error, 'not a role above her');
+    assert.ok((await ask(C, 'update-role', { roleId: editor.roleId, color: '#ffffff' })).error, 'nor her own');
+    assert.ok((await set(C, admin, 'view_history', false)).error, 'nor the Owner');
+    assert.ok((await ask(C, 'reset-roles-to-default', {})).error);
+    assert.ok((await ask(C, 'transfer-admin', { userId: cara.user.id, password: 'permgrid123' })).error);
+    assert.ok((await ask(A, 'update-role', { roleId: byName.Member.id, permissions: ['administrator'] })).error, 'never on the role everyone gets');
+    assert.ok((await ask(A, 'update-role', { roleId: editor.roleId, autoAssign: true })).error, 'and the role with it is never automatic');
+    assert.ok((await ask(A, 'revoke-role', { userId: cara.user.id, roleId: editor.roleId })).success);
+    await wait(300);
+    assert.ok((await ask(C, 'get-perm-panel', {})).error, 'gone at once with the role');
   });
 
   await t.test('Reset to Default seeds the stock roles and the Admin role, as on a new server', async () => {
     const res = await ask(A, 'reset-roles-to-default', {});
     assert.ok(res.success || !res.error, `reset ok: ${res.error || ''}`);
     const { roles } = await ask(A, 'get-roles', {});
-    assert.deepStrictEqual(roles.map((r) => r.name).sort(), ['Admin', 'Channel Mod', 'Member', 'Mod']);
+    assert.deepStrictEqual(roles.map((r) => r.name).sort(), ['Admin', 'Member', 'Mod']);
   });
 
   A.close(); C.close();

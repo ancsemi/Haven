@@ -1,11 +1,12 @@
 'use strict';
 
+const { since } = require('../messageHistory');
 const { utcStamp } = require('../socketHandlers/helpers');
 
 function messageChannel(db, code, { messageId = null, pinning = false } = {}) {
   const lock = db.sql.lock(pinning ? 'noKeyUpdate' : 'share', 'c');
   return db.prepare(`
-    SELECT c.id, c.code, c.name, c.is_dm, c.is_group, c.is_forum, c.role_gate, c.reactions_enabled,
+    SELECT c.id, c.code, c.name, c.is_dm, c.is_group, c.is_forum, c.reactions_enabled,
            c.read_only, c.text_enabled, c.media_enabled, c.slow_mode_interval
     FROM channels c
     ${code === null ? 'JOIN messages m ON m.channel_id = c.id WHERE m.id = ?' : 'WHERE c.code = ?'}
@@ -37,14 +38,6 @@ function messageAuthor(db, userId) {
   return db.prepare('SELECT COALESCE(display_name, username) AS name FROM users WHERE id = ?').get(userId);
 }
 
-function ownDeleteOverride(db, userId, channelIds) {
-  const marks = channelIds.map(() => '?').join(',');
-  return db.prepare(`
-    SELECT allowed FROM user_role_perms WHERE user_id = ? AND permission = 'delete_own_messages'
-      AND (channel_id IS NULL OR channel_id IN (${marks})) ORDER BY allowed ASC LIMIT 1
-  `).get(userId, ...channelIds);
-}
-
 function deleteMessage(db, messageId) {
   return db.prepare('DELETE FROM messages WHERE id = ?').run(messageId);
 }
@@ -53,8 +46,12 @@ function findPin(db, messageId) {
   return db.prepare('SELECT id, channel_id FROM pinned_messages WHERE message_id = ?').get(messageId);
 }
 
-function countPins(db, channelId) {
-  return db.prepare('SELECT COUNT(*) AS cnt FROM pinned_messages WHERE channel_id = ?').get(channelId);
+// All of them, or those someone may read, whose history begins at start
+// (src/messageHistory.js).
+function countPins(db, channelId, start = null) {
+  const read = since(db, start);
+  return db.prepare(`SELECT COUNT(*) AS cnt FROM pinned_messages pm JOIN messages m ON m.id = pm.message_id WHERE pm.channel_id = ?${read.sql}`)
+    .get(channelId, ...read.params);
 }
 
 function insertPin(db, messageId, channelId, userId) {
@@ -78,7 +75,8 @@ function setProtection(db, messageId, archived) {
   return db.prepare(sql).run(messageId);
 }
 
-function listPins(db, channelId, floor) {
+function listPins(db, channelId, start) {
+  const read = since(db, start);
   // Match the message history available in the PostgreSQL preview.
   const visible = db.kind === 'postgres'
     ? 'AND m.channel_id = pm.channel_id AND m.thread_id IS NULL AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0'
@@ -91,9 +89,9 @@ function listPins(db, channelId, floor) {
     JOIN messages m ON pm.message_id = m.id
     LEFT JOIN users u ON m.user_id = u.id
     LEFT JOIN users pb ON pm.pinned_by = pb.id
-    WHERE pm.channel_id = ? AND m.id > ? ${visible}
+    WHERE pm.channel_id = ? ${visible}${read.sql}
     ORDER BY pm.pinned_at DESC
-  `).all(channelId, floor);
+  `).all(channelId, ...read.params);
 }
 
 function formatPins(pins) {
@@ -108,5 +106,5 @@ function formatPins(pins) {
 
 module.exports = {
   messageChannel, messageChannelMember, messageForAction, messageAuthor,
-  ownDeleteOverride, deleteMessage, findPin, countPins, insertPin, deletePin, clearDestructAt, setProtection, listPins, formatPins,
+  deleteMessage, findPin, countPins, insertPin, deletePin, clearDestructAt, setProtection, listPins, formatPins,
 };

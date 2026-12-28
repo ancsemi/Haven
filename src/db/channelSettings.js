@@ -53,7 +53,7 @@ function subchannelSortMode(data) {
 
 function roomsForReorder(db, codes) {
   // Lock in the same order when two editors move overlapping sets of rooms.
-  return db.prepare(`SELECT id, code, role_gate, parent_channel_id FROM channels
+  return db.prepare(`SELECT id, code, parent_channel_id FROM channels
     WHERE code IN (${codes.map(() => '?').join(',')}) AND is_dm = 0 ORDER BY id${db.sql.lock('noKeyUpdate')}`).all(...codes);
 }
 

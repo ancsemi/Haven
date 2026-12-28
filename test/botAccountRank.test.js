@@ -28,7 +28,7 @@ function freshDb() {
   return db;
 }
 
-const hasPerm = (id, perm) => id === 3 && perm === 'manage_bots';
+const hasPerm = (id, perm) => id === 1 || (id === 3 && perm === 'manage_bots');
 
 test('a Bot Creator and a Bot Manager manage a bot of their own rank or lower', () => {
   const db = freshDb();
@@ -36,14 +36,16 @@ test('a Bot Creator and a Bot Manager manage a bot of their own rank or lower', 
   assert.equal(bots.access(db, { id: 3, isAdmin: false }, 10, hasPerm).full, true);
 });
 
-test('a bot that outranks them, or is the admin, is the admin\'s alone to manage', () => {
+test('a bot that outranks them, or is the Owner, is the Owner\'s alone to manage', () => {
   const db = freshDb();
   for (const actor of [{ id: 2, isAdmin: false }, { id: 3, isAdmin: false }]) {
     assert.equal(bots.access(db, actor, 11, hasPerm), null, `outranked, user ${actor.id}`);
     assert.equal(bots.access(db, actor, 12, hasPerm), null, `admin bot, user ${actor.id}`);
   }
-  assert.equal(bots.access(db, { id: 1, isAdmin: true }, 11, hasPerm).full, true);
-  assert.equal(bots.access(db, { id: 1, isAdmin: true }, 12, hasPerm).full, true);
+  // Passing every permission check is not rank.
+  assert.equal(bots.access(db, { id: 3, isAdmin: true }, 11, hasPerm), null, 'an administrator below the bot');
+  assert.equal(bots.access(db, { id: 1, isAdmin: true, isOwner: true }, 11, hasPerm).full, true);
+  assert.equal(bots.access(db, { id: 1, isAdmin: true, isOwner: true }, 12, hasPerm).full, true);
 });
 
 test('a bot cannot take the admin name', () => {

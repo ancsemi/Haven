@@ -1,13 +1,13 @@
 'use strict';
 
 // Moderation history (#5759): one record per thing a moderator did to a
-// member, kept after the mute or ban itself is lifted. Kicks, mutes, bans
+// member, kept after the mute or ban itself is lifted. Removals, mutes, bans
 // and their reversals are recorded from the audit log as they happen (see
 // fromAudit); warnings and notes are written here directly. A record is
 // never deleted, only marked revoked, so a warning given unfairly can be
 // undone and still be seen.
 //
-// The member sees their own warnings, mutes, kicks and bans, but not the
+// The member sees their own warnings, mutes, removals and bans, but not the
 // notes and not who acted. Moderators see everything.
 
 const TYPES = ['warn', 'note', 'kick', 'mute', 'unmute', 'ban', 'unban'];
@@ -54,7 +54,7 @@ function add(db, { userId, actor, type, reason = null, severity = 0, durationMin
   return mapResult(db, inserted, row => row.id);
 }
 
-// The audit log already hears about every kick, mute and ban, from people
+// The audit log already hears about every removal, mute and ban, from people
 // and from auto-mod alike; this turns those into history records. Gives the
 // new record's id, or null when the action makes none.
 const FROM_AUDIT = {

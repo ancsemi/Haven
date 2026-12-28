@@ -277,7 +277,7 @@ _openThread(parentId) {
   panel.dataset.parentId = parentId;
   this._setThreadPiPEnabled(localStorage.getItem('haven_thread_panel_pip') === '1');
   this._syncUnthreadSelectBtn?.();
-  if (this._channelBlocksPosting?.()) this._applyThreadClosed(false);
+  if (this._threadBlocksPosting(parentId)) this._applyThreadClosed(false);
 
   // Request thread messages from server
   this.socket.emit('get-thread-messages', { parentId });
@@ -344,8 +344,8 @@ _applyThreadClosed(closed) {
   const panel = document.getElementById('thread-panel');
   const note = document.getElementById('thread-closed-note');
   const text = document.getElementById('thread-closed-text');
-  const canReply = !!(this.user?.isAdmin || this._hasPerm?.('delete_message'));
-  const readOnly = !!this._channelBlocksPosting?.();
+  const canReply = !!(this.user?.isAdmin || this._hasPermHere?.('delete_message'));
+  const readOnly = this._threadBlocksPosting(this._activeThreadParent);
   panel?.classList.toggle('thread-locked', readOnly || (!!closed && !canReply));
   if (note) note.style.display = closed || readOnly ? '' : 'none';
   if (text) text.textContent = readOnly ? t('thread_runtime.read_only_no_replies') : closed ? t(canReply ? 'forum.closed_you_can_reply' : 'forum.closed_no_replies') : '';
@@ -377,7 +377,7 @@ _sendThreadMessage() {
   const content = this._autoEmoteWords(input.value.trim());
   const parentId = this._activeThreadParent;
   if (!parentId) return;
-  if (this._channelBlocksPosting?.()) return this._showToast?.(t('thread_runtime.read_only_no_replies'), 'error');
+  if (this._threadBlocksPosting(parentId)) return this._showToast?.(t('thread_runtime.read_only_no_replies'), 'error');
   const hasPending = !!(this._threadPending && this._threadPending.length);
   // Nothing to send: no text and no held attachments.
   if (!content && !hasPending) return;
@@ -446,8 +446,7 @@ _appendThreadMessage(msg, opts = {}) {
   // keeps it: there it is a comment on the post's first picture (#5753).
   const toRoot = this._isThreadRootReply(msg);
   const replyHtml = msg.replyContext && !toRoot ? this._renderReplyBanner(msg.replyContext) : '';
-  const canDelete = msg.user_id === this.user.id || this.user.isAdmin || this._canModerate();
-  const canEdit = msg.user_id === this.user.id;
+  const own = msg.user_id === this.user.id;
   const iconPair = (emoji, monoSvg) => `<span class="tb-icon tb-icon-emoji" aria-hidden="true">${emoji}</span><span class="tb-icon tb-icon-mono" aria-hidden="true">${monoSvg}</span>`;
   const iReact = iconPair('😀', '<svg class="thread-action-react-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke-width="1.8"></circle><path d="M8.5 14.5c1 1.2 2.2 1.8 3.5 1.8s2.5-.6 3.5-1.8" stroke-width="1.8" stroke-linecap="round"></path><circle cx="9.2" cy="10.2" r="1" fill="currentColor" stroke="none"></circle><circle cx="14.8" cy="10.2" r="1" fill="currentColor" stroke="none"></circle></svg>');
   const iReply = iconPair('↩️', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 8L4 12L10 16" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path><path d="M20 12H5" stroke-width="1.8" stroke-linecap="round"></path></svg>');
@@ -457,15 +456,15 @@ _appendThreadMessage(msg, opts = {}) {
   const iMore = iconPair('⋯', '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none"></circle><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"></circle><circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none"></circle></svg>');
   const threadCoreToolbarBtns = `<button data-thread-action="react" title="${t('msg_toolbar.react')}" aria-label="${t('msg_toolbar.react')}">${iReact}</button><button data-thread-action="reply" title="${t('msg_toolbar.reply')}">${iReply}</button><button data-thread-action="quote" title="${t('msg_toolbar.quote')}">${iQuote}</button>`;
   let threadOverflowToolbarBtns = '';
-  // NSFW mark (app-message-nsfw.js): your own reply, or anyone's you could delete.
-  if (canEdit || this.user.isAdmin || this._canModerate() || this._hasPerm?.('delete_message')) {
+  // NSFW mark (app-message-nsfw.js).
+  if (this._canMarkMessage(own)) {
     const iNsfw = iconPair('🔞', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z" stroke-width="1.8" stroke-linejoin="round"></path><circle cx="12" cy="12" r="2.5" stroke-width="1.8"></circle><path d="M4 4l16 16" stroke-width="1.8" stroke-linecap="round"></path></svg>');
     threadOverflowToolbarBtns += msg.nsfw
       ? `<button data-thread-action="unnsfw" title="${t('msg_toolbar.unmark_nsfw')}">${iNsfw}</button>`
       : `<button data-thread-action="nsfw" title="${t('msg_toolbar.mark_nsfw')}">${iNsfw}</button>`;
   }
-  if (canEdit) threadOverflowToolbarBtns += `<button data-thread-action="edit" title="${t('msg_toolbar.edit')}">${iEdit}</button>`;
-  if (canDelete) threadOverflowToolbarBtns += `<button data-thread-action="delete" title="${t('msg_toolbar.delete')}">${iDelete}</button>`;
+  if (this._canEditMessage(own, null, true)) threadOverflowToolbarBtns += `<button data-thread-action="edit" title="${t('msg_toolbar.edit')}">${iEdit}</button>`;
+  if (this._canDeleteMessage(msg.user_id)) threadOverflowToolbarBtns += `<button data-thread-action="delete" title="${t('msg_toolbar.delete')}">${iDelete}</button>`;
   const threadOverflowHtml = threadOverflowToolbarBtns
     ? `<div class="thread-msg-more"><button class="thread-msg-more-btn" type="button" aria-label="${t('app.actions.message_actions')}">${iMore}</button><div class="thread-msg-overflow">${threadOverflowToolbarBtns}</div></div>`
     : '';
@@ -568,7 +567,7 @@ _appendThreadMessage(msg, opts = {}) {
 // docked or popped out. Returns whether there was one to edit.
 _editLastThreadMessage() {
   const box = document.getElementById('thread-messages');
-  if (!box || !this.user) return false;
+  if (!box || !this.user || !this._canEditMessage(true, null, true)) return false;
   const mine = [...box.querySelectorAll('.thread-message')]
     .filter(el => parseInt(el.dataset.userId, 10) === this.user.id && !el.classList.contains('editing'));
   const el = mine[mine.length - 1];

@@ -15,7 +15,7 @@ function waitMessage(minutes) {
 }
 
 module.exports = function createPostingWait(socket, ctx) {
-  const { automod, getUserEffectiveLevel } = ctx;
+  const { automod, userHasPermission } = ctx;
 
   // Returns null when the account may post, or { minutes, message } when it
   // must wait. minutes is 0 when the check itself failed: that refuses too,
@@ -26,7 +26,7 @@ module.exports = function createPostingWait(socket, ctx) {
       minutes = automod.newAccountWaitMinutes({
         isAdmin: !!socket.user.isAdmin,
         createdAt: socket.user.createdAt,
-        effectiveLevel: () => getUserEffectiveLevel(socket.user.id, channelId || null)
+        exempt: () => userHasPermission(socket.user.id, 'skip_link_filter', channelId || null)
       });
     } catch (err) {
       console.warn('[automod] new-account wait check failed, refusing the post:', err.message);

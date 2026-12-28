@@ -49,23 +49,25 @@ test('someone without View Channel Members sees only themselves until they are l
   const ids = (d) => d.users.map(u => u.id).sort((a, b) => a - b);
   const everyone = [admin.id, member.id, newbie.id].sort((a, b) => a - b);
 
-  // Until the admin turns the switch on, the permission hides nothing here:
-  // an older server's first role never had it, and its members must go on
-  // seeing each other after an update.
-  assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'member_list_needs_permission'").get().value, 'false', 'off by default');
+  // On a new server Everyone has it. Taking it away, or giving it in the
+  // channel, counts at once in windows that are open.
   {
     const early = await h.connect(newbie.token);
-    const seen = h.next(early, 'online-users', (d) => inLobby(d) && d.users.length >= 2);
-    early.emit('enter-channel', { code: lobby.code });
-    A.emit('enter-channel', { code: lobby.code });
-    assert.ok((await seen).users.some(u => u.id === admin.id), 'with the switch off a new arrival sees the others');
-    const got = h.next(early, 'channel-members', inLobby);
-    early.emit('get-channel-members', { code: lobby.code });
-    assert.deepEqual((await got).members.map(m => m.id).sort((a, b) => a - b), everyone, 'and the whole @ list');
+    const seen = h.next(early, 'online-users', (d) => inLobby(d) && d.users.length === 2);
+    for (const s of [early, A]) s.emit('enter-channel', { code: lobby.code });
+    assert.deepEqual(ids(await seen), [admin.id, newbie.id].sort((a, b) => a - b), 'a new arrival sees the others');
+    const both = async (change) => {
+      const list = h.next(early, 'online-users', inLobby), names = h.next(early, 'channel-members', inLobby);
+      assert.ok((await change()).success);
+      return [ids(await list).length, (await names).members.length];
+    };
+    const held = db.prepare('SELECT permission FROM everyone_permissions').all().map(r => r.permission);
+    const line = (allowed) => h.ask(A, 'set-channel-permissions', { channelId: lobby.id, changes: [{ userId: newbie.id, permission: 'view_channel_members', allowed }] });
+    assert.deepEqual(await both(() => h.ask(A, 'set-everyone-permissions', { permissions: held.filter(p => p !== 'view_channel_members') })), [1, 1]);
+    assert.deepEqual(await both(() => line(true)), [2, 3]);
+    assert.deepEqual(await both(() => line(null)), [1, 1]);
     early.disconnect();
   }
-  A.emit('update-server-setting', { key: 'member_list_needs_permission', value: 'true' });
-  await wait(150);
 
   // The sidebar.
   const M = await h.connect(member.token);

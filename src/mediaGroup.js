@@ -40,6 +40,14 @@ function mediaCount(content) {
   return mediaLines(content).length;
 }
 
+// The uploads in a message that take being allowed to upload: not the server's
+// stickers, which anyone may send, nor what an edited message had before (was).
+function uploadedFiles(content, was = '') {
+  const file = (line) => line.replace(/^spoiler-img:/i, '');
+  const had = new Set(mediaLines(was).map(file));
+  return mediaLines(content).map(file).filter(l => !/^\/uploads\/stickers\//i.test(l) && !had.has(l));
+}
+
 // What the sender typed: every line that is not an upload.
 function typedText(content) {
   return lines(content).filter(l => !isMediaLine(l)).join('\n').trim();
@@ -99,6 +107,7 @@ module.exports = {
   isMediaLine,
   mediaLines,
   mediaCount,
+  uploadedFiles,
   typedText,
   isMediaOnly,
   hasMedia,

@@ -8,7 +8,7 @@ account, no telemetry, no paid tier. Free forever.
 ![Node](https://img.shields.io/badge/node-22%20to%2026-brightgreen)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
-One person runs the server. Everyone else joins with a code. Messages, files and
+One person runs the server. Everyone else joins with a link. Messages, files and
 voice never touch anybody else's infrastructure.
 
 <img width="1918" height="1010" alt="Haven's default look: channels and DMs on the left, the member list on the right" src="docs/img/haven-4-6-default.jpg" />
@@ -29,7 +29,7 @@ It installs Node.js for you if you do not have it.
 **Linux / macOS**, no Docker: `chmod +x start.sh && ./start.sh`
 
 Then open `https://localhost:3000`, register with the username `admin`, make a
-channel, share the code. The certificate warning on first load is expected, click
+channel, share an invite link. The certificate warning on first load is expected, click
 **Advanced** then **Proceed**.
 
 [One-click cloud deploy on Zeabur](https://zeabur.com/templates?repoURL=https://github.com/ancsemi/Haven) · [on RepoCloud](https://repocloud.io/details/Haven/) · [Full setup guide](GUIDE.md)
@@ -120,9 +120,9 @@ is open, no code needed, just sign up. Volunteer-hosted, thanks MutantRabbit.
   all work as your login.
 - **Bots and webhooks** with a REST API. Send messages, play soundboard sounds,
   register slash commands, join voice, receive signed callbacks.
-- Roles with per-channel permissions. Kick, timed mute, ban, IP bans, slow mode,
+- Roles with per-channel permissions. Timed mutes and bans, IP bans, slow mode,
   automod link filtering, an audit log, and a moderation API.
-- Guest accounts, invite links, per-channel join codes with automatic rotation.
+- Guest accounts, and invite links with use limits and expiry dates.
 - Push notifications, including UnifiedPush if you would rather leave Google out.
 - Built-in Cloudflare and LocalTunnel support, so friends can reach you without
   port forwarding.

@@ -1,13 +1,14 @@
 'use strict';
 
-const bcrypt = require('bcryptjs');
 const { utcStamp, isInt } = require('./helpers');
-const { clearChannelRuntimeState } = require('../channelRotation');
-const { ipBanRefusal } = require('../ipBanGuard');
+const { ipBanRefusal, isStaff } = require('../ipBanGuard');
 const { deletableSql } = require('../protectedMessages');
 const { scrubUserMessages } = require('../scrubMessages');
-const { revokeSessions, forgetSession } = require('../auth');
-const { dropChannelRoles } = require('../channelMemberRemoval');
+const { revokeSessions, passwordRefusal } = require('../auth');
+const { normalizeIp, socketClientIp, isIPv4, ipMatches, isValidIpOrCidr } = require('../clientIp');
+const bans = require('../bans');
+const { removeChannelMember } = require('../channelMemberRemoval');
+const { memberRules } = require('./channelAccess');
 const registerModerationReview = require('./moderationReview');
 
 // A scrub or purge leaves protected messages, and thread heads holding one,
@@ -41,169 +42,55 @@ function bulkRemoveDetails(summary, accounts) {
 }
 
 module.exports = function register(socket, ctx) {
-  registerModerationReview(socket, ctx);
-  const { io, db, state, userHasPermission, getUserEffectiveLevel,
-          emitOnlineUsers, broadcastVoiceUsers, getEnrichedChannels, logAudit,
-          invalidateIpBanCache, sendChannelMembers, handleVoiceLeave, messageLog } = ctx;
-  const { channelUsers, voiceUsers } = state;
+  const { sendBanList } = registerModerationReview(socket, ctx);
+  const { io, db, state, userHasPermission, outranks, isOwner,
+          emitOnlineUsers, logAudit, invalidateIpBanCache, messageLog } = ctx;
+  const { channelUsers } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
   const _invalidateIpCache = (typeof invalidateIpBanCache === 'function') ? invalidateIpBanCache : () => {};
 
-  // Helper: run an UPDATE only if the target table exists (avoids crash on
-  // tables that haven't been created yet, e.g. uploads, channel_emojis).
-  const _tableExists = {};
-  function updateIfTableExists(table, sql, ...params) {
-    if (_tableExists[table] === undefined) {
-      _tableExists[table] = !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table);
-    }
-    if (_tableExists[table]) db.prepare(sql).run(...params);
-  }
+  // Whose bans this person may undo: their own, and those of people below them.
+  const mayUndo = (placedBy) => ctx.mayUndo(socket.user.id, placedBy);
+  // Whom an address ban by them must not hit: themselves, and whoever doesn't
+  // rank below them.
+  const outOfReach = (id) => id === socket.user.id || !outranks(socket.user.id, id);
 
-  function removeUserFromVoice(userId) {
-    for (const [code, users] of Array.from(voiceUsers.entries())) {
-      const entry = users.get(userId);
-      if (!entry) continue;
-      const pendingKey = `${userId}:${code}`;
-      const pending = state.pendingVoiceLeave?.get(pendingKey);
-      if (pending) {
-        clearTimeout(pending.timer);
-        state.pendingVoiceLeave.delete(pendingKey);
-      }
-      const liveSocket = io.sockets.sockets.get(entry.socketId);
-      const voiceSocket = liveSocket || {
-        id: entry.socketId,
-        user: {
-          id: userId,
-          displayName: entry.username,
-          isBot: !!entry.isBot,
-          webhookId: entry.webhookId,
-        },
-        leave() {},
-      };
-      handleVoiceLeave(voiceSocket, code);
-    }
-  }
-
-  // ── Full account-purge cascade ──────────────────────────
-  // Deletes a user and cleans up / reassigns all of their rows. Caller MUST
-  // wrap this in a db.transaction. Shared by the single delete-user handler
-  // and the bulk-remove-users cleanup tool so both stay in lockstep.
-  // `targetUser` needs { username, display_name }. Gives the message log's
-  // snapshot of the messages it scrubbed, for the caller to hand over once
-  // the transaction is done.
-  function purgeUserCascade(uid, targetUser, actorId, scrubMessages, reason) {
-    let logged = null;
-    db.prepare('DELETE FROM reactions WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM mutes WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM bans WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM channel_members WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM user_roles WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM read_positions WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM fcm_tokens WHERE user_id = ?').run(uid);
-    db.prepare('UPDATE pinned_messages SET pinned_by = ? WHERE pinned_by = ?').run(actorId, uid);
-    db.prepare('DELETE FROM high_scores WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM eula_acceptances WHERE user_id = ?').run(uid);
-    db.prepare('DELETE FROM user_preferences WHERE user_id = ?').run(uid);
-    updateIfTableExists('user_connections', 'DELETE FROM user_connections WHERE user_id = ?', uid);
-    try { ctx.state?.activity?.clearUser(uid); } catch { /* presence is best-effort */ }
-    db.prepare('UPDATE channels SET created_by = NULL WHERE created_by = ?').run(uid);
-    updateIfTableExists('uploads', 'UPDATE uploads SET uploaded_by = NULL WHERE uploaded_by = ?', uid);
-    updateIfTableExists('channel_emojis', 'UPDATE channel_emojis SET uploaded_by = NULL WHERE uploaded_by = ?', uid);
-    db.prepare('UPDATE bans SET banned_by = ? WHERE banned_by = ?').run(actorId, uid);
-    db.prepare('UPDATE mutes SET muted_by = ? WHERE muted_by = ?').run(actorId, uid);
-    db.prepare('UPDATE user_roles SET granted_by = NULL WHERE granted_by = ?').run(uid);
-    updateIfTableExists('webhook_configs', 'UPDATE webhook_configs SET created_by = NULL WHERE created_by = ?', uid);
-    db.prepare('UPDATE whitelist SET added_by = NULL WHERE added_by = ?').run(uid);
-    db.prepare('UPDATE deleted_users SET deleted_by = NULL WHERE deleted_by = ?').run(uid);
-    if (scrubMessages) {
-      logged = messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid).map(r => r.id));
-      db.prepare(`DELETE FROM pinned_messages WHERE message_id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`).run(uid);
-      db.prepare(`DELETE FROM messages WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`).run(uid);
-      db.prepare('UPDATE messages SET user_id = NULL WHERE user_id = ?').run(uid);
-    } else {
-      db.prepare('UPDATE messages SET user_id = NULL WHERE user_id = ?').run(uid);
-    }
-    db.prepare('DELETE FROM users WHERE id = ?').run(uid);
-    db.prepare('INSERT INTO deleted_users (username, display_name, reason, deleted_by) VALUES (?, ?, ?, ?)').run(
-      targetUser.username, targetUser.display_name, reason || '', actorId
-    );
-    return logged;
-  }
-
-  // Signs the account out everywhere, takes it out of every list and call,
-  // then deletes it. Shared with bot accounts (socketHandlers/botAccounts.js).
-  function removeAccount(targetUser, scrubMessages, reason) {
-    const uid = targetUser.id;
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === uid) {
-        s.emit('banned', { reason: 'Your account has been deleted by an admin.' });
-        s.disconnect(true);
-      }
-    }
-    for (const [code, users] of channelUsers) {
-      if (users.has(uid)) {
-        users.delete(uid);
-        emitOnlineUsers(code);
-      }
-    }
-    removeUserFromVoice(uid);
-    const logged = db.transaction(() => purgeUserCascade(uid, targetUser, socket.user.id, scrubMessages, reason))();
-    messageLog?.deleted(logged, { id: socket.user.id, username: socket.user.username }, 'account_removed');
-  }
-  ctx.removeAccount = removeAccount;
-
-  // Whether this person could undo a ban placed by that one: an admin's
-  // stands, as does one from someone of equal or higher rank. The same rule
-  // as unban-user and the HTTP routes (modMayUndo in server.js).
-  function mayUndo(placedBy) {
-    if (socket.user.isAdmin || !placedBy || placedBy === socket.user.id) return true;
-    if (db.prepare('SELECT is_admin FROM users WHERE id = ?').get(placedBy)?.is_admin) return false;
-    return getUserEffectiveLevel(placedBy) < getUserEffectiveLevel(socket.user.id);
-  }
-
-  // ── Kick user ───────────────────────────────────────────
+  // ── Remove from channel, with a reason ──────────────────
+  // Out of the channel this connection has open. The event keeps the name bots
+  // and older apps know. Channel settings remove people quietly instead
+  // (remove-from-channel).
   socket.on('kick-user', async (data) => {
     if (!data || typeof data !== 'object') return;
-    const kickCode = socket.currentChannel;
-    const kickCh = kickCode ? db.prepare('SELECT id FROM channels WHERE code = ?').get(kickCode) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'kick_user', kickCh ? kickCh.id : null)) {
-      return socket.emit('error-msg', 'You don\'t have permission to kick users');
+    const kickCh = socket.currentChannel ? db.prepare('SELECT id, code, name, is_dm, is_group FROM channels WHERE code = ?').get(socket.currentChannel) : null;
+    if (!kickCh) return;
+    // A one to one DM belongs to its two people. A group goes by whoever
+    // started it (remove-group-member), and administrators who are in it.
+    if (kickCh.is_dm && !kickCh.is_group) return socket.emit('error-msg', 'You can\'t remove someone from a DM');
+    if (kickCh.is_dm ? !socket.user.isAdmin : !memberRules(ctx, socket.user, kickCh).canRemove) {
+      return socket.emit('error-msg', 'You don\'t have permission to remove people from this channel');
     }
     if (!isInt(data.userId)) return;
     if (data.userId === socket.user.id) {
-      return socket.emit('error-msg', 'You can\'t kick yourself');
+      return socket.emit('error-msg', 'You can\'t remove yourself');
     }
-    // A one to one DM belongs to its two people: nobody kicks from it. A
-    // moderator who is not the admin kicks only from a channel they are in.
-    if (kickCh) {
-      const kc = db.prepare('SELECT is_dm, is_group, role_gate FROM channels WHERE id = ?').get(kickCh.id);
-      if (kc && kc.is_dm && !kc.is_group) return socket.emit('error-msg', 'You can\'t kick someone from a DM');
-      if (!socket.user.isAdmin && (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(kickCh.id, socket.user.id)
-          || (kc && !kc.is_dm && !ctx.roleGateAllows(socket.user.id, { id: kickCh.id, role_gate: kc.role_gate })))) {
-        return socket.emit('error-msg', 'You can only kick from a channel you are in');
-      }
+    // Their messages go by the permission to delete them.
+    if (data.scrubMessages && !['delete_message', 'delete_lower_messages'].some(p => userHasPermission(socket.user.id, p, kickCh.id))) {
+      return socket.emit('error-msg', 'You don\'t have permission to delete their messages');
     }
 
-    if (!socket.user.isAdmin) {
-      const myLevel = getUserEffectiveLevel(socket.user.id, kickCh ? kickCh.id : null);
-      const targetLevel = getUserEffectiveLevel(data.userId, kickCh ? kickCh.id : null);
-      if (targetLevel >= myLevel) {
-        return socket.emit('error-msg', 'You can\'t kick a user with equal or higher rank');
-      }
+    if (!outranks(socket.user.id, data.userId)) {
+      return socket.emit('error-msg', 'You can\'t remove someone of equal or higher rank');
     }
 
-    const code = socket.currentChannel;
-    if (!code) return;
-
-    // Kicking is a membership change, so a member who is away can be kicked
-    // the same as one who is here. Only the live parts (the kicked notice,
-    // the socket rooms, the online list) need a connection to exist.
+    const code = kickCh.code;
+    // A member who is away can be removed the same as one who is here. Only
+    // the live parts (the notice, the socket rooms, the online list) need a
+    // connection to exist.
     const targetUser = db.prepare('SELECT id, username, display_name FROM users WHERE id = ?').get(data.userId);
     if (!targetUser) return socket.emit('error-msg', 'User not found');
     const channelRoom = channelUsers.get(code);
     const targetInfo = channelRoom ? channelRoom.get(data.userId) : null;
-    const isMember = kickCh ? !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(kickCh.id, data.userId) : false;
+    const isMember = !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(kickCh.id, data.userId);
     if (!targetInfo && !isMember) {
       return socket.emit('error-msg', 'User is not in this channel');
     }
@@ -211,46 +98,14 @@ module.exports = function register(socket, ctx) {
     const kickReason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
     const targetSockets = [...io.sockets.sockets.values()].filter(s => s.user && s.user.id === data.userId);
 
-    // A group DM is encrypted with a key every member holds, so a kick there
-    // is the same as leaving it: the kicked person loses the group on every
-    // device at once, and the members still in it are told, which makes them
-    // replace the key the kicked person has. (#5740)
-    const groupKick = !!(kickCh && isMember && typeof ctx.leaveGroupDm === 'function'
-      && db.prepare('SELECT 1 FROM channels WHERE id = ? AND is_dm = 1 AND is_group = 1').get(kickCh.id));
-
-    if (groupKick) {
-      // Told first, while their app still knows the group's name.
-      for (const ts of targetSockets) ts.emit('kicked', { channelCode: code, group: true, reason: kickReason });
-      await ctx.leaveGroupDm(code, data.userId, []);
-    } else {
-      if (kickCh) {
-        db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(kickCh.id, data.userId);
-        const subs = db.prepare('SELECT id FROM channels WHERE parent_channel_id = ?').all(kickCh.id);
-        const delSub = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?');
-        subs.forEach(s => delSub.run(s.id, data.userId));
-        // Roles they held in that channel go too.
-        dropChannelRoles(db, data.userId, [kickCh.id, ...subs.map(s => s.id)]);
-      }
-
-      if (targetInfo) {
-        io.to(targetInfo.socketId).emit('kicked', { channelCode: code, reason: kickReason });
-      }
-
-      // Out of the call as well as the chat, before the code rotates below:
-      // someone still in the voice room would be handed the new code.
-      const subCodes = kickCh ? db.prepare('SELECT code FROM channels WHERE parent_channel_id = ?').all(kickCh.id).map(r => r.code) : [];
-      ctx.liveAccess?.cutOff(data.userId, [code, ...subCodes], 'You were kicked from this channel');
-
-      for (const ts of targetSockets) {
-        if (ts.currentChannel === code) ts.currentChannel = null;
-        ts.leave(`channel:${code}`);
-        if (kickCh) {
-          const subs = db.prepare('SELECT code FROM channels WHERE parent_channel_id = ?').all(kickCh.id);
-          subs.forEach(sub => ts.leave(`channel:${sub.code}`));
-        }
-        ts.emit('channels-list', getEnrichedChannels(data.userId, false, (room) => ts.join(room)));
-      }
-    }
+    // A group DM is encrypted with a key every member holds, so being removed
+    // is the same as leaving it: they lose the group on every device at once,
+    // and the members still in it are told, which makes them replace the key
+    // that person has. (#5740)
+    // Told first, on every device, while their app still knows its name.
+    for (const ts of targetSockets) ts.emit('kicked', { channelCode: code, group: !!kickCh.is_dm, reason: kickReason });
+    if (kickCh.is_dm) await ctx.leaveGroupDm(code, data.userId, []);
+    else removeChannelMember(ctx, kickCh, data.userId, { quiet: true, toast: false });
 
     if (channelRoom) {
       channelRoom.delete(data.userId);
@@ -262,7 +117,7 @@ module.exports = function register(socket, ctx) {
     io.to(`channel:${code}`).emit('new-message', {
       channelCode: code,
       message: {
-        id: 0, content: `${targetName} was kicked`, created_at: new Date().toISOString(),
+        id: 0, content: `${targetName} was removed`, created_at: new Date().toISOString(),
         username: 'System', user_id: 0, reply_to: null, replyContext: null, reactions: [], edited_at: null, system: true
       }
     });
@@ -271,24 +126,20 @@ module.exports = function register(socket, ctx) {
     // channel. The audit log records the scope that was used, not the one asked for.
     const scrubScope = data.scrubMessages ? ((socket.user.isAdmin && data.scrubScope === 'server') ? 'server' : 'channel') : null;
     let scrubbed = 0;
-    if (scrubScope === 'server' || (scrubScope === 'channel' && kickCh)) {
+    if (scrubScope) {
       try {
         scrubbed = (await scrubUserMessages({ db, io, messageLog }, data.userId, { channelId: scrubScope === 'channel' ? kickCh.id : null, by: socket.user })).deleted;
       } catch (err) {
-        console.error('Kick scrub failed:', err);
-        socket.emit('error-msg', 'Kicked, but their messages could not all be removed');
+        console.error('Scrub after removing someone failed:', err);
+        socket.emit('error-msg', 'Removed, but their messages could not all be removed');
       }
     }
 
-    socket.emit('toast', { message: scrubbed ? `Kicked ${targetName} and removed ${scrubbed} message${scrubbed === 1 ? '' : 's'}` : `Kicked ${targetName}`, type: 'success' });
+    socket.emit('toast', { message: `Removed ${targetName}${scrubbed ? ` and ${scrubbed} message${scrubbed === 1 ? '' : 's'}` : ''}`, type: 'success' });
     _audit({ actor: socket.user, action: 'user_kick',
       target_type: 'user', target_id: data.userId, target_name: targetName,
-      details: { channelCode: code, reason: data.reason || null,
+      details: { channel: kickCh.is_dm ? null : kickCh.name, channelId: kickCh.id, reason: kickReason || null,
         scrubMessages: !!data.scrubMessages, scrubScope, scrubbed } });
-    // Last, since everything above still addresses the channel by its old
-    // code: a kicked person must not be able to walk back into a private
-    // channel with the code they already know.
-    if (kickCh && typeof ctx.rotatePrivateCodesAfterRemoval === 'function') ctx.rotatePrivateCodesAfterRemoval(kickCh.id);
   });
 
   // ── Scrub a banned person's messages ────────────────────
@@ -299,15 +150,15 @@ module.exports = function register(socket, ctx) {
   socket.on('scrub-user-messages', async (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object' || !isInt(data.userId)) return cb({ error: 'Invalid request' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) {
+    if (!userHasPermission(socket.user.id, 'ban_user')) {
       return cb({ error: 'You don\'t have permission to remove their messages' });
     }
-    const target = db.prepare('SELECT id, username, is_admin FROM users WHERE id = ?').get(data.userId);
+    const target = db.prepare('SELECT id, username FROM users WHERE id = ?').get(data.userId);
     if (!target) return cb({ error: 'User not found' });
-    if (!db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(target.id)) {
+    if (!db.prepare('SELECT 1 FROM active_bans WHERE user_id = ?').get(target.id)) {
       return cb({ error: 'Only a banned member\'s messages can be removed from here' });
     }
-    if (!socket.user.isAdmin && (target.is_admin || getUserEffectiveLevel(target.id) >= getUserEffectiveLevel(socket.user.id))) {
+    if (!outranks(socket.user.id, target.id)) {
       return cb({ error: 'You can\'t do that to someone of equal or higher rank' });
     }
     try {
@@ -323,12 +174,12 @@ module.exports = function register(socket, ctx) {
 
   const sessionsTarget = (data) => {
     if (!data || typeof data !== 'object' || !isInt(data.userId)) return { error: 'Invalid request' };
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) return { error: 'You don\'t have permission to manage sessions' };
+    if (!userHasPermission(socket.user.id, 'ban_user')) return { error: 'You don\'t have permission to manage sessions' };
     if (data.userId === socket.user.id) return { error: 'Use Settings > Sessions for your own sessions' };
-    const target = db.prepare('SELECT id, COALESCE(display_name, username) AS name, is_admin, is_bot FROM users WHERE id = ?').get(data.userId);
+    const target = db.prepare('SELECT id, COALESCE(display_name, username) AS name, is_bot FROM users WHERE id = ?').get(data.userId);
     return !target ? { error: 'User not found' }
       : target.is_bot ? { error: 'Bots have no sessions' }
-      : !socket.user.isAdmin && (target.is_admin || getUserEffectiveLevel(target.id) >= getUserEffectiveLevel(socket.user.id)) ? { error: 'You can\'t do that to someone of equal or higher rank' }
+      : !outranks(socket.user.id, target.id) ? { error: 'You can\'t do that to someone of equal or higher rank' }
       : { target };
   };
   socket.on('get-member-sessions', (data, cb) => {
@@ -353,7 +204,7 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
     const refuse = (msg) => { socket.emit('error-msg', msg); cb({ error: msg }); };
     if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'ban_user')) {
+    if (!userHasPermission(socket.user.id, 'ban_user')) {
       return refuse('You don\'t have permission to ban users');
     }
     if (!isInt(data.userId)) return cb({ error: 'Invalid request' });
@@ -361,62 +212,24 @@ module.exports = function register(socket, ctx) {
       return refuse('You can\'t ban yourself');
     }
 
-    const targetRow = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(data.userId);
-    if (targetRow && targetRow.is_admin && !socket.user.isAdmin) {
-      return refuse('You cannot ban an admin');
-    }
-
-    if (!socket.user.isAdmin) {
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      const targetLevel = getUserEffectiveLevel(data.userId);
-      if (targetLevel >= myLevel) {
-        return refuse('You can\'t ban a user with equal or higher rank');
-      }
-    }
+    if (isOwner(data.userId)) return refuse('You cannot ban the Owner');
+    if (!outranks(socket.user.id, data.userId)) return refuse('You can\'t ban a user with equal or higher rank');
 
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
 
     const targetUser = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(data.userId);
     if (!targetUser) return refuse('User not found');
     // Banning again takes over the ban, and with it who may lift it.
-    const priorBan = db.prepare('SELECT banned_by FROM bans WHERE user_id = ?').get(data.userId);
-    if (priorBan && !mayUndo(priorBan.banned_by)) return refuse('That ban was placed by an admin or by someone of equal or higher rank');
+    const priorBan = bans.banOf(db, data.userId);
+    if (priorBan && !mayUndo(priorBan.banned_by)) return refuse('That ban was placed by someone of equal or higher rank');
+    const end = bans.readEnd(data);
+    if (end.error) return refuse(end.error);
 
     try {
-      db.prepare(
-        'INSERT OR REPLACE INTO bans (user_id, banned_by, reason) VALUES (?, ?, ?)'
-      ).run(data.userId, socket.user.id, reason);
+      ctx.banMember({ userId: data.userId, by: socket.user.id, reason, endsAt: end.endsAt });
     } catch (err) {
       console.error('Ban error:', err);
       return refuse('Failed to ban user');
-    }
-
-    forgetSession(data.userId); // web requests stop with it, at once
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === data.userId) {
-        s.emit('banned', { reason });
-        s.disconnect(true);
-      }
-    }
-
-    for (const [code] of channelUsers) {
-      emitOnlineUsers(code);
-    }
-
-    // Clients cache the member list per channel and only refetch on a channel
-    // switch, so without this push the banned name stayed in @mention
-    // autocomplete for everyone already sitting in the channel. One query
-    // per channel covers the room; someone who may not see the members gets
-    // only themselves (#5931).
-    try {
-      const affected = db.prepare(`
-        SELECT c.id, c.code, c.is_dm FROM channel_members cm
-        JOIN channels c ON c.id = cm.channel_id
-        WHERE cm.user_id = ? AND c.is_dm = 0
-      `).all(data.userId);
-      for (const ch of affected) sendChannelMembers(ch);
-    } catch (err) {
-      console.warn('[ban] member list refresh failed:', err.message);
     }
 
     // A ban clears what they said in the server's channels. Their DMs and
@@ -473,7 +286,7 @@ module.exports = function register(socket, ctx) {
     socket.emit('error-msg', `Banned ${targetUser.username}`);
     _audit({ actor: socket.user, action: 'user_ban',
       target_type: 'user', target_id: data.userId, target_name: targetUser.username,
-      details: { reason, scrubMessages: !!data.scrubMessages, purgeMessages: !!data.purgeMessages, banIp: !!data.banIp } });
+      details: { reason, endsAt: utcStamp(end.endsAt), durationMinutes: end.minutes, scrubMessages: !!data.scrubMessages, purgeMessages: !!data.purgeMessages, banIp: !!data.banIp } });
 
     let ipBanned = 0;
     let warning = null;
@@ -481,38 +294,22 @@ module.exports = function register(socket, ctx) {
     // the separate `ban_ip` permission (so a moderator can ban accounts but
     // not addresses unless explicitly granted). Admins always have it.
     if (data.banIp) {
-      const canBanIp = socket.user.isAdmin || userHasPermission(socket.user.id, 'ban_ip');
+      const canBanIp = userHasPermission(socket.user.id, 'ban_ip');
       if (!canBanIp) {
         warning = 'IP ban skipped: you don\'t have ban_ip permission';
         socket.emit('error-msg', warning);
       } else {
         try {
-          const ipRows = db.prepare('SELECT ip FROM user_ips WHERE user_id = ? ORDER BY last_seen DESC LIMIT 5').all(data.userId);
-          const ipReason = reason ? `[Linked to ${targetUser.username}] ${reason}` : `Linked to ${targetUser.username}`;
-          const stmt = db.prepare('INSERT OR REPLACE INTO ip_bans (ip, banned_by, reason) VALUES (?, ?, ?)');
-          // Normalise on the way out: rows written before v3.42.0 may still
-          // hold "::ffff:1.2.3.4", which would be stored as a ban the HTTP
-          // gate never matched.
-          const { normalizeIp } = require('../clientIp');
-          let count = 0;
-          const seenIps = new Set();
-          for (const r of ipRows) {
-            const norm = normalizeIp(r.ip);
-            if (!norm || seenIps.has(norm)) continue;
-            seenIps.add(norm);
-            // An address the target shares with staff, or with this machine,
-            // stays open: banning it would lock out more than the target.
-            if (_ipBanRefusal(norm) || _ipBanHeldAbove(norm)) continue;
-            stmt.run(norm, socket.user.id, ipReason.slice(0, 200));
-            count++;
-          }
+          // An address the target shares with staff, or with this machine,
+          // stays open: banning it would lock out more than the target.
+          const count = ctx.banAddresses({ userId: data.userId, by: socket.user.id, reason, endsAt: end.endsAt,
+            refuses: ip => _ipBanRefusal(ip) || _ipBanHeldAbove(ip) });
           ipBanned = count;
           if (count > 0) {
-            _invalidateIpCache();
             socket.emit('error-msg', `Also banned ${count} IP${count === 1 ? '' : 's'} linked to ${targetUser.username}`);
             _audit({ actor: socket.user, action: 'ip_ban_bulk',
               target_type: 'user', target_id: data.userId, target_name: targetUser.username,
-              details: { count, reason: ipReason } });
+              details: { count, reason, endsAt: utcStamp(end.endsAt) } });
           } else {
             warning = `No recorded IPs to ban for ${targetUser.username}`;
             socket.emit('error-msg', warning);
@@ -540,11 +337,15 @@ module.exports = function register(socket, ctx) {
 
     const targetUser = db.prepare('SELECT id, username, display_name, COALESCE(display_name, username) as displayName FROM users WHERE id = ?').get(data.userId);
     if (!targetUser) return socket.emit('error-msg', 'User not found');
+    if (!outranks(socket.user.id, targetUser.id)) {
+      return socket.emit('error-msg', 'You can\'t delete someone of equal or higher rank');
+    }
 
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 500) : '';
+    const banned = bans.isBanned(db, targetUser.id);
 
     try {
-      removeAccount(targetUser, data.scrubMessages, reason);
+      ctx.accountDeletion.deleteByStaff([targetUser], { by: socket.user, scrub: !!data.scrubMessages, reason, notice: 'Your account has been deleted by an admin.' });
     } catch (err) {
       console.error('Delete user error:', err);
       return socket.emit('error-msg', 'Failed to delete user');
@@ -553,7 +354,7 @@ module.exports = function register(socket, ctx) {
     _audit({ actor: socket.user, action: 'user_delete',
       target_type: 'user', target_id: targetUser.id, target_name: targetUser.displayName,
       details: { userId: targetUser.id, username: targetUser.username, reason: reason || null, scrubMessages: !!data.scrubMessages } });
-    socket.emit('error-msg', `Deleted user "${targetUser.displayName}". Username is now available`);
+    socket.emit('error-msg', `Deleted user "${targetUser.displayName}". ${banned ? 'The username stays blocked until the ban ends' : 'Username is now available'}`);
 
     for (const [, s] of io.sockets.sockets) {
       if (s.user && s.user.isAdmin) {
@@ -561,12 +362,7 @@ module.exports = function register(socket, ctx) {
       }
     }
 
-    const bans = db.prepare(`
-      SELECT b.id, b.user_id, b.reason, b.created_at, COALESCE(u.display_name, u.username) as username
-      FROM bans b JOIN users u ON b.user_id = u.id ORDER BY b.created_at DESC
-    `).all();
-    bans.forEach(b => { b.created_at = utcStamp(b.created_at); });
-    socket.emit('ban-list', bans);
+    sendBanList();
 
     console.log(`🗑️  Admin deleted user "${targetUser.displayName}" (id: ${data.userId})`);
   });
@@ -607,26 +403,24 @@ module.exports = function register(socket, ctx) {
         console.error('bulk-remove-users select error:', err);
         return cb({ error: 'Failed to look up selected accounts' });
       }
+      targets = targets.filter(t => outranks(socket.user.id, t.id) && !ctx.isAdministrator(t.id));
       if (targets.length === 0) return cb({ ok: true, removed: 0, total: requested.length });
       const ids = targets.map(t => t.id);
 
       // Optional IP ban (off by default): a botnet spreads across many
       // addresses and some may be shared (CGNAT), so this needs ban_ip.
       let ipBanned = 0;
-      if (data.banIp && (socket.user.isAdmin || userHasPermission(socket.user.id, 'ban_ip'))) {
+      if (data.banIp && userHasPermission(socket.user.id, 'ban_ip')) {
         try {
           const ipStmt = db.prepare('INSERT OR REPLACE INTO ip_bans (ip, banned_by, reason) VALUES (?, ?, ?)');
-          const { normalizeIp, socketClientIp } = require('../clientIp');
           // A cleaned-up account may share an address (CGNAT, a household)
           // with staff. Those addresses, this machine and the person running
-          // the cleanup stay open: anyone at moderator level (50) or above,
-          // and for a moderator also anyone at or above their own rank.
+          // the cleanup stay open, and so do those of anyone at or above
+          // their own rank.
           const guard = {
-            getUserEffectiveLevel,
             actorId: socket.user.id,
             actorIp: socketClientIp(socket),
-            protectAdmins: true,
-            protectLevel: socket.user.isAdmin ? 50 : Math.min(50, getUserEffectiveLevel(socket.user.id)),
+            isProtected: id => isStaff(userHasPermission, id) || outOfReach(id),
           };
           const banIps = db.transaction((idList) => {
             const seen = new Set();
@@ -646,30 +440,13 @@ module.exports = function register(socket, ctx) {
         } catch (err) { console.error('bulk-remove-users IP ban error:', err); }
       }
 
-      // Kick live sockets and drop them from in-memory presence/voice maps.
-      const idSet = new Set(ids);
-      for (const [, s] of io.sockets.sockets) {
-        if (s.user && idSet.has(s.user.id)) { s.emit('banned', { reason: 'Your account was removed by an admin.' }); s.disconnect(true); }
-      }
-      for (const [code, users] of channelUsers) {
-        let changed = false;
-        for (const uid of ids) if (users.delete(uid)) changed = true;
-        if (changed) emitOnlineUsers(code);
-      }
-      for (const uid of ids) removeUserFromVoice(uid);
-
-      let removed = 0;
-      const logged = [];
       try {
-        const purgeAll = db.transaction((list) => {
-          for (const t of list) { logged.push(purgeUserCascade(t.id, { username: t.username, display_name: t.display_name }, socket.user.id, !!data.scrubMessages, reason)); removed++; }
-        });
-        purgeAll(targets);
-        for (const snap of logged) messageLog?.deleted(snap, { id: socket.user.id, username: socket.user.username }, 'account_removed');
+        ctx.accountDeletion.deleteByStaff(targets, { by: socket.user, scrub: !!data.scrubMessages, reason, notice: 'Your account was removed by an admin.', ban: true });
       } catch (err) {
         console.error('bulk-remove-users purge error:', err);
-        return cb({ error: `Failed partway: removed ${removed} of ${targets.length}` });
+        return cb({ error: 'Failed to remove the selected accounts' });
       }
+      const removed = targets.length;
 
       const summary = { removed, requested: requested.length, ipBanned, scrubMessages: !!data.scrubMessages, reason };
       const accounts = targets.map(t => ({ id: t.id, username: t.username }));
@@ -732,107 +509,27 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
     const uid = socket.user.id;
 
-    if (socket.user.isAdmin) {
-      return cb({ error: 'Admins must transfer admin to another user before deleting their account' });
+    if (socket.user.isOwner) {
+      return cb({ error: 'The Owner has to transfer ownership to someone else before deleting their account' });
     }
 
     const password = typeof data.password === 'string' ? data.password : '';
     if (!password) return cb({ error: 'Password is required' });
 
-    const userRow = db.prepare('SELECT password_hash, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(uid);
+    const userRow = db.prepare('SELECT id, password_hash, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(uid);
     if (!userRow) return cb({ error: 'User not found' });
 
-    let validPw;
     try {
-      validPw = await bcrypt.compare(password, userRow.password_hash);
-      if (!validPw) return cb({ error: 'Incorrect password' });
+      const refusal = await passwordRefusal(userRow, password, socketClientIp(socket));
+      if (refusal) return cb({ error: refusal });
     } catch (err) {
       console.error('Self-delete password verification error:', err);
       return cb({ error: 'Password verification failed' });
     }
 
     const scrubMessages = !!data.scrubMessages;
-    const deletedDmCodes = [];
-
-    for (const [code, users] of channelUsers) {
-      if (users.has(uid)) {
-        users.delete(uid);
-        emitOnlineUsers(code);
-      }
-    }
-    removeUserFromVoice(uid);
-
-    // Helper: run a DELETE/UPDATE only when the target table exists.
-    // Self-hosted instances upgraded from older versions may be missing
-    // newer tables (push_subscriptions, fcm_tokens, eula_acceptances,
-    // user_preferences, high_scores, deleted_users, whitelist, etc.).
-    // Without guards, a missing table aborts the whole transaction and
-    // the user sees "Failed to delete account" with no clue why (#5376).
-    const _runIfTable = (table, sql, ...params) => {
-      updateIfTableExists(table, sql, ...params);
-    };
-
-    const purge = db.transaction(() => {
-      _runIfTable('reactions', 'DELETE FROM reactions WHERE user_id = ?', uid);
-      _runIfTable('mutes', 'DELETE FROM mutes WHERE user_id = ?', uid);
-      _runIfTable('bans', 'DELETE FROM bans WHERE user_id = ?', uid);
-      _runIfTable('user_roles', 'DELETE FROM user_roles WHERE user_id = ?', uid);
-      _runIfTable('read_positions', 'DELETE FROM read_positions WHERE user_id = ?', uid);
-      _runIfTable('high_scores', 'DELETE FROM high_scores WHERE user_id = ?', uid);
-      _runIfTable('eula_acceptances', 'DELETE FROM eula_acceptances WHERE user_id = ?', uid);
-      _runIfTable('user_preferences', 'DELETE FROM user_preferences WHERE user_id = ?', uid);
-      // Linked Steam/Spotify accounts carry encrypted OAuth tokens. The FK
-      // cascade would take these anyway, but a deleted account's credentials
-      // are exactly the thing worth removing explicitly rather than trusting
-      // a pragma that a future migration could turn off.
-      _runIfTable('user_connections', 'DELETE FROM user_connections WHERE user_id = ?', uid);
-      _runIfTable('push_subscriptions', 'DELETE FROM push_subscriptions WHERE user_id = ?', uid);
-      _runIfTable('fcm_tokens', 'DELETE FROM fcm_tokens WHERE user_id = ?', uid);
-      _runIfTable('channels', 'UPDATE channels SET created_by = NULL WHERE created_by = ?', uid);
-      _runIfTable('uploads', 'UPDATE uploads SET uploaded_by = NULL WHERE uploaded_by = ?', uid);
-      _runIfTable('channel_emojis', 'UPDATE channel_emojis SET uploaded_by = NULL WHERE uploaded_by = ?', uid);
-      _runIfTable('bans', 'UPDATE bans SET banned_by = NULL WHERE banned_by = ?', uid);
-      _runIfTable('mutes', 'UPDATE mutes SET muted_by = NULL WHERE muted_by = ?', uid);
-      _runIfTable('user_roles', 'UPDATE user_roles SET granted_by = NULL WHERE granted_by = ?', uid);
-      _runIfTable('webhook_configs', 'UPDATE webhook_configs SET created_by = NULL WHERE created_by = ?', uid);
-      _runIfTable('whitelist', 'UPDATE whitelist SET added_by = NULL WHERE added_by = ?', uid);
-      _runIfTable('deleted_users', 'UPDATE deleted_users SET deleted_by = NULL WHERE deleted_by = ?', uid);
-      _runIfTable('pinned_messages', 'UPDATE pinned_messages SET pinned_by = NULL WHERE pinned_by = ?', uid);
-
-      if (scrubMessages) {
-        _runIfTable('pinned_messages', `DELETE FROM pinned_messages WHERE message_id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`, uid);
-        _runIfTable('messages', `DELETE FROM messages WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE})`, uid);
-        _runIfTable('messages', 'UPDATE messages SET user_id = NULL WHERE user_id = ?', uid);
-
-        const dmChannels = db.prepare(`
-          SELECT c.id, c.code FROM channels c
-          JOIN channel_members cm ON c.id = cm.channel_id
-          WHERE c.is_dm = 1 AND cm.user_id = ?
-        `).all(uid);
-        for (const dm of dmChannels) {
-          const remaining = db.prepare('SELECT COUNT(*) as cnt FROM messages WHERE channel_id = ?').get(dm.id);
-          if (remaining.cnt === 0) {
-            db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(dm.id);
-            _runIfTable('read_positions', 'DELETE FROM read_positions WHERE channel_id = ?', dm.id);
-            db.prepare('DELETE FROM channels WHERE id = ?').run(dm.id);
-            deletedDmCodes.push(dm.code);
-          }
-        }
-      } else {
-        _runIfTable('messages', 'UPDATE messages SET user_id = NULL WHERE user_id = ?', uid);
-      }
-
-      db.prepare('DELETE FROM channel_members WHERE user_id = ?').run(uid);
-      db.prepare('DELETE FROM users WHERE id = ?').run(uid);
-    });
-
-    // Their scrubbed messages stay with the moderators for the logging
-    // window; the account itself is gone at once.
-    const logged = scrubMessages
-      ? messageLog?.capture(null, db.prepare(`SELECT m.id FROM messages m WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid).map(r => r.id))
-      : null;
     try {
-      purge();
+      ctx.accountDeletion.deleteOwn({ id: uid, username: socket.user.username }, { scrub: scrubMessages });
     } catch (err) {
       console.error('Self-delete error:', err);
       // Surface the real SQL error to the client so users (and we) can
@@ -842,25 +539,19 @@ module.exports = function register(socket, ctx) {
       return cb({ error: `Failed to delete account: ${detail}` });
     }
 
-    for (const code of deletedDmCodes) {
-      io.to(`channel:${code}`).to(`voice:${code}`).emit('channel-deleted', { code });
-      clearChannelRuntimeState(state, code);
-    }
-
     console.log(`🗑️  User self-deleted: "${userRow.username}" (id: ${uid}, scrub: ${scrubMessages})`);
     // The account row is gone, but the log keeps its id and username, so it
     // reads "bob deleted their own account" with both in the details too.
-    messageLog?.deleted(logged, { id: uid, username: socket.user.username }, 'account');
     _audit({ actor: { id: uid, username: socket.user.username }, action: 'user_self_delete',
       target_type: 'user', target_id: uid, details: { userId: uid, username: socket.user.username, scrubMessages } });
     cb({ success: true });
-    socket.disconnect(true);
+    for (const s of io.sockets.sockets.values()) if (s.user?.id === uid) s.disconnect(true);
   });
 
   // ── IP bans (v3.20.0) ───────────────────────────────────
   // Gated on the separate `ban_ip` permission (admins always have it).
   function _canBanIp() {
-    return socket.user.isAdmin || userHasPermission(socket.user.id, 'ban_ip');
+    return userHasPermission(socket.user.id, 'ban_ip');
   }
 
   // Why an IP ban may not go in, or null. A ban that covers this machine, the
@@ -869,7 +560,6 @@ module.exports = function register(socket, ctx) {
   // whole server, the admin included. The widest range is /16 (IPv4) or /48
   // (IPv6) for a moderator and /8 or /32 for the admin.
   function _ipBanRefusal(entry) {
-    const { socketClientIp, isIPv4 } = require('../clientIp');
     const slash = entry.indexOf('/');
     if (slash !== -1) {
       const v4 = isIPv4(entry.slice(0, slash));
@@ -878,21 +568,19 @@ module.exports = function register(socket, ctx) {
         return `That range is too wide. The widest you can ban is /${widest}.`;
       }
     }
-    // Staff who have used an address in the range. The admin may ban anyone
-    // but themselves; a moderator nobody at or above their own rank.
+    // Staff who have used an address in the range: nobody at or above the
+    // rank of whoever places the ban.
     return ipBanRefusal(db, entry, {
-      getUserEffectiveLevel,
       actorId: socket.user.id,
       actorIp: socketClientIp(socket),
-      protectAdmins: !socket.user.isAdmin,
-      protectLevel: socket.user.isAdmin ? Infinity : getUserEffectiveLevel(socket.user.id),
+      isProtected: outOfReach,
     });
   }
 
   // Placing a ban again takes it over, so one this person could not lift is
   // not theirs to place again either.
   function _ipBanHeldAbove(ip) {
-    const prior = db.prepare('SELECT banned_by FROM ip_bans WHERE ip = ?').get(ip);
+    const prior = db.prepare('SELECT banned_by FROM active_ip_bans WHERE ip = ?').get(ip);
     return !!prior && !mayUndo(prior.banned_by);
   }
 
@@ -901,7 +589,6 @@ module.exports = function register(socket, ctx) {
   // address is. v3.42.0 also accepts CIDR ranges: a single IPv6 subscriber is
   // routinely handed an entire /64, so banning one address of theirs used to
   // accomplish nothing at all.
-  const { normalizeIp, isValidIpOrCidr } = require('../clientIp');
 
   // Preserve the prefix on CIDR input; normalise the address half only.
   function _canonicalBanEntry(s) {
@@ -919,7 +606,7 @@ module.exports = function register(socket, ctx) {
     const ip = _canonicalBanEntry(input);
     const refusal = _ipBanRefusal(ip);
     if (refusal) return socket.emit('error-msg', refusal);
-    if (_ipBanHeldAbove(ip)) return socket.emit('error-msg', 'That IP ban was placed by an admin or by someone of equal or higher rank');
+    if (_ipBanHeldAbove(ip)) return socket.emit('error-msg', 'That IP ban was placed by someone of equal or higher rank');
     const reason = typeof data.reason === 'string' ? data.reason.trim().slice(0, 200) : '';
     try {
       db.prepare('INSERT OR REPLACE INTO ip_bans (ip, banned_by, reason) VALUES (?, ?, ?)').run(ip, socket.user.id, reason);
@@ -929,7 +616,6 @@ module.exports = function register(socket, ctx) {
       // ban on "1.2.3.4" still matches the "::ffff:1.2.3.4" a dual-stack
       // listener reports. The old identity check on handshake.address missed
       // both cases, leaving banned clients connected until they reloaded.
-      const { ipMatches, socketClientIp } = require('../clientIp');
       for (const [, s] of io.sockets.sockets) {
         try {
           if (ipMatches(socketClientIp(s), ip)) { s.emit('banned', { reason }); s.disconnect(true); }
@@ -957,15 +643,9 @@ module.exports = function register(socket, ctx) {
     // Try the canonical form first, then the literal string, so entries stored
     // by older versions (pre-normalisation) can still be lifted from the UI.
     const ip = _canonicalBanEntry(raw);
-    if (!socket.user.isAdmin) {
-      const placed = db.prepare('SELECT banned_by FROM ip_bans WHERE ip = ? OR ip = ?').get(ip, raw);
-      if (placed && placed.banned_by && placed.banned_by !== socket.user.id) {
-        const banner = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(placed.banned_by);
-        if (banner && banner.is_admin) return socket.emit('error-msg', 'You can\'t undo an IP ban placed by an admin');
-        if (getUserEffectiveLevel(placed.banned_by) >= getUserEffectiveLevel(socket.user.id)) {
-          return socket.emit('error-msg', 'You can\'t undo an IP ban placed by someone of equal or higher rank');
-        }
-      }
+    const placedBy = db.prepare('SELECT banned_by FROM active_ip_bans WHERE ip = ? OR ip = ?').get(ip, raw)?.banned_by;
+    if (!mayUndo(placedBy)) {
+      return socket.emit('error-msg', `You can't undo an IP ban placed by ${isOwner(placedBy) ? 'the Owner' : 'someone of equal or higher rank'}`);
     }
     try {
       let info = db.prepare('DELETE FROM ip_bans WHERE ip = ?').run(ip);
@@ -976,27 +656,24 @@ module.exports = function register(socket, ctx) {
         _audit({ actor: socket.user, action: 'ip_unban',
           target_type: 'ip', target_id: null, target_name: ip });
       }
-      // Re-emit refreshed list
-      const rows = db.prepare('SELECT b.ip, b.reason, b.created_at, COALESCE(u.display_name, u.username) as banned_by_name FROM ip_bans b LEFT JOIN users u ON b.banned_by = u.id ORDER BY b.created_at DESC').all();
-      rows.forEach(r => { r.created_at = utcStamp(r.created_at); });
-      socket.emit('ip-ban-list', rows);
+      sendIpBans();
     } catch (err) {
       console.error('IP unban error:', err);
       socket.emit('error-msg', 'Failed to unban IP');
     }
   });
 
-  socket.on('get-ip-bans', () => {
-    if (!_canBanIp()) return socket.emit('ip-ban-list', []);
+  function sendIpBans() {
     const rows = db.prepare(`
-      SELECT b.ip, b.reason, b.created_at,
-             COALESCE(u.display_name, u.username) as banned_by_name
-      FROM ip_bans b LEFT JOIN users u ON b.banned_by = u.id
+      SELECT b.ip, b.reason, b.created_at, b.ends_at,
+             COALESCE(u.display_name, u.username) as banned_by_name, COALESCE(t.display_name, t.username) as linked_to
+      FROM active_ip_bans b LEFT JOIN users u ON b.banned_by = u.id LEFT JOIN users t ON b.user_id = t.id
       ORDER BY b.created_at DESC
     `).all();
-    rows.forEach(r => { r.created_at = utcStamp(r.created_at); });
+    rows.forEach(r => { r.created_at = utcStamp(r.created_at); r.ends_at = utcStamp(r.ends_at); });
     socket.emit('ip-ban-list', rows);
-  });
+  }
+  socket.on('get-ip-bans', () => (_canBanIp() ? sendIpBans() : socket.emit('ip-ban-list', [])));
 };
 
 module.exports.bulkRemoveDetails = bulkRemoveDetails;

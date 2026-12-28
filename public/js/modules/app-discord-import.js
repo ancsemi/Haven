@@ -311,6 +311,7 @@ async _importUploadFile(file) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/import/discord/upload');
     xhr.setRequestHeader('Authorization', 'Bearer ' + this.token);
+    this._viewAsHeader(xhr);
 
     // Progress tracking
     xhr.upload.addEventListener('progress', (e) => {
@@ -716,6 +717,7 @@ async _importExecute(importId, selectedChannels) {
     if (data.channelsReused > 0) {
       doneMsg.textContent += ' ' + t('settings.admin.import_reused', { count: data.channelsReused });
     }
+    if (data.channelsPrivate > 0) doneMsg.textContent += ' ' + t(data.channelsPrivate === 1 ? 'settings.admin.import_private_one' : 'settings.admin.import_private_other', { count: data.channelsPrivate });
     if (data.messagesSkipped > 0) {
       doneMsg.textContent += ' ' + t('settings.admin.import_skipped', { count: data.messagesSkipped.toLocaleString() });
     }

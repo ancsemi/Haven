@@ -23,7 +23,7 @@
 const store = require('../messageLogStore');
 
 module.exports = function register(socket, ctx) {
-  const { db, messageLog, userHasPermission, roleGateAllows, logAudit } = ctx;
+  const { db, messageLog, userHasPermission, openChannels, logAudit } = ctx;
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
 
   socket.on('subscribe-message-changes', (data, callback) => {
@@ -43,16 +43,14 @@ module.exports = function register(socket, ctx) {
 
   socket.on('disconnect', () => messageLog.unsubscribe(socket));
 
-  const canView = () => !!socket.user && (socket.user.isAdmin || userHasPermission(socket.user.id, 'view_audit_log'));
+  const canView = () => !!socket.user && userHasPermission(socket.user.id, 'view_audit_log');
+
+  // Entries are kept as proof, so what lets them go is only for the Owner and
+  // for administrators ranked above the author, never the author themselves.
+  const mayRelease = (authorId) => socket.user.isAdmin && ctx.outranks(socket.user.id, authorId);
 
   // The channels this reader may see entries from, or null for all.
-  const readableChannels = () => {
-    if (socket.user.isAdmin) return null;
-    return db.prepare(`SELECT c.id, c.role_gate FROM channels c
-        JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
-        WHERE c.is_dm = 0 AND COALESCE(c.is_group, 0) = 0`).all(socket.user.id)
-      .filter(c => roleGateAllows(socket.user.id, c)).map(c => c.id);
-  };
+  const readableChannels = () => (socket.user.isAdmin ? null : [...openChannels(socket.user.id)]);
 
   socket.on('get-message-logs', (data, callback) => {
     const done = reply(callback);
@@ -76,6 +74,7 @@ module.exports = function register(socket, ctx) {
     if (!on && !socket.user.isAdmin) return done({ error: 'Only the admin can take the preserve mark off' });
     const row = db.prepare('SELECT id, channel_id, author_id, author_username, message_id FROM message_log WHERE id = ?').get(id);
     if (!row) return done({ error: 'That entry is gone' });
+    if (!on && !mayRelease(row.author_id)) return done({ error: 'Only someone ranked above the author can take the preserve mark off' });
     const channels = readableChannels();
     if (channels && !channels.includes(row.channel_id)) return done({ error: 'Permission denied' });
     if (!store.setPreserved(db, id, socket.user, on)) return done({ ok: true });
@@ -90,6 +89,7 @@ module.exports = function register(socket, ctx) {
     if (!socket.user?.isAdmin) return done({ error: 'Only the admin can wipe saved messages' });
     const userId = parseInt(data?.userId, 10);
     if (!(userId > 0)) return done({ error: 'Pick a member' });
+    if (!mayRelease(userId)) return done({ error: 'You can only wipe the messages of people ranked below you' });
     const username = db.prepare('SELECT author_username FROM message_log WHERE author_id = ? LIMIT 1').get(userId)?.author_username || null;
     let result;
     try {

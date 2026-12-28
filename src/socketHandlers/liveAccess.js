@@ -3,9 +3,8 @@
 // Taking someone out of a channel's live side when they lose access to it.
 // Deleting the membership row stops the next request, but a socket already in
 // `channel:<code>` keeps receiving the feed, and one in the voice call keeps
-// hearing it (and is moved along when the code rotates). Every path that
-// removes access calls cutOff, or dropFromVoice when only the call is at
-// stake, so the live side follows the database.
+// hearing it. Every path that removes access calls cutOff, or dropFromVoice
+// when only the call is at stake, so the live side follows the database.
 
 module.exports = function createLiveAccess({ io, state, handleVoiceLeave }) {
   const { voiceUsers, pendingVoiceLeave } = state;

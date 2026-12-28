@@ -26,7 +26,7 @@ const ROW_SELECT = `SELECT m.id, m.channel_id, m.user_id, m.content, m.created_a
   FROM messages m LEFT JOIN users u ON u.id = m.user_id`;
 const CHUNK = 500;
 
-function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
+function createMessageLog({ db, userHasPermission, memberRefusal, onLost }) {
   const subscribers = new Set();
 
   // Why this socket may not follow message changes, or null when it may:
@@ -46,14 +46,11 @@ function createMessageLog({ db, userHasPermission, roleGateAllows, onLost }) {
   };
 
   // The same test as reading the channel: a member who passes its gate.
-  const canRead = (socket, channel) => {
-    if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, socket.user.id)) return false;
-    return socket.user.isAdmin || roleGateAllows(socket.user.id, channel);
-  };
+  const canRead = (socket, channel) => !memberRefusal(socket.user, channel.id);
 
   // A server channel, or null for a DM or group, which are never logged.
   const channelFor = (channelId) => {
-    const ch = db.prepare('SELECT id, code, name, is_dm, is_group, role_gate FROM channels WHERE id = ?').get(channelId);
+    const ch = db.prepare('SELECT id, code, name, is_dm, is_group FROM channels WHERE id = ?').get(channelId);
     return ch && !ch.is_dm && !ch.is_group ? ch : null;
   };
 

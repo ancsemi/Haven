@@ -14,6 +14,7 @@ const path = require('node:path');
 const Database = require('better-sqlite3');
 const { createHarness, wait } = require('./socketServerHarness');
 const threadNotify = require('../src/threadNotify');
+const joinChannel = require('./joinChannel');
 
 const PORT = 3471;
 const h = createHarness(PORT, 'move-to-thread');
@@ -48,7 +49,7 @@ test('moving messages into a thread', async (t) => {
           A.emit('toggle-channel-permission', { code: row.code, permission });
           await wait(150);
         }
-        for (const s of [A, M, B]) { s.emit('join-channel', { code: row.code }); await wait(100); }
+        for (const s of [A, M, B]) { joinChannel(A, s, row.code); await wait(100); }
         return row;
       }
       await wait(100);
@@ -185,8 +186,7 @@ test('moving messages into a thread', async (t) => {
     const cmod = await h.register('cmod');
     const CM = await h.connect(cmod.token);
     for (const ch of [talk, other]) db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, cmod.id);
-    const channelMod = db.prepare("SELECT id FROM roles WHERE name = 'Channel Mod'").get().id;
-    db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, ?, ?)').run(cmod.id, channelMod, other.id, admin.id);
+    db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'move_messages', 1)").run(other.id, cmod.id);
 
     const base = post(other.id, admin.id, 'base over there');
     const early = post(talk.id, bob.id, 'early, from talk');
@@ -197,7 +197,7 @@ test('moving messages into a thread', async (t) => {
     db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)').run(early, talk.id, admin.id);
     assert.ok(existing);
 
-    assert.match((await move(CM, talk.code, base, [early])).error || '', /Move Messages permission/, 'a Channel Mod of the base\'s channel only');
+    assert.match((await move(CM, talk.code, base, [early])).error || '', /Move Messages permission/, 'someone who may move messages in the base\'s channel only');
     assert.match((await move(B, talk.code, base, [early])).error || '', /Move Messages permission/);
 
     const B2 = await h.connect(bob.token);
