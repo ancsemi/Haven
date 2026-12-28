@@ -5,8 +5,8 @@
 //
 //   toggle-channel-permission { code, permission }
 //
-// PostgreSQL has the ones whose feature works there. The rest wait for voice,
-// calendars and private channels. Every other channel setting is in
+// PostgreSQL has the ones whose feature works there. The rest wait for voice
+// and private channels. Every other channel setting is in
 // channelSettings.js.
 
 const { roomChanges, canChangeSettings, settingAudit } = require('./channelSettings');
@@ -22,7 +22,7 @@ const LABELS = {
   read_only: 'Read-only mode', soundboard: 'Soundboard', forum: 'Forum mode', private: 'Private', nsfw: 'NSFW',
   reactions: 'Reactions', forum_blog: 'Blog mode', forum_blog_pics_only: 'Comments on pictures only', calendar: 'Calendar',
 };
-const ON_POSTGRES = ['text', 'media', 'reactions', 'read_only', 'nsfw', 'forum', 'forum_blog', 'forum_blog_pics_only'];
+const ON_POSTGRES = ['text', 'media', 'reactions', 'read_only', 'nsfw', 'forum', 'calendar', 'forum_blog', 'forum_blog_pics_only'];
 
 // ctx.functionChanged(room, permission, enabled), when there is one, runs
 // after the change is saved and before anyone is told.
