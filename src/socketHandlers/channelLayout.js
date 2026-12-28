@@ -19,7 +19,7 @@ const MAX_CHANGES = 500;
 module.exports = function register(socket, ctx) {
   const { db, userHasPermission, broadcastChannelLists, logAudit, follow } = ctx;
   const user = socket.user;
-  const has = (perm, channelId = null) => user.isAdmin || userHasPermission(user.id, perm, channelId);
+  const has = (perm, channelId = null) => userHasPermission(user.id, perm, channelId);
 
   // canOrganize means the same as in channelSettings.js.
   const canOrganize = (parentId) =>
@@ -27,7 +27,7 @@ module.exports = function register(socket, ctx) {
     (!!parentId && userHasPermission(user.id, 'manage_sub_channels', parentId)) ||
     userHasPermission(user.id, 'create_channel', parentId || null);
   const canManageSubsScoped = (parentId) =>
-    !parentId || user.isAdmin || userHasPermission(user.id, 'manage_sub_channels', parentId);
+    !parentId || userHasPermission(user.id, 'manage_sub_channels', parentId);
   const isMember = (channelId) =>
     user.isAdmin || !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, user.id);
 

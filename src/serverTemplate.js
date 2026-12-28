@@ -282,7 +282,6 @@ async function exportTemplate(db, opts = {}) {
     async (e) => ({ name: cleanEmojiName(e.name).toLowerCase(), asset: await addAsset(`/uploads/${e.filename}`) }))).filter((e) => e.asset);
   const stickers = (await mapInOrder(cap(db.prepare("SELECT name, pack_name, filename FROM stickers WHERE NOT (uploaded_by IS NULL AND filename LIKE 'starter-%') ORDER BY pack_name, name").all().filter((s) => libraryName(s.name, 40)), LIMITS.stickers, 'stickers'),
     async (s) => ({ name: libraryName(s.name, 40), pack: tidy(s.pack_name, 40, 'General'), asset: await addAsset(`/uploads/stickers/${s.filename}`, 'sticker') }))).filter((s) => s.asset);
-  const ids = (list) => (Array.isArray(list) ? list.map((id) => chRef.get(Number(id))).filter(Boolean) : null);
   const server = {
     settings, icon: rows.get('server_icon') ? await addAsset(rows.get('server_icon')) : null, banner: rows.get('server_banner') ? await addAsset(rows.get('server_banner')) : null,
     auditEventsChannel: rows.get('audit_events_channel') && byCode.has(rows.get('audit_events_channel')) ? chRef.get(byCode.get(rows.get('audit_events_channel')).id) : null,

@@ -188,7 +188,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
         // In a blog the server, not the sender, says whether this is part of
         // the post or a comment, and the topic card counts the comments.
         if (blog.on) thread.comments = await blogCommentCount(tx, parentId);
-        const members = await channelMembers(tx, channel, permissions);
+        const members = await channelMembers(tx, channel);
         const memberIds = new Set(members.map(member => member.id));
         const followers = (await threadNotify.followerIds(tx, parentId, channel.id)).filter(id => memberIds.has(id));
         const startedFor = threadNotify.firstReplyRecipient(thread.count, parent.user_id, user.id, followers);

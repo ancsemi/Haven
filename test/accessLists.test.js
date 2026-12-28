@@ -17,6 +17,7 @@ const lists = require('../src/accessLists');
 const membership = require('../src/channelMembership');
 const access = require('../src/access').sync(db);
 const { convertChannelAccess } = require('../src/accessConversion');
+const retired = require('../src/retiredColumns');
 const { transactionSteps } = require('../src/db/transactionSteps');
 test.after(() => { db.close(); fs.rmSync(process.env.HAVEN_DATA_DIR, { recursive: true, force: true }); });
 
@@ -204,6 +205,7 @@ test('a new account starts in the channels it may see, and a whole-server permis
 
 test('the upgrade gives every channel its list, and nobody more or less than before', () => {
   db.prepare("DELETE FROM server_settings WHERE key = 'channel_access_converted'").run();
+  retired.add(db);
   for (const table of ['channel_access', 'channel_left', 'channel_members', 'user_roles', 'channels']) db.prepare(`DELETE FROM ${table}`).run();
   const staff = role(), chMod = role(['delete_message', 'pin_message'], 'channel');
   const open = channel(), closed = channel({ is_private: 1 }), gated = channel({ role_gate: JSON.stringify({ mode: 'any', roles: [staff] }) }), news = channel({ read_only: 1 });
@@ -227,7 +229,7 @@ test('the upgrade gives every channel its list, and nobody more or less than bef
   assert.deepEqual([open, closed, news].map(c => members(c).filter(id => [ANN, BEN, CAT].includes(id))), [[ANN, BEN], [BEN], [ANN, BEN, CAT]]);
   assert.deepEqual([ANN, BEN].map(id => access.openRefusal({ id, isAdmin: false }, gated) === null), [true, false], 'a member without the role never got in');
   assert.deepEqual([open, closed].map(c => may(BEN, 'delete_message', c)), [true, false], 'a channel role stays in its channel');
-  assert.equal(access.getUserEffectiveLevel(BEN), 0, 'and gives no rank');
+  assert.ok(access.getUserEffectiveLevel(BEN) < access.getUserEffectiveLevel(ANN), 'and ranks below every other role');
   assert.deepEqual([news, open].map(c => may(ANN, 'send_messages', c)), [false, true]);
   assert.deepEqual(subs.map(c => syncedOf(c).access_synced), [1, 0, 0], 'in sync where that changes nothing');
   assert.deepEqual(subs.map(c => may(ANN, 'post_in_threads', c)), [false, true, false]);

@@ -39,7 +39,7 @@ module.exports = function register(socket, ctx) {
   const isAdmin = () => !!socket.user?.isAdmin;
   // Scoped to the channel being acted on, so a channel-scoped role grant of
   // use_ferry works and a server-wide one is not required.
-  const canUseFerry = (channelId) => isAdmin() || userHasPermission(socket.user.id, 'use_ferry', channelId);
+  const canUseFerry = (channelId) => userHasPermission(socket.user.id, 'use_ferry', channelId);
 
   // ── Shared payload builders ─────────────────────────────
 

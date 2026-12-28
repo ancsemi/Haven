@@ -199,12 +199,11 @@ test('an older template\'s level thresholds become ticks on its roles, never adm
   const dst = dirs('thresholds');
   const db = freshDb('thresholds');
   const admin = db.prepare('INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)').run('a', 'x').lastInsertRowid;
-  db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('permission_thresholds', '{}')").run();
   const roles = v.template.roles.filter((r) => r.scope === 'server' && r.level > 0 && !r.denied.includes('pin_message'));
   const ticked = new Map(roles.map((r) => [r.name, r.permissions.includes('pin_message')]));
   await tpl.applyTemplate(db, v.template, { mode: 'replace', actorId: admin, uploadsDir: dst.uploads, themesDir: dst.themes });
-  const after = db.prepare("SELECT value FROM server_settings WHERE key = 'permission_thresholds'").get().value;
-  assert.equal(after, '{}', 'the setting itself is not brought back');
+  const after = db.prepare("SELECT value FROM server_settings WHERE key = 'permission_thresholds'").get();
+  assert.equal(after, undefined, 'the setting itself is not brought back');
   const has = (name, perm) => !!db.prepare('SELECT 1 FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.name = ? AND rp.permission = ? AND rp.allowed = 1').get(name, perm);
   assert.ok(roles.length, 'the template has server roles to check');
   for (const role of roles) {

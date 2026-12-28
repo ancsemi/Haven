@@ -218,9 +218,8 @@ module.exports = function createReadPositions(db) {
       const ph = ids.map(() => '?').join(',');
       return driver.prepare(`
         SELECT m.id AS "parentId", COALESCE(tr.last_read_reply_id, 0) AS "lastRead",
-               m.channel_id, c.role_gate
+               m.channel_id
         FROM messages m
-        JOIN channels c ON c.id = m.channel_id
         JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = ?
         LEFT JOIN thread_reads tr ON tr.thread_id = m.id AND tr.user_id = ?
         WHERE m.id IN (${ph}) AND m.thread_id IS NULL

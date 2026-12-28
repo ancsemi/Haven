@@ -3,7 +3,7 @@
 const { isString, isInt } = require('./helpers');
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel, getUserHighestRole,
+  const { io, db, state, userHasPermission, getUserHighestRole,
           broadcastVoiceUsers, voiceCodesVisibleTo, emitOnlineUsers, handleVoiceLeave, touchVoiceActivity,
           pruneStaleVoiceUsers, mentionableMembersFor,
           getActiveMusicSyncState, getMusicQueuePayload, botAudioManager } = ctx;
@@ -129,7 +129,7 @@ module.exports = function register(socket, ctx) {
   function voiceEntryRefusal(code, channelId) {
     const refusal = ctx.memberRefusal(socket.user, channelId);
     if (refusal) return refusal;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'use_voice', channelId)) {
+    if (!userHasPermission(socket.user.id, 'use_voice', channelId)) {
       return 'You don\'t have permission to use voice chat';
     }
     const lim = db.prepare('SELECT voice_user_limit FROM channels WHERE id = ?').get(channelId);
@@ -163,7 +163,7 @@ module.exports = function register(socket, ctx) {
       socket.emit('voice-channel-gone', { code });
       return;
     }
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'use_voice', vch.id)) {
+    if (!userHasPermission(socket.user.id, 'use_voice', vch.id)) {
       return socket.emit('error-msg', 'You don\'t have permission to use voice chat');
     }
     if (vchSettings && vchSettings.voice_user_limit > 0) {
@@ -443,9 +443,7 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'You don\'t have permission to remove people from voice');
     }
 
-    const myLevel = getUserEffectiveLevel(socket.user.id, channelId);
-    const targetLevel = getUserEffectiveLevel(data.userId, channelId);
-    if (targetLevel >= myLevel) {
+    if (!ctx.outranks(socket.user.id, data.userId)) {
       return socket.emit('error-msg', 'You can\'t remove someone of equal or higher rank');
     }
 

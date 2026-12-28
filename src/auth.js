@@ -16,7 +16,6 @@ const http = require('http');
 const { agentFor } = require('./outboundProxy');
 const { safeStringEqual } = require('./safeEqual');
 const idleSignout = require('./idleSignout');
-const viewAs = require('./viewAs');
 const bans = require('./bans');
 const { createBanPage } = require('./banPage');
 const { CLOSED, whoCanJoin, signUpRefusal, giveLinkRole } = require('./inviteCodes');
@@ -148,12 +147,19 @@ function _clearPwFails(userId, ip) {
   if (rest.length) _pwFails.set(userId, rest); else _pwFails.delete(userId);
 }
 // The password check for someone already signed in, under the same limit as
-// signing in. False when it failed, with the answer already sent.
-async function _passwordOk(req, res, user, password, wrong = 'Incorrect password') {
-  if (_pwBlocked(user.id, req.ip)) { res.status(429).json({ error: PW_BLOCKED_MSG }); return false; }
-  if (await bcrypt.compare(password, user.password_hash)) { _clearPwFails(user.id, req.ip); return true; }
-  _notePwFail(user.id, req.ip);
-  res.status(401).json({ error: wrong });
+// signing in. Null when it is right, or why not. ip as req.ip gives it.
+async function passwordRefusal(user, password, ip) {
+  if (_pwBlocked(user.id, ip)) return PW_BLOCKED_MSG;
+  if (await bcrypt.compare(password, user.password_hash)) { _clearPwFails(user.id, ip); return null; }
+  _notePwFail(user.id, ip);
+  return 'Incorrect password';
+}
+// The same for a web request. False when it failed, with the answer already sent.
+async function _passwordOk(req, res, user, password, wrong) {
+  const refusal = await passwordRefusal(user, password, req.ip);
+  if (!refusal) return true;
+  const blocked = refusal === PW_BLOCKED_MSG;
+  res.status(blocked ? 429 : 401).json({ error: blocked ? refusal : wrong || refusal });
   return false;
 }
 const PW_BLOCKED_MSG = 'Too many wrong passwords for this account. Wait a few minutes and try again.';
@@ -2548,4 +2554,4 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
   }
 });
 
-module.exports = { sessionStands, router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail, passwordLimited: _pwBlocked, notePasswordFail: _notePwFail, acceptedTerms };
+module.exports = { sessionStands, router, verifyToken, verifyTokenAsync, issueBotToken, forgetSession: _forgetPwv, revokeSessions, provisionNewUser, generateChannelCode, generateToken, generateTokenAsync, generateConnectToken, authLimiter, acceptTotpCode, totpLimited, noteTotpFail, passwordRefusal, acceptedTerms };

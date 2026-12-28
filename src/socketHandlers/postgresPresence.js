@@ -2,14 +2,13 @@
 
 const { parseStatus, readStatus, updateStatus, dmChannelCodes } = require('./profileStatus');
 const { parseBorderTransform } = require('./helpers');
-const { parseRoleGate } = require('../roleGate');
 const { postingSettings, checkText } = require('./postgresPosting');
 const viewAs = require('../viewAs');
 const { seesMembers } = require('../memberView');
 const { runAsync } = require('../db/transactionSteps');
 
-async function channelMembers(db, channel, permissions) {
-  const rows = await db.prepare(`
+async function channelMembers(db, channel) {
+  return db.prepare(`
     SELECT u.id, u.username AS "loginName", COALESCE(u.display_name, u.username) AS username,
            u.is_admin, u.is_guest, u.status, u.status_text, u.avatar, u.avatar_shape,
            u.border, u.border_transform, u.animate_profile,
@@ -19,12 +18,6 @@ async function channelMembers(db, channel, permissions) {
     WHERE cm.channel_id = ? AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)
     ORDER BY COALESCE(u.display_name, u.username)
   `).all(channel.id);
-  if (!parseRoleGate(channel.role_gate)) return rows;
-  const allowed = [];
-  for (const row of rows) {
-    if (await permissions.roleGateAllows(row.id, channel) || await permissions.isAdministrator(row.id)) allowed.push(row);
-  }
-  return allowed;
 }
 
 // A DM's people always see each other (src/memberView.js for the rest).
@@ -37,9 +30,9 @@ function createPostgresPresence(io, db, permissions) {
   async function sendMembers(code) {
     const room = 'channel:' + code;
     if (!io.sockets.adapter.rooms.has(room)) return;
-    const channel = await db.prepare('SELECT id, code, is_dm, role_gate FROM channels WHERE code = ?').get(code);
+    const channel = await db.prepare('SELECT id, code, is_dm FROM channels WHERE code = ?').get(code);
     if (!channel) return;
-    const rows = await channelMembers(db, channel, permissions);
+    const rows = await channelMembers(db, channel);
     const mode = (await db.prepare("SELECT value FROM server_settings WHERE key = 'member_visibility'").get())?.value || 'online';
     const members = new Set(rows.map(row => row.id));
     const live = new Map([...io.sockets.sockets.values()].map(socket => [socket.user.id, socket.user]));

@@ -5,7 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 
 import SocketMethods   from './modules/app-socket.js?v=4.34.8006';
-import SocketChannelMethods from './modules/app-socket-channels.js?v=4.34.8004';
+import SocketChannelMethods from './modules/app-socket-channels.js?v=4.34.8009';
 import SocketEventMethods from './modules/app-socket-events.js?v=4.34.8008';
 import UIBindMethods   from './modules/app-ui.js?v=4.34.8003';
 import ComposerMethods from './modules/app-composer.js?v=4.34.8007';

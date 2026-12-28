@@ -1544,7 +1544,6 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const readOnlyList = packet(viewer, 'channels-list', rows => rows.some(ch => ch.id === room.id && ch.read_only === 1));
     await toggle('read_only', true);
     const readOnlyRoom = (await readOnlyList).find(ch => ch.id === room.id);
-    assert.equal(readOnlyRoom.canOverrideReadOnly, false);
     assert.equal(readOnlyRoom.type_id, null);
     assert.match(await send('blocked in read-only', 'error-msg'), /read-only/);
     await toggle('read_only', false);

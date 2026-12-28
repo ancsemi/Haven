@@ -57,7 +57,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const messageActions = createPostgresMessageActions(io, db, channelMembers);
   const threads = createPostgresThreads(io, db, posting, channelMembers);
   const lists = createChannelLists({
-    db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
+    db, userHasPermission: permissions.userHasPermission,
   });
   const channelSettings = {
     io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
@@ -92,7 +92,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     const perms = createPermissions(tx);
     for (const row of rows) {
       const seesAll = !room.is_dm && await perms.isAdministrator(row.id);
-      if (seesAll || (row.member && (room.is_dm || await perms.roleGateAllows(row.id, room)))) allowed.set(row.id, row.password_version || 1);
+      if (seesAll || row.member) allowed.set(row.id, row.password_version || 1);
     }
     return sockets.filter(s => allowed.get(s.user.id) === s.user.pwv).map(s => s.id);
   }
@@ -110,7 +110,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     const channelCode = socket.currentChannel;
     if (!channelCode) return;
     try {
-      const room = await db.prepare('SELECT id, code, is_dm, role_gate FROM channels WHERE code = ?').get(channelCode);
+      const room = await db.prepare('SELECT id, code, is_dm FROM channels WHERE code = ?').get(channelCode);
       const ids = room ? await roomAudience(db, room) : [];
       // The member may have lost access to the room they still have open.
       if (!ids.includes(socket.id)) return;
@@ -318,8 +318,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       socket.emit('server-settings', visible, {});
     });
     on('get-voice-counts', async () => {
-      const channels = await db.prepare('SELECT c.id, c.code, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
-      for (const ch of channels) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, ch)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
+      const channels = await db.prepare('SELECT c.id, c.code, c.is_dm FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
+      const open = await permissions.openChannels(socket.user.id);
+      for (const ch of channels) if (ch.is_dm || open.has(ch.id)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
     });
     on('enter-channel', async data => {
       const ch = await accessible(socket, data?.code);
@@ -338,7 +339,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     });
     on('get-channel-members', async data => {
       const ch = await accessible(socket, data?.code);
-      const rows = await channelMembers(db, ch, permissions), all = await seesList(permissions, socket.user, ch);
+      const rows = await channelMembers(db, ch), all = await seesList(permissions, socket.user, ch);
       const members = rows.filter(row => all || row.id === socket.user.id).map(({ id, username, loginName, birthday }) => ({ id, username, loginName, birthday }));
       socket.emit('channel-members', { channelCode: ch.code, members });
     });
@@ -362,7 +363,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return;
       const channel = await accessible(socket, code);
       if (channel.is_group || (!channel.is_dm && socket.currentChannel !== code)) return;
-      const members = await channelMembers(db, channel, permissions);
+      const members = await channelMembers(db, channel);
       if (!members.some(member => member.id === socket.user.id)) return;
       const allowed = new Set(members.map(member => member.id));
       const ids = [...(io.sockets.adapter.rooms.get('channel:' + code) || [])].filter(id =>

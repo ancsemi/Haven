@@ -23,7 +23,7 @@ module.exports = function register(socket, ctx) {
   const { io, db, userHasPermission, emitOnlineUsers, broadcastVoiceUsers, logAudit, auditStream, messageLog } = ctx;
   const { channelUsers, voiceUsers } = ctx.state;
   const audit = typeof logAudit === 'function' ? logAudit : () => {};
-  const canCreate = () => !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'manage_bots');
+  const canCreate = () => !!userHasPermission(socket.user.id, 'manage_bots');
   const botId = (data) => (data && Number.isInteger(data.botId) ? data.botId : null);
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
 
@@ -74,7 +74,7 @@ module.exports = function register(socket, ctx) {
 
   // The stream switch is for whoever can edit the bot and read the audit
   // log themselves.
-  const canStream = () => !!socket.user.isAdmin || !!userHasPermission(socket.user.id, 'view_audit_log');
+  const canStream = () => !!userHasPermission(socket.user.id, 'view_audit_log');
 
   socket.on('set-bot-audit-stream', (data, cb) => {
     const done = reply(cb);
@@ -82,7 +82,7 @@ module.exports = function register(socket, ctx) {
     if (!a) return done({ error: 'Bot not found' });
     if (!canStream()) return done({ error: 'You need View Audit Log to change this' });
     const on = !!(data && data.on);
-    if (on && !a.bot.is_admin && !userHasPermission(a.bot.id, 'view_audit_log')) {
+    if (on && !userHasPermission(a.bot.id, 'view_audit_log')) {
       return done({ error: 'Give this bot the View Audit Log permission first, then turn this on.' });
     }
     if (!!a.bot.bot_audit_stream === on) return done({ ok: true });

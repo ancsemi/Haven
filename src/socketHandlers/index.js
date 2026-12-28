@@ -157,9 +157,9 @@ function setupSocketHandlers(io, db, opts = {}) {
 
   // ── Permission helpers (shared across all connections) ───
   const {
-    getChannelRoleChain, getUserEffectiveLevel, isOwner, isAdministrator, neutral, openRefusal, memberRefusal, historyStart, historyStarts, peopleAbove, mayEditOwn,
+    getChannelRoleChain, getUserEffectiveLevel, outranks, mayUndo, isOwner, isAdministrator, neutral, openRefusal, memberRefusal, historyStart, historyStarts, peopleAbove, mayEditOwn,
     userHasPermission, getUserPermissions, getUserGlobalPermissions, getUserRoles, getUserHighestRole, getUserAllRoles,
-    roleGateAllows, getUserUploadMb, roleState
+    openChannels, getUserUploadMb, roleState
   } = createPermissions(db);
 
   // Bot accounts that follow the audit log live (src/auditStream.js).
@@ -175,8 +175,8 @@ function setupSocketHandlers(io, db, opts = {}) {
   // finds the permission gone.
   function checkBotAuditStream(userId) {
     try {
-      const row = db.prepare('SELECT username, is_admin, bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(userId);
-      if (!row || !row.bot_audit_stream || row.is_admin || userHasPermission(userId, 'view_audit_log')) return;
+      const row = db.prepare('SELECT username, bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(userId);
+      if (!row || !row.bot_audit_stream || userHasPermission(userId, 'view_audit_log')) return;
       db.prepare('UPDATE users SET bot_audit_stream = 0 WHERE id = ?').run(userId);
       const reason = 'Stream audit log events was turned off: this bot no longer has View Audit Log';
       auditStream.dropUser(userId, reason);
@@ -276,7 +276,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     for (const [code, room] of voiceUsers) {
       if (room.get(user.id)?.socketId !== socket.id) continue;
       const channel = db.prepare('SELECT id FROM channels WHERE code = ?').get(code);
-      const may = channel && viewAs.through(socket, () => !memberRefusal(user, channel.id) && (user.isAdmin || userHasPermission(user.id, 'use_voice', channel.id)));
+      const may = channel && viewAs.through(socket, () => !memberRefusal(user, channel.id) && userHasPermission(user.id, 'use_voice', channel.id));
       if (!may) liveAccess.dropFromVoice(user.id, [code], 'These roles cannot use voice here');
     }
   }
@@ -327,6 +327,25 @@ function setupSocketHandlers(io, db, opts = {}) {
   const liveAccess = createLiveAccess({ io, state, handleVoiceLeave });
   const { banMember, banAddresses } = createMemberBan({ io, db, channelUsers, emitOnlineUsers, sendChannelMembers, invalidateIpBanCache });
   const accountDeletion = createAccountDeletion({ io, db, state, emitOnlineUsers, handleVoiceLeave, messageLog });
+
+  // Deletes a guest who is no longer connected, so the name is free again.
+  // Protected messages stay, unattributed. Banned: the name stays blocked
+  // until the ban ends.
+  function dropGuest(guestId) {
+    for (const s of io.of('/').sockets.values()) if (s.user?.id === guestId) return;
+    try {
+      const guest = db.prepare('SELECT username FROM users WHERE id = ? AND is_guest = 1').get(guestId);
+      if (!guest) return;
+      accountDeletion.deleteGuest(guestId);
+      console.log(`👤 guest ${guest.username} (id=${guestId}) cleaned up, username freed`);
+    } catch (err) {
+      console.warn(`[guest-cleanup] failed for guest ${guestId}:`, err.message);
+    }
+  }
+  // Those who were here when the server stopped get a minute to come back.
+  setTimeout(() => {
+    for (const { id } of db.prepare('SELECT id FROM users WHERE is_guest = 1').all()) dropGuest(id);
+  }, 60 * 1000).unref();
 
   // ── Rich presence ───────────────────────────────────────
   // Owns the in-memory "what is this user doing" map and the Steam/Spotify
@@ -1644,7 +1663,7 @@ function setupSocketHandlers(io, db, opts = {}) {
   function fireWebhookEvent(channelId, channelCode, eventType, body) {
     try {
       // DMs are between their two people; no bot callback ever hears them.
-      const _whCh = db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE id = ?').get(channelId);
+      const _whCh = db.prepare('SELECT id, is_dm FROM channels WHERE id = ?').get(channelId);
       if (!_whCh || _whCh.is_dm) return;
       // A bot hears only what its creator could still read here: once they
       // are banned, leave, or lose the channel's required role, it goes quiet.
@@ -1745,7 +1764,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     const links = ferryLinksFor(channelId);
     if (!links.length) return;
 
-    if (!user.isAdmin && !userHasPermission(user.id, 'use_ferry', channelId)) {
+    if (!userHasPermission(user.id, 'use_ferry', channelId)) {
       // Only complain when they actually aimed at Discord. Someone simply
       // talking in a mirrored channel should not get a permission toast on
       // every message.
@@ -1836,7 +1855,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     const ch = db.prepare('SELECT is_forum FROM channels WHERE id = ?').get(channelId);
     if (!ch || !ch.is_forum) return;
     // Silent, like an untargeted message in a mirrored channel.
-    if (!user.isAdmin && !userHasPermission(user.id, 'use_ferry', channelId)) return;
+    if (!userHasPermission(user.id, 'use_ferry', channelId)) return;
     const sender = { id: user.id, isAdmin: !!user.isAdmin };
     body = ownUploadsOnly(body, sender, notify);
     if (!body.trim()) return;
@@ -2712,7 +2731,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       try {
         const botCmd = db.prepare(`
           SELECT bc.command, bc.description, w.id as webhook_id, w.callback_url, w.callback_secret, w.token, w.name as bot_name,
-                 w.created_by, c.id AS channel_id, c.is_dm, c.role_gate
+                 w.created_by, c.id AS channel_id, c.is_dm
           FROM bot_commands bc
           JOIN webhooks w ON bc.webhook_id = w.id
           JOIN channels c ON c.id = w.channel_id
@@ -2720,7 +2739,7 @@ function setupSocketHandlers(io, db, opts = {}) {
         `).get(cmd, channelId);
         // Same reach as event delivery: nothing for a bot whose creator was
         // banned or can no longer read this channel.
-        if (botCmd && !creatorCanReachChannel(db, botCmd.created_by, { id: botCmd.channel_id, is_dm: botCmd.is_dm, role_gate: botCmd.role_gate })) {
+        if (botCmd && !creatorCanReachChannel(db, botCmd.created_by, { id: botCmd.channel_id, is_dm: botCmd.is_dm })) {
           return null;
         }
         if (botCmd) {
@@ -2759,9 +2778,9 @@ function setupSocketHandlers(io, db, opts = {}) {
     const ctx = {
       io, db, state,
       // Permissions
-      getChannelRoleChain, getUserEffectiveLevel, isOwner, isAdministrator, neutral, openRefusal, memberRefusal, historyStart, historyStarts, peopleAbove, mayEditOwn,
+      getChannelRoleChain, getUserEffectiveLevel, outranks, mayUndo, isOwner, isAdministrator, neutral, openRefusal, memberRefusal, historyStart, historyStarts, peopleAbove, mayEditOwn,
       userHasPermission, getUserPermissions, getUserGlobalPermissions, getUserRoles, getUserHighestRole, getUserAllRoles,
-      roleGateAllows, getUserUploadMb, roleState,
+      openChannels, getUserUploadMb, roleState,
       // Broadcast helpers
       broadcastChannelLists, broadcastVoiceUsers, voiceCodesVisibleTo, emitOnlineUsers, emitDmPresence, resetPresenceSync,
       dropRelayUser, closeRelaySources,
@@ -2880,29 +2899,9 @@ function setupSocketHandlers(io, db, opts = {}) {
         }, 5000);
       }
 
-      // (#5381) Guest cleanup: if this was the last live socket for an
-      // ephemeral guest account, delete the users row so the username is
-      // freed for the next person. We schedule this slightly after the
-      // disconnect so socket.io reconnect blips don't churn the row.
-      if (socket.user.isGuest) {
-        const guestId = socket.user.id;
-        const guestName = socket.user.username;
-        setTimeout(() => {
-          let stillOnline = false;
-          for (const [, s] of io.of('/').sockets) {
-            if (s.user && s.user.id === guestId) { stillOnline = true; break; }
-          }
-          if (stillOnline) return;
-          try {
-            // Protected messages stay, unattributed. Banned: the name is not
-            // free until the ban ends.
-            accountDeletion.deleteGuest(guestId);
-            console.log(`👤 guest ${guestName} (id=${guestId}) cleaned up, username freed`);
-          } catch (err) {
-            console.warn(`[guest-cleanup] failed for ${guestName}:`, err.message);
-          }
-        }, 5000);
-      }
+      // (#5381) A guest's account goes with their last connection, a little
+      // later so that a short drop doesn't count.
+      if (socket.user.isGuest) setTimeout(dropGuest, 5000, socket.user.id);
 
       const affectedChannels = new Set();
       for (const [code, users] of channelUsers) {
@@ -3002,7 +3001,7 @@ function setupSocketHandlers(io, db, opts = {}) {
 
   // Handed back so server.js can mount the account-linking HTTP routes against
   // the same engine instance the socket layer is using.
-  return { mayRemoveFrom, kickFromChannel, banMember, accountDeletion, activity, state, userHasPermission, isAdministrator, getUserEffectiveLevel, broadcastChannelLists, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, refreshEveryone: roleRefresh.refreshEveryone, refreshAllMembers: roleRefresh.refreshAllMembers, follow: roleRefresh.follow, sendPushNotifications, messageLog };
+  return { mayRemoveFrom, kickFromChannel, banMember, accountDeletion, activity, state, userHasPermission, isOwner, isAdministrator, outranks, mayUndo, openChannels, broadcastChannelLists, settingEffects, logAudit, refreshRoleHolders: roleRefresh.refreshRoleHolders, refreshEveryone: roleRefresh.refreshEveryone, refreshAllMembers: roleRefresh.refreshAllMembers, follow: roleRefresh.follow, sendPushNotifications, messageLog };
 }
 
 module.exports = { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext };

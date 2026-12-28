@@ -111,7 +111,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
     let canManage = false;
     try {
       const permissions = db.kind === 'postgres' ? createPermissions(tx) : ctx;
-      canManage = !!(socket.user.isAdmin || (yield permissions.userHasPermission(socket.user.id, 'manage_server')));
+      canManage = !!((yield permissions.userHasPermission(socket.user.id, 'manage_server')));
     } catch (err) {
       console.warn('[preferences] permission check failed:', err.message);
     }

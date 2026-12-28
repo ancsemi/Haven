@@ -9,7 +9,6 @@ const forumUnread = require('../forumUnread');
 const { unreadMentionsQuery } = require('../mentionFilter');
 const { latestByChannelSql } = require('../db/readPositions');
 const membership = require('../channelMembership');
-const { LIST_OF } = require('../access');
 const viewAs = require('../viewAs');
 const { CHANNEL_ONLY } = require('../permissionRules');
 const createPermissions = require('./permissions');
@@ -26,11 +25,6 @@ const ALL = `SELECT ${COLUMNS} FROM channels c WHERE c.is_dm = 0
   UNION SELECT ${COLUMNS} FROM channels c JOIN channel_members cm ON c.id = cm.channel_id WHERE cm.user_id = ? AND c.is_dm = 1
   ORDER BY is_dm, position, name`;
 
-// Which roles open a private channel, for older apps.
-const OPENED_BY = `SELECT c.id AS channel_id, a.role_id FROM channel_access a JOIN channels c ON a.channel_id = ${LIST_OF}
-  WHERE a.permission = 'see_channel' AND a.allowed = 1 AND a.role_id IS NOT NULL AND c.is_private = 1 ORDER BY a.role_id`;
-const rolesByChannel = (rows) => Map.groupBy(rows, r => r.channel_id);
-
 // What a viewer may do in each channel of their list. serverWide is what they
 // may do everywhere, differences where one channel says otherwise
 // (channelDifferences in src/access.js).
@@ -39,9 +33,7 @@ function answersFor(isAdmin, serverWide, differences) {
   const can = (perm, ch) => isAdmin || (differences.get(ch.id)?.[perm] ?? base.has(perm));
   return {
     sees: (ch) => isAdmin || ch.is_dm || (differences.get(ch.id)?.see_channel ?? true),
-    fill(ch, openedBy) {
-      const roles = openedBy.get(ch.id)?.map(r => r.role_id);
-      ch.role_gate = roles ? JSON.stringify({ mode: 'any', roles }) : null;
+    fill(ch) {
       if (ch.is_dm) return;
       // The permissions that are not the same here as server-wide, so the app
       // shows what works in this channel and nothing that would be refused.
@@ -50,7 +42,6 @@ function answersFor(isAdmin, serverWide, differences) {
       ch.canSend = can('send_messages', ch);
       ch.canReplyInThreads = can('post_in_threads', ch);
       ch.canStartThreads = can('create_threads', ch);
-      if (ch.read_only === 1) ch.canOverrideReadOnly = ch.canSend; // what older apps read
       if (ch.is_private) ch.canInvitePrivate = can('manage_access', ch);
       ch.canManageSettings = can('manage_channel_settings', ch);
       ch.canManageSubs = can('manage_sub_channels', ch);
@@ -100,8 +91,6 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     const answers = answersFor(isAdmin, serverWide, differences);
     const starts = rules.historyStarts(userId, serverWide, differences);
     const channels = rows.filter(answers.sees);
-    const openedBy = shared?.openedBy || rolesByChannel(db.prepare(OPENED_BY).all());
-    if (shared) shared.openedBy = openedBy;
 
     if (channels.length > 0) {
       const channelIds = channels.map(c => c.id);
@@ -162,7 +151,7 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
           }
         }
 
-        answers.fill(ch, openedBy);
+        answers.fill(ch);
 
         if (ch.is_dm) {
           const otherUser = db.prepare(`
@@ -249,8 +238,6 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     const answers = answersFor(isAdmin, serverWide, differences);
     const starts = await asyncPermissions.historyStarts(userId, serverWide, differences);
     const channels = rows.filter(answers.sees);
-    const openedBy = shared?.openedBy || rolesByChannel(await driver.prepare(OPENED_BY).all());
-    if (shared) shared.openedBy = openedBy;
 
     if (channels.length > 0) {
       const channelIds = channels.map(c => c.id);
@@ -311,7 +298,7 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
           }
         }
 
-        answers.fill(ch, openedBy);
+        answers.fill(ch);
 
         if (ch.is_dm) {
           const otherUser = await driver.prepare(`

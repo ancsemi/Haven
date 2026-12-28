@@ -24,7 +24,7 @@ module.exports = function register(socket, ctx) {
   const canManage = () => {
     if (!socket.user || socket.user.isBot) return false;
     try {
-      return !!(socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_badges'));
+      return !!userHasPermission(socket.user.id, 'manage_badges');
     } catch (err) {
       console.warn('[badges] permission check failed:', err.message);
       return false;
@@ -33,10 +33,8 @@ module.exports = function register(socket, ctx) {
 
   // Ranked below the caller (the Owner may act on anyone, themselves too).
   const canActOn = (userId) => {
-    if (socket.user.isOwner) return true;
-    if (userId === socket.user.id) return false;
     try {
-      return getUserEffectiveLevel(userId) < getUserEffectiveLevel(socket.user.id);
+      return ctx.outranks(socket.user.id, userId);
     } catch (err) {
       console.warn('[badges] rank check failed:', err.message);
       return false;

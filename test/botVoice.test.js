@@ -17,6 +17,7 @@ const {
 const access = require('../src/access');
 const registerAdmin = require('../src/socketHandlers/admin');
 const registerVoice = require('../src/socketHandlers/voice');
+const rankStandIn = require('./rankStandIn');
 
 const BOT_TOKEN = 'a'.repeat(64);
 
@@ -204,7 +205,7 @@ function createAdminHarness(db, user, io = null) {
     db,
     state: { channelUsers: new Map() },
     userHasPermission: () => true,
-    getUserEffectiveLevel: id => (id === 11 ? 100 : 1),
+    ...rankStandIn(id => (id === 11 ? 100 : 1)),
     getUserPermissions: () => [],
     getUserRoles: () => [],
     getUserHighestRole: () => null,
@@ -536,7 +537,7 @@ test('human voice snapshots preserve bot identity and listening state', t => {
     state,
     memberRefusal: access.sync(db).memberRefusal,
     userHasPermission: () => true,
-    getUserEffectiveLevel: id => (id === 11 ? 100 : 1),
+    ...rankStandIn(id => (id === 11 ? 100 : 1)),
     getUserHighestRole: () => null,
     broadcastVoiceUsers() {},
     emitOnlineUsers() {},
@@ -601,7 +602,7 @@ test('kicking a bot from voice clears its dynamic audio queue', t => {
     state,
     userHasPermission: () => true,
     openRefusal: () => null,
-    getUserEffectiveLevel: userId => userId === 10 ? 10 : 0,
+    ...rankStandIn(userId => (userId === 10 ? 10 : 0)),
     getUserHighestRole: () => null,
     broadcastVoiceUsers() {},
     emitOnlineUsers() {},

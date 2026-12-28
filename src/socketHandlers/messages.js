@@ -1,6 +1,7 @@
 'use strict';
 
-const bcrypt = require('bcryptjs');
+const { passwordRefusal } = require('../auth');
+const { socketClientIp } = require('../clientIp');
 const { nsfwAllowed } = require('../messageNsfw');
 const access = require('../access');
 const { pollVotesView } = require('../polls');
@@ -47,7 +48,7 @@ const { advanceThreadRead, openThreadRead } = createReadPositions;
 const { mentionsMeCondition } = require('../mentionFilter');
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel, getChannelRoleChain,
+  const { io, db, state, userHasPermission, getChannelRoleChain,
           sendPushNotifications, fireWebhookCallbacks, fireWebhookEvent, processSlashCommand,
           touchVoiceActivity, floodCheck, enforceAutomod, parseFerryTarget, ferryRelay, ferryRelayReply,
           logAudit, messageLog } = ctx;
@@ -329,7 +330,7 @@ module.exports = function register(socket, ctx) {
     const tags = Array.isArray(data.tags) ? data.tags.filter(t => typeof t === 'string' && t.trim()).map(t => t.trim().slice(0, 30)).slice(0, 10) : [];
     const tagMode = data.tagMode === 'all' ? 'all' : 'some';
 
-    const channel = db.prepare('SELECT id, is_forum, role_gate, forum_blog, is_dm, is_group FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, is_forum, forum_blog, is_dm, is_group FROM channels WHERE code = ?').get(code);
     if (!channel) return;
 
     const refusal = ctx.openRefusal(socket.user, channel.id);
@@ -715,13 +716,7 @@ module.exports = function register(socket, ctx) {
       const start = ctx.historyStart(socket.user.id, target.id);
       if (start) limited.set(target.id, start);
     } else {
-      const reachable = db.prepare(`
-        SELECT c.id, c.role_gate FROM channel_members cm
-        JOIN channels c ON c.id = cm.channel_id
-        WHERE cm.user_id = ? AND c.is_dm = 0
-      `).all(socket.user.id)
-        .filter(ch => socket.user.isAdmin || ctx.roleGateAllows(socket.user.id, ch))
-        .map(ch => ch.id);
+      const reachable = [...ctx.openChannels(socket.user.id)];
       if (!reachable.length) return socket.emit('search-results', empty);
       conditions.push(`m.channel_id IN (${reachable.map(() => '?').join(',')})`);
       params.push(...reachable);
@@ -1085,9 +1080,8 @@ module.exports = function register(socket, ctx) {
     const canReach = channel.is_dm ? hasChannelAccess(channel.id) : (socket.user.isAdmin || hasChannelAccess(channel.id));
     if (!canReach) return cb({ error: 'Not a member' });
 
-    const canDeleteAny  = !channel.is_dm && (socket.user.isAdmin || userHasPermission(socket.user.id, 'delete_message', channel.id));
+    const canDeleteAny  = !channel.is_dm && userHasPermission(socket.user.id, 'delete_message', channel.id);
     const canDeleteLowr = !channel.is_dm && !canDeleteAny && userHasPermission(socket.user.id, 'delete_lower_messages', channel.id);
-    const myLevel = (!canDeleteAny && canDeleteLowr) ? getUserEffectiveLevel(socket.user.id, channel.id) : 0;
 
     // Allow self-delete fallback only if the policy allows it. Mirrors
     // `delete-message`'s logic for own messages.
@@ -1118,8 +1112,7 @@ module.exports = function register(socket, ctx) {
       } else if (canDeleteAny) {
         ok = true;
       } else if (canDeleteLowr) {
-        const targetLevel = getUserEffectiveLevel(r.user_id, channel.id);
-        ok = myLevel > targetLevel;
+        ok = ctx.outranks(socket.user.id, r.user_id);
       }
       if (ok) deletable.push(r);
       else    skipped.push(r.id);
@@ -1214,10 +1207,11 @@ module.exports = function register(socket, ctx) {
 
     const password = typeof data.password === 'string' ? data.password : '';
     if (!password) return cb({ error: 'Password is required' });
-    const userRow = db.prepare('SELECT password_hash, COALESCE(display_name, username) AS username FROM users WHERE id = ?').get(uid);
+    const userRow = db.prepare('SELECT id, password_hash, COALESCE(display_name, username) AS username FROM users WHERE id = ?').get(uid);
     if (!userRow) return cb({ error: 'User not found' });
     try {
-      if (!(await bcrypt.compare(password, userRow.password_hash))) return cb({ error: 'Incorrect password' });
+      const refusal = await passwordRefusal(userRow, password, socketClientIp(socket));
+      if (refusal) return cb({ error: refusal });
     } catch (err) {
       console.error('Self-purge password verification error:', err);
       return cb({ error: 'Password verification failed' });
@@ -1328,7 +1322,7 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'Slow down, you\'re sending messages too fast');
     }
 
-    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, is_dm, is_group, is_self_dm, is_forum, forum_tags, role_gate FROM channels WHERE code = ?').get(code);
+    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, is_dm, is_group, is_self_dm, is_forum, forum_tags FROM channels WHERE code = ?').get(code);
     if (!channel) return socket.emit('error-msg', 'Channel not found. Try switching channels and back');
     const _encryptWhy = encryptionRefusal(channel, content, { parts, ephemeral: !!ephemeralTo, files: data.files });
     if (_encryptWhy) return socket.emit('error-msg', _encryptWhy);
@@ -1396,7 +1390,7 @@ module.exports = function register(socket, ctx) {
     // unauthorized users can't trigger an everyone-mention notification.
     // We replace the trigger with a zero-width-joined form so the visible
     // text is preserved but the client-side mention regex no longer matches.
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
+    if (!userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
       const stripped = content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1');
       if (stripped !== content) content = stripped;
       // @Role pings fan out the same way, so they sit behind the same permission. (#5579)
@@ -1433,7 +1427,7 @@ module.exports = function register(socket, ctx) {
     const _mediaOnly = mediaGroup.isMediaOnly(_media) || (channel.is_dm && data.encrypted === true);
     const _lastCounted = slowModeTracker.get(`slow:${socket.user.id}:${channel.id}`) || 0;
     const _bundledOk = data.bundled === true && _mediaOnly && Date.now() - _lastCounted < 60000;
-    if (channel.slow_mode_interval > 0 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'skip_slow_mode', channel.id) && !_bundledOk) {
+    if (channel.slow_mode_interval > 0 && !userHasPermission(socket.user.id, 'skip_slow_mode', channel.id) && !_bundledOk) {
       const slowKey = `slow:${socket.user.id}:${channel.id}`;
       const now = Date.now();
       const lastSent = slowModeTracker.get(slowKey) || 0;
@@ -1463,7 +1457,7 @@ module.exports = function register(socket, ctx) {
     // have burn-after-read instead.
     const destructAt = channel.is_dm ? null : selfDestruct.destructAtFromSeconds(data.destructSeconds);
     // Who may send them is a role permission (send_self_destruct).
-    if (destructAt && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'send_self_destruct', channel.id)) {
+    if (destructAt && !userHasPermission(socket.user.id, 'send_self_destruct', channel.id)) {
       return socket.emit('error-msg', 'You don\'t have permission to send self-destructing messages');
     }
     // A message that deletes itself is its sender deleting it, so someone
@@ -1651,7 +1645,7 @@ module.exports = function register(socket, ctx) {
       let appliedTags = [];
       if (!channel.is_dm && Array.isArray(data.mediaTags) && data.mediaTags.length) {
         try {
-          const canCreate = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags', null);
+          const canCreate = userHasPermission(socket.user.id, 'manage_tags', null);
           const { maxTags, maxLen } = effectiveLimits(db);
           appliedTags = applyTagsToFiles(db, {
             messageId: result.lastInsertRowid,
@@ -1668,7 +1662,7 @@ module.exports = function register(socket, ctx) {
         }
       } else if (!channel.is_dm && Array.isArray(data.attachmentTags) && data.attachmentTags.length) {
         try {
-          const canCreate = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags', null);
+          const canCreate = userHasPermission(socket.user.id, 'manage_tags', null);
           const { maxTags, maxLen } = effectiveLimits(db);
           appliedTags = applyTagsToMessage(db, {
             messageId: result.lastInsertRowid,
@@ -1722,7 +1716,7 @@ module.exports = function register(socket, ctx) {
       // The message is stored by now, so a failure here only drops the mark.
       if (data.highlight === true && !channel.is_dm && !personaId) {
         try {
-          if (socket.user.isAdmin || userHasPermission(socket.user.id, 'highlight_messages', channel.id)) {
+          if (userHasPermission(socket.user.id, 'highlight_messages', channel.id)) {
             message.highlight = highlights.mark(db, { messageId: message.id, userId: socket.user.id, channelId: channel.id, getUserHighestRole: ctx.getUserHighestRole });
           }
         } catch (err) {
@@ -1817,7 +1811,7 @@ module.exports = function register(socket, ctx) {
     if (!member && !isAdmin) return socket.emit('error-msg', 'Not a member of this channel');
 
     const isOwn = msg.user_id === socket.user.id;
-    const canManage = isAdmin || userHasPermission(socket.user.id, 'manage_tags', channel.id);
+    const canManage = userHasPermission(socket.user.id, 'manage_tags', channel.id);
     if (!isOwn && !canManage) return socket.emit('error-msg', 'You cannot edit tags on this message');
 
     // One picture of several sent together (#5799) can be named by `url`.
@@ -1888,7 +1882,7 @@ module.exports = function register(socket, ctx) {
     const member = hasChannelAccess(channel.id);
     if (!member && !isAdmin) return ack({ error: 'Not a member of this channel' });
 
-    const canManage = isAdmin || userHasPermission(socket.user.id, 'manage_tags', channel.id);
+    const canManage = userHasPermission(socket.user.id, 'manage_tags', channel.id);
     if (!canManage) return ack({ error: 'You need the manage tags permission' });
 
     const readFull = db.prepare(
@@ -2343,14 +2337,8 @@ module.exports = function register(socket, ctx) {
     } else {
       // In a DM each person deletes only their own messages.
       if (channel.is_dm) return socket.emit('error-msg', 'You can only delete your own messages');
-      const canDeleteAny = socket.user.isAdmin || userHasPermission(socket.user.id, 'delete_message', channel.id);
-      let canDeleteLower = false;
-      if (!canDeleteAny && userHasPermission(socket.user.id, 'delete_lower_messages', channel.id)) {
-        const myLevel = getUserEffectiveLevel(socket.user.id, channel.id);
-        const targetLevel = getUserEffectiveLevel(msg.user_id, channel.id);
-        canDeleteLower = myLevel > targetLevel;
-      }
-      if (!canDeleteAny && !canDeleteLower) {
+      const canDeleteAny = userHasPermission(socket.user.id, 'delete_message', channel.id);
+      if (!canDeleteAny && !(userHasPermission(socket.user.id, 'delete_lower_messages', channel.id) && ctx.outranks(socket.user.id, msg.user_id))) {
         return socket.emit('error-msg', 'You can only delete your own messages');
       }
     }
@@ -2425,7 +2413,7 @@ module.exports = function register(socket, ctx) {
     if (!fromCh || !toCh) return cb({ error: 'Channel not found' });
     if (fromCh.is_dm || toCh.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
 
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'move_messages', fromCh.id)) {
+    if (!userHasPermission(socket.user.id, 'move_messages', fromCh.id)) {
       return cb({ error: 'You need the Move Messages permission to move messages' });
     }
     // Moving is reading one channel and posting into another, so the mover
@@ -2485,7 +2473,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to pin messages');
     }
 
@@ -2532,7 +2520,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'pin_message', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to unpin messages');
     }
 
@@ -2565,7 +2553,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to archive messages');
     }
 
@@ -2602,7 +2590,7 @@ module.exports = function register(socket, ctx) {
 
     const code = socket.currentChannel;
     const channel = code ? messageChannel(db, code) : null;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
+    if (!userHasPermission(socket.user.id, 'archive_messages', channel ? channel.id : null)) {
       return socket.emit('error-msg', 'You don\'t have permission to unarchive messages');
     }
 

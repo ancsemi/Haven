@@ -118,7 +118,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     if (!parentCode) return;
     const parent = yield roomForSettings(tx, parentCode);
     if (!parent || !(yield* canReach(actor, perms, parent))) return message('Parent channel not found');
-    if (!actor.isAdmin && !(yield perms.userHasPermission(actor.id, 'manage_sub_channels', parent.id))) {
+    if (!(yield perms.userHasPermission(actor.id, 'manage_sub_channels', parent.id))) {
       return message("You don't have permission to create sub-channels");
     }
     const name = typeof data.name === 'string' ? data.name.trim() : '';
@@ -168,7 +168,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     if (!channel || !(yield* canReach(actor, perms, channel))) return message('Channel not found');
     const previous = channel.parent_channel_id;
     const promoting = data.newParentCode == null;
-    if ((promoting || !previous) && !actor.isAdmin && !(yield perms.userHasPermission(actor.id, 'create_channel'))) {
+    if ((promoting || !previous) && !(yield perms.userHasPermission(actor.id, 'create_channel'))) {
       return message("You don't have permission to move channels");
     }
     // Each parent controls its own children. Moving a top-level room under a
@@ -193,7 +193,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
       }
       if (previous === parent.id) return message('Channel is already under that parent');
       if (!(yield* manages(parent.id)) || !(yield* manages(previous))) return message("You don't have permission to move channels");
-      if (!previous && !actor.isAdmin && !(yield perms.userHasPermission(actor.id, 'delete_channel', channel.id))) {
+      if (!previous && !(yield perms.userHasPermission(actor.id, 'delete_channel', channel.id))) {
         return message("You don't have permission to move a top-level channel under another");
       }
     }

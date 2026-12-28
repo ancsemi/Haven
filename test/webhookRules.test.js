@@ -21,7 +21,7 @@ function setup(perms = []) {
     INSERT INTO channels VALUES (10, 1);
     INSERT INTO messages VALUES (50, 10, 1);
   `);
-  return { db, runtime: { userHasPermission: (id, p) => perms.includes(p), getUserEffectiveLevel: () => 0 } };
+  return { db, runtime: { userHasPermission: (id, p) => id === 1 || perms.includes(p), isAdministrator: (id) => id === 1 } };
 }
 const bot = (created_by) => ({ created_by, channel_id: 10 });
 

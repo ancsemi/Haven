@@ -98,7 +98,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       const user = socket.user;
       if (!(yield* canReach(user, perms, room))) return refuse('Channel not found');
       const permission = room.parent_channel_id ? 'rename_sub_channel' : 'rename_channel';
-      if (!user.isAdmin && !(yield perms.userHasPermission(user.id, permission, room.parent_channel_id || room.id))) {
+      if (!(yield perms.userHasPermission(user.id, permission, room.parent_channel_id || room.id))) {
         return refuse('You don\'t have permission to rename channels');
       }
       yield renameRoom(tx, room, name);
@@ -115,7 +115,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     return changeRoom(code, 'Failed to update topic', function* (tx, room, perms) {
       const user = socket.user;
       if (!(yield* canReach(user, perms, room))) return refuse('Channel not found');
-      if (!user.isAdmin && !(yield perms.userHasPermission(user.id, 'set_channel_topic', room.id))) {
+      if (!(yield perms.userHasPermission(user.id, 'set_channel_topic', room.id))) {
         return refuse('You don\'t have permission to set channel topics');
       }
       // A topic sits above the message list for everyone in the channel, so

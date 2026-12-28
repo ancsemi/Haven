@@ -24,7 +24,7 @@ function profileServerRoles(db, userId) {
 }
 
 function profileChannel(db, code) {
-  return db.prepare('SELECT id, is_dm, role_gate FROM channels WHERE code = ?').get(code);
+  return db.prepare('SELECT id, is_dm FROM channels WHERE code = ?').get(code);
 }
 
 function profileChannelRoles(db, userId, channelIds) {

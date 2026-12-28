@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { runSync } = require('./db/transactionSteps');
 const { syncSteps } = require('./channelMembership');
 const { EVERYONE, setLine } = require('./accessLists');
-const { placeRole } = require('./roleOrder');
+const { addRole } = require('./roleOrder');
 
 // The channels an invite link opened, or null when it had no list. Those
 // opened the default channels, which everyone starts in now.
@@ -100,11 +100,7 @@ function convertDefaultChannels(db) {
     const rest = open.filter(c => !chosen.includes(c.top) && !chosen.includes(c.id));
     if (!rest.length) return null;
 
-    const taken = new Set(db.prepare('SELECT LOWER(name) AS name FROM roles').all().map(r => r.name));
-    let name = 'Full member';
-    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Full member ${n}`;
-    const roleId = db.prepare("INSERT INTO roles (name, level, scope) VALUES (?, 0, 'server')").run(name).lastInsertRowid;
-    placeRole(db, roleId);
+    const { id: roleId, name } = addRole(db, 'Full member');
     db.prepare('INSERT INTO user_roles (user_id, role_id) SELECT id, ? FROM users WHERE COALESCE(is_guest, 0) = 0').run(roleId);
     for (const { id } of rest) {
       runSync(setLine(db, id, { roleId }, 'see_channel', true));

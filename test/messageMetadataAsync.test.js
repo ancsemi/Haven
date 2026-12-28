@@ -583,7 +583,8 @@ for (const backend of ['sqlite', 'postgres']) {
     }
     await t.test('thread read state keeps membership, unread zeroes and its original response shape', async st => {
       await driver.prepare('DELETE FROM thread_reads').run();
-      if (fixture) st.mock.method(db, 'prepare', () => { throw new Error('Legacy SQLite thread lookup reached'); });
+      const legacy = db.prepare.bind(db);
+      if (fixture) st.mock.method(db, 'prepare', sql => { if (sql.includes('thread_reads')) throw new Error('Legacy SQLite thread lookup reached'); return legacy(sql); });
       assert.deepEqual(await ack(alice, 'get-thread-read-state', { parentIds: [forumFirst, forumEmpty, forumReply, 999999, forumFirst, '1', null, -1] }), {
         reads: { [forumFirst]: 0, [forumEmpty]: 0 },
       });

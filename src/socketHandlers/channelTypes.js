@@ -15,7 +15,7 @@ module.exports = function register(socket, ctx) {
   const { io, db, userHasPermission, broadcastChannelLists, handleVoiceLeave, broadcastVoiceUsers, botAudioManager, state } = ctx;
 
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
-  const canManageTypes = () => socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
+  const canManageTypes = () => userHasPermission(socket.user.id, 'manage_server');
   // The same check as Channel Functions (_canManageSettingsOf in channels.js).
   const canManageSettingsOf = (channel) => {
     if (socket.user.isAdmin) return true;

@@ -1,7 +1,8 @@
 'use strict';
 
-const bcrypt = require('bcryptjs');
 const OTPAuth = require('otpauth');
+const auth = require('../auth');
+const { socketClientIp } = require('../clientIp');
 const { isString, isInt, VALID_ROLE_PERMS, roleMenuContent } = require('./helpers');
 const { seedDefaultRoles, createAdminRole, grantAdminRole } = require('../roleDefaults');
 const { everyonePerms, setEveryonePerms } = require('../everyone');
@@ -17,7 +18,7 @@ const { isUsableEmoji } = require('../builtinEmojis');
 
 module.exports = function register(socket, ctx) {
   const {
-    io, db, state, userHasPermission, getUserEffectiveLevel, isOwner, isAdministrator,
+    io, db, state, userHasPermission, getUserEffectiveLevel, outranks, isAdministrator,
     getUserGlobalPermissions, getUserRoles, getUserHighestRole,
     emitOnlineUsers, broadcastChannelLists,
     transferAdminRef, logAudit
@@ -172,10 +173,7 @@ module.exports = function register(socket, ctx) {
 
   // A role manager acts only on people ranked below them: never the Owner,
   // never a peer or anyone higher, whatever permissions they hold.
-  function canActOnUser(targetId) {
-    if (socket.user.isOwner) return true;
-    return getUserEffectiveLevel(targetId) < getUserEffectiveLevel(socket.user.id);
-  }
+  const canActOnUser = (targetId) => outranks(socket.user.id, targetId);
 
   // Someone may hand out what they hold themselves, server-wide: a permission
   // held in a single channel does not count.
@@ -236,7 +234,7 @@ module.exports = function register(socket, ctx) {
 
   // Why someone with Manage Roles may not touch this role, or null.
   function roleEditRefusal(role) {
-    if (socket.user.isOwner || role.level < getUserEffectiveLevel(socket.user.id)) return null;
+    if (role.level < getUserEffectiveLevel(socket.user.id)) return null;
     return 'You can only change roles below your highest role';
   }
   ctx.roleGrantRefusal = (roleId) => roleGrantRefusal(roleId);
@@ -269,7 +267,7 @@ module.exports = function register(socket, ctx) {
     return { entries };
   }
   function canManageRoleMenus() {
-    return socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_roles') || userHasPermission(socket.user.id, 'promote_user');
+    return userHasPermission(socket.user.id, 'manage_roles') || userHasPermission(socket.user.id, 'promote_user');
   }
   // A posted menu is a message that keeps its author's name, so only its
   // author, or someone in its channel who outranks the author, may
@@ -296,9 +294,8 @@ module.exports = function register(socket, ctx) {
   }
 
   function canEditRoleMenu(channelId, createdBy) {
-    if (socket.user.isOwner || createdBy === socket.user.id) return true;
-    if (!socket.user.isAdmin && !db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, socket.user.id)) return false;
-    return getUserEffectiveLevel(socket.user.id) > getUserEffectiveLevel(createdBy || 0);
+    if (createdBy === socket.user.id) return true;
+    return !ctx.openRefusal(socket.user, channelId) && outranks(socket.user.id, createdBy || 0);
   }
   function messageReactions(messageId) {
     return db.prepare(`
@@ -375,7 +372,7 @@ module.exports = function register(socket, ctx) {
     cb({ success: true });
     _audit({ actor: socket.user, action: 'role_menu_update',
       target_type: 'channel', target_id: row.channel_id, target_name: row.channel_name,
-      details: { messageId: row.message_id, roles: parsed.entries.map(e => ({ roleId: e.roleId, emoji: e.emoji })) } });
+      details: { messageId: row.message_id, roles: parsed.entries.map(e => ({ roleId: e.roleId, roleName: e.name, emoji: e.emoji })) } });
   });
 
   socket.on('create-role-menu', (data, callback) => {
@@ -427,7 +424,7 @@ module.exports = function register(socket, ctx) {
       cb({ success: true, messageId });
       _audit({ actor: socket.user, action: 'role_menu_create',
         target_type: 'channel', target_id: channel.id, target_name: channel.name,
-        details: { messageId, roles: entries.map(e => ({ roleId: e.roleId, emoji: e.emoji })) } });
+        details: { messageId, roles: entries.map(e => ({ roleId: e.roleId, roleName: e.name, emoji: e.emoji })) } });
     } catch (err) {
       console.error('create-role-menu error:', err);
       cb({ error: 'Failed to post the role menu' });
@@ -486,7 +483,7 @@ module.exports = function register(socket, ctx) {
     const highestRole = getUserHighestRole(userId);
     // Whether the asker may give and take this person's roles, so the app
     // offers it only then. assign-role and revoke-role check it again.
-    const canEdit = (socket.user.isAdmin || userHasPermission(socket.user.id, 'promote_user')) && canActOnUser(userId);
+    const canEdit = userHasPermission(socket.user.id, 'promote_user') && canActOnUser(userId);
     const payload = { userId, roles, highestRole, canEdit };
     socket.emit('user-roles', payload);
     cb(payload);
@@ -496,7 +493,7 @@ module.exports = function register(socket, ctx) {
   socket.on('create-role', (data, callback) => {
     if (!data || typeof data !== 'object') return;
     const cb = typeof callback === 'function' ? callback : () => {};
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_roles')) {
+    if (!userHasPermission(socket.user.id, 'manage_roles')) {
       return cb({ error: 'Only admins can create roles' });
     }
 
@@ -560,7 +557,7 @@ module.exports = function register(socket, ctx) {
   socket.on('update-role', (data, callback) => {
     if (!data || typeof data !== 'object') return;
     const cb = typeof callback === 'function' ? callback : () => {};
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_roles')) {
+    if (!userHasPermission(socket.user.id, 'manage_roles')) {
       return cb({ error: 'Only admins can edit roles' });
     }
 
@@ -731,7 +728,7 @@ module.exports = function register(socket, ctx) {
   socket.on('set-role-order', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object' || !Array.isArray(data.roleIds)) return cb({ error: 'Invalid request' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_roles')) {
+    if (!userHasPermission(socket.user.id, 'manage_roles')) {
       return cb({ error: 'You lack permission to manage roles' });
     }
     try {
@@ -769,7 +766,7 @@ module.exports = function register(socket, ctx) {
   socket.on('set-everyone-permissions', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object' || !Array.isArray(data.permissions)) return cb({ error: 'Invalid request' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_roles')) {
+    if (!userHasPermission(socket.user.id, 'manage_roles')) {
       return cb({ error: 'You lack permission to manage roles' });
     }
     if (getUserEffectiveLevel(socket.user.id) < 1) return cb({ error: 'You need a role of your own first, as you can only change what is below it' });
@@ -797,7 +794,7 @@ module.exports = function register(socket, ctx) {
   socket.on('delete-role', (data, callback) => {
     if (!data || typeof data !== 'object') return;
     const cb = typeof callback === 'function' ? callback : () => {};
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_roles')) {
+    if (!userHasPermission(socket.user.id, 'manage_roles')) {
       return cb({ error: 'Only admins can delete roles' });
     }
 
@@ -845,7 +842,7 @@ module.exports = function register(socket, ctx) {
   ctx.permPanel = { canManagePermPanel, refreshUserRoles, mayHandOut, exceptionRefusal };
 
   function canManagePermPanel(socket) {
-    return !!(socket.user && (socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_roles')));
+    return !!(socket.user && userHasPermission(socket.user.id, 'manage_roles'));
   }
 
   // ── Reset roles to default ─────────────────────────────
@@ -902,7 +899,7 @@ module.exports = function register(socket, ctx) {
   socket.on('assign-role', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'promote_user')) {
+    if (!userHasPermission(socket.user.id, 'promote_user')) {
       return cb({ error: 'You lack permission to assign roles' });
     }
 
@@ -954,7 +951,7 @@ module.exports = function register(socket, ctx) {
   socket.on('revoke-role', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'promote_user')) {
+    if (!userHasPermission(socket.user.id, 'promote_user')) {
       return cb({ error: 'You lack permission to revoke roles' });
     }
 
@@ -1007,7 +1004,7 @@ module.exports = function register(socket, ctx) {
     if (!userId || !roleId) return cb({ error: 'Invalid parameters' });
     if (userId === socket.user.id) return cb({ error: 'Cannot promote yourself' });
 
-    const hasPromotePerm = socket.user.isAdmin || userHasPermission(socket.user.id, 'promote_user');
+    const hasPromotePerm = userHasPermission(socket.user.id, 'promote_user');
     if (!hasPromotePerm) return cb({ error: 'You lack the promote_user permission' });
 
     const role = db.prepare('SELECT * FROM roles WHERE id = ?').get(roleId);
@@ -1139,7 +1136,7 @@ module.exports = function register(socket, ctx) {
 
     try {
       const adminUser = db.prepare(
-        'SELECT username, password_hash, oidc_subject, totp_secret, totp_enabled FROM users WHERE id = ?'
+        'SELECT id, username, password_hash, oidc_subject, totp_secret, totp_enabled FROM users WHERE id = ?'
       ).get(socket.user.id);
       if (!adminUser) { transferAdminRef.value = false; return cb({ error: 'Your account was not found' }); }
 
@@ -1175,7 +1172,6 @@ module.exports = function register(socket, ctx) {
             period: 30,
             secret: OTPAuth.Secret.fromBase32(adminUser.totp_secret)
           });
-          const auth = require('../auth');
           if (auth.totpLimited(adminUser.id)) { transferAdminRef.value = false; return cb({ error: 'Too many wrong codes. Wait a few minutes and try again.' }); }
           validCode = auth.acceptTotpCode(adminUser.id, totp, code);
           if (!validCode) auth.noteTotpFail(adminUser.id);
@@ -1189,8 +1185,8 @@ module.exports = function register(socket, ctx) {
         const password = typeof data.password === 'string' ? data.password : '';
         if (!password) { transferAdminRef.value = false; return cb({ error: 'Password is required for this action' }); }
         try {
-          const validPw = await bcrypt.compare(password, adminUser.password_hash);
-          if (!validPw) { transferAdminRef.value = false; return cb({ error: 'Incorrect password' }); }
+          const refusal = await auth.passwordRefusal(adminUser, password, socketClientIp(socket));
+          if (refusal) { transferAdminRef.value = false; return cb({ error: refusal }); }
         } catch (err) {
           console.error('Password verification error:', err);
           transferAdminRef.value = false;

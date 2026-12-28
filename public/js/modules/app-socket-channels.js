@@ -168,13 +168,6 @@ _listenChannelsAndMessages() {
     this.switchChannel(channel.code);
   });
 
-  this.socket.on('channel-role-gate-updated', (data) => {
-    const ch = this.channels.find(c => c.code === data.code);
-    if (!ch) return;
-    ch.role_gate = data.roleGate ? JSON.stringify(data.roleGate) : null;
-    if (this._ctxMenuChannel === data.code) this._updateChannelFunctionsPanel?.(ch);
-  });
-
   // Your own role-menu choice landed (from a click or a reaction); paint every
   // button for that role, in this channel and any other menu that lists it.
   this.socket.on('self-role-updated', (data) => {

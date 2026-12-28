@@ -36,7 +36,8 @@ function createModerationEvents(socket, ctx, on) {
           }
           return false;
         }
-        const access = { isOwner, isAdmin, can, level: id => permissions.getUserEffectiveLevel(id) };
+        const me = socket.user.id;
+        const access = { isOwner, isAdmin, can, outranks: id => permissions.outranks(me, id), mayUndo: by => permissions.mayUndo(me, by), ownedBy: id => permissions.isOwner(id) };
         return yield* work(tx, access, data, reply);
       }
       const finish = effect => effect?.();

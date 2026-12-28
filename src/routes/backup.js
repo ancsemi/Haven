@@ -131,10 +131,6 @@ module.exports = function registerBackup(deps) {
               return safe;
             });
           }
-          if (data.server_settings) {
-            const SENSITIVE_KEYS = new Set(['vanity_code', 'server_invite_code']);
-            data.server_settings = data.server_settings.filter(r => !SENSITIVE_KEYS.has(r.key));
-          }
           archive.append(Buffer.from(JSON.stringify(data, null, 2)), { name: 'structure.json' });
         }
 

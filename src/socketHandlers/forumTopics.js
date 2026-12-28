@@ -38,7 +38,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       const topic = yield topicForMeta(tx, channel.id, data.messageId);
       if (!topic || topic.thread_id) return refuse('Not a forum topic');
       const mine = topic.user_id === user.id;
-      const isMod = !!user.isAdmin || !!(yield perms.userHasPermission(user.id, 'delete_message', channel.id));
+      const isMod = !!(yield perms.userHasPermission(user.id, 'delete_message', channel.id));
       const cohost = !mine && !isMod && !!(yield isCohost(tx, topic.id, user.id));
       if (!mine && !isMod && !cohost) return refuse('You don\'t have permission to edit this topic');
       const closing = typeof data.closed === 'boolean' && data.closed !== !!topic.closed;

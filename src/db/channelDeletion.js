@@ -49,7 +49,7 @@ async function sweepPostgres(db, notify, audienceForRoom) {
     // Recheck under lock before touching messages or scheduling another expiry.
     try {
       const result = await serializableSteps(db, function* (tx) {
-        const channel = yield tx.prepare(`SELECT id, code, role_gate, is_dm, auto_delete_mode, auto_delete_interval_hours
+        const channel = yield tx.prepare(`SELECT id, code, is_dm, auto_delete_mode, auto_delete_interval_hours
           FROM channels WHERE id = ? AND ${due} FOR UPDATE`).get(id);
         if (channel) return yield* expire(tx, channel, audienceForRoom);
       });

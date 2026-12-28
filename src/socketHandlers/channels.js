@@ -2,7 +2,7 @@
 
 const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
 const { removeChannelMember } = require('../channelMemberRemoval');
-const { reachableChannel, closedChannel, memberRules, stillInside } = require('./channelAccess');
+const { reachableChannel, memberRules, stillInside } = require('./channelAccess');
 const accessLists = require('../accessLists');
 const channelMembership = require('../channelMembership');
 const createRoleRefresh = require('./roleRefresh');
@@ -17,7 +17,7 @@ const viewAs = require('../viewAs');
 
 module.exports = function register(socket, ctx) {
   const {
-    io, db, state, userHasPermission, isAdministrator, getUserEffectiveLevel,
+    io, db, state, userHasPermission, isAdministrator,
     broadcastChannelLists, getEnrichedChannels, getEnrichedChannelsAsync, emitOnlineUsers, emitDmPresence, resetPresenceSync,
     handleVoiceLeave, broadcastVoiceUsers, generateUniqueSharedCode,
     logAudit, fireWebhookEvent, enforceAutomod,
@@ -92,7 +92,7 @@ module.exports = function register(socket, ctx) {
   // ── Create temporary voice channel (#163) ───────────────
   socket.on('create-temp-channel', (data) => {
     if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'create_temp_channel')) {
+    if (!userHasPermission(socket.user.id, 'create_temp_channel')) {
       return socket.emit('error-msg', 'You don\'t have permission to create temporary channels');
     }
 
@@ -392,45 +392,6 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Required roles: the channel is private and these roles open it ──
-  socket.on('set-channel-role-gate', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = db.prepare('SELECT id, code, name FROM channels WHERE code = ? AND is_dm = 0').get(code);
-    if (!channel) return cb({ error: 'Channel not found' });
-    // Closing an open channel is a setting. Who gets into a closed one is not.
-    if (!(closedChannel(db, channel.id) ? _canManageAccessOf : _canManageSettingsOf)(channel.id)) {
-      return cb({ error: 'You don\'t have permission to change who can open this channel' });
-    }
-    const wanted = Array.isArray(data.roles) ? [...new Set(data.roles.slice(0, 50))].filter(isInt) : [];
-    // Older apps still offer it. Any one of them would let in more people than was asked for.
-    if (data.mode === 'all' && wanted.length > 1) return cb({ error: 'A channel opens for any one of its roles now. Make a role for the people who may see it' });
-    const levels = new Map(db.prepare('SELECT id, level FROM roles').all().map(r => [r.id, r.level]));
-    const roles = wanted.filter(id => levels.has(id));
-    const before = accessLists.openedByRoles(db, channel.id);
-    const myRank = getUserEffectiveLevel(socket.user.id);
-    if (!socket.user.isOwner && before.some(id => !roles.includes(id) && levels.get(id) >= myRank)) {
-      return cb({ error: 'You can only take out roles below your highest role' });
-    }
-    try {
-      // Whoever can see it now is in it, and the others leave its room.
-      follow(accessLists.setRequiredRoles(db, channel.id, roles), 'This channel needs a role you do not hold');
-    } catch (err) {
-      console.error('Set required roles error:', err);
-      return cb({ error: 'Failed to save the required roles' });
-    }
-    const roleGate = roles.length ? { mode: 'any', roles } : null;
-    broadcastChannelLists();
-    // The member list follows it too (#5703).
-    emitOnlineUsers(channel.code);
-    io.to(`channel:${code}`).emit('channel-role-gate-updated', { code, roleGate });
-    cb({ success: true, roleGate });
-    _audit({ actor: socket.user, action: 'channel_role_gate',
-      target_type: 'channel', target_id: channel.id, target_name: channel.name, details: { roleGate } });
-  });
-
   // ── Invite user to channel ──────────────────────────────
   socket.on('invite-to-channel', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -477,11 +438,7 @@ module.exports = function register(socket, ctx) {
     if (!memberRules(ctx, socket.user, reach).canRemove) {
       return cb({ error: 'You don\'t have permission to remove users from channels' });
     }
-    if (!socket.user.isOwner) {
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      const targetLevel = getUserEffectiveLevel(targetUserId);
-      if (targetLevel >= myLevel) return cb({ error: 'You can\'t remove a user with equal or higher rank' });
-    }
+    if (!ctx.outranks(socket.user.id, targetUserId)) return cb({ error: 'You can\'t remove a user with equal or higher rank' });
     const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND is_dm = 0').get(channelId);
     if (!channel) return cb({ error: 'Channel not found' });
     const targetUser = db.prepare('SELECT id, username, COALESCE(display_name, username) as displayName FROM users WHERE id = ?').get(targetUserId);
@@ -493,7 +450,6 @@ module.exports = function register(socket, ctx) {
     _audit({ actor: socket.user, action: 'channel_member_remove',
       target_type: 'user', target_id: targetUserId, target_name: targetUser.displayName,
       details: { channel: channel.name } });
-    socket.emit('error-msg', `Removed ${targetUser.username} from #${channel.name}`);
   });
 
   // ── Direct Messages ─────────────────────────────────────

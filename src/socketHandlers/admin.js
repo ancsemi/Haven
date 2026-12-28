@@ -26,7 +26,7 @@ const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
 module.exports = function register(socket, ctx) {
   const {
-    io, db, state, userHasPermission, getUserEffectiveLevel,
+    io, db, state, userHasPermission, outranks, mayUndo,
     getUserPermissions, getUserRoles, getUserHighestRole,
     emitOnlineUsers, broadcastChannelLists, generateUniqueSharedCode,
     logAudit, fireWebhookEvent, onReferrerPolicyChange, automod, getIdleOnlineUsers,
@@ -103,7 +103,7 @@ module.exports = function register(socket, ctx) {
     // environment holds, and secrets are reported as present without ever
     // sending the value.
     let envInfo = {};
-    if (socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server')) {
+    if (userHasPermission(socket.user.id, 'manage_server')) {
       for (const entry of ENV_BACKED_SETTINGS) {
         const raw = (process.env[entry.env] || '').trim();
         if (!raw) continue;
@@ -123,7 +123,7 @@ module.exports = function register(socket, ctx) {
 
   socket.on('update-server-setting', (data) => {
     if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
+    if (!userHasPermission(socket.user.id, 'manage_server')) {
       return socket.emit('error-msg', 'Only admins can change server settings');
     }
 
@@ -600,7 +600,7 @@ module.exports = function register(socket, ctx) {
   // True for the people who own the invite system as a whole, rather than
   // just their own links.
   const _canManageAllInvites = () =>
-    socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
+    userHasPermission(socket.user.id, 'manage_server');
 
   // The row, but only if this user is allowed to touch it.
   const _ownedInvite = (id) => {
@@ -666,7 +666,7 @@ module.exports = function register(socket, ctx) {
     // 0 = unlimited. Admins and manage_server are uncapped.
     let maxInvtUsesSetting = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_invite_uses'").get()?.value, 10);
     if (Number.isNaN(maxInvtUsesSetting)) maxInvtUsesSetting = 0;
-    const restrictUses = !socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
+    const restrictUses = !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
     if (restrictUses && (maxUses > maxInvtUsesSetting || maxUses <= 0)) {
       return socket.emit('error-msg', `Invite links are limited to ${maxInvtUsesSetting} uses.`);
     }
@@ -743,7 +743,7 @@ module.exports = function register(socket, ctx) {
       // 0 = unlimited. Admins and manage_server are uncapped.
       let maxInvtUsesSetting = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_invite_uses'").get()?.value, 10);
       if (Number.isNaN(maxInvtUsesSetting)) maxInvtUsesSetting = 0;
-      const restrictUses = !socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
+      const restrictUses = !userHasPermission(socket.user.id, 'manage_server') && maxInvtUsesSetting > 0;
       if (restrictUses && (maxUses > maxInvtUsesSetting || maxUses <= 0)) {
         return socket.emit('error-msg', `Invite links are limited to ${maxInvtUsesSetting} uses.`);
       }
@@ -791,7 +791,7 @@ module.exports = function register(socket, ctx) {
 
   // ── Run cleanup ─────────────────────────────────────────
   socket.on('run-cleanup-now', async () => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_server')) {
+    if (!userHasPermission(socket.user.id, 'manage_server')) {
       return socket.emit('error-msg', 'Only admins can run cleanup');
     }
     if (typeof global.runAutoCleanup === 'function') {
@@ -823,14 +823,14 @@ module.exports = function register(socket, ctx) {
   // changed (where it sends messages, with what secret) except by its creator
   // or an administrator ranked above them: a bot acts with its creator's rank.
   const ownsBot = (webhook) => webhook.created_by === socket.user.id
-    || (socket.user.isAdmin && (!webhook.created_by || getUserEffectiveLevel(webhook.created_by) < getUserEffectiveLevel(socket.user.id)));
+    || (socket.user.isAdmin && mayUndo(socket.user.id, webhook.created_by));
   const visibleWebhookRows = rows => rows
     .filter(webhook => socket.user.isAdmin || canBotChannel(webhook.channel_id))
     .map(webhook => ownsBot(webhook) ? webhook : { ...webhook, token: null, callback_secret: null });
 
   socket.on('create-webhook', (data) => {
     if (!data || typeof data !== 'object') return;
-    const _canWebhooks = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
 
     if (data.channelCode) {
@@ -895,7 +895,7 @@ module.exports = function register(socket, ctx) {
   });
 
   socket.on('get-webhooks', (data) => {
-    const _canWebhooks = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks) return;
 
     if (data && typeof data === 'object' && data.channelCode) {
@@ -927,7 +927,7 @@ module.exports = function register(socket, ctx) {
 
   socket.on('delete-webhook', (data) => {
     if (!data || typeof data !== 'object') return;
-    const _canWebhooks = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
 
     // Per-channel variant uses webhookId, bot-manager uses id
@@ -963,7 +963,7 @@ module.exports = function register(socket, ctx) {
 
   socket.on('toggle-webhook', (data) => {
     if (!data || typeof data !== 'object') return;
-    const _canWebhooks2 = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_webhooks');
+    const _canWebhooks2 = userHasPermission(socket.user.id, 'manage_webhooks');
     if (!_canWebhooks2) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
 
     const webhookId = parseInt(data.webhookId || data.id);
@@ -996,7 +996,7 @@ module.exports = function register(socket, ctx) {
   });
 
   socket.on('update-webhook', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
+    if (!userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
     if (!data || typeof data !== 'object') return;
     const webhookId = parseInt(data.id);
     if (isNaN(webhookId)) return;
@@ -1111,7 +1111,7 @@ module.exports = function register(socket, ctx) {
   // 3.13.0: fire a synthetic test event to a webhook's callback URL so
   // admins can verify the bot is reachable from the admin UI.
   socket.on('test-webhook', (data) => {
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
+    if (!userHasPermission(socket.user.id, 'manage_webhooks')) return socket.emit('error-msg', 'You don\'t have permission to manage webhooks');
     if (!data || typeof data !== 'object') return;
     const webhookId = parseInt(data.id || data.webhookId);
     if (isNaN(webhookId)) return;
@@ -1139,7 +1139,7 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
 
     const isAdmin = socket.user.isAdmin;
-    const canBan = isAdmin || userHasPermission(socket.user.id, 'ban_user');
+    const canBan = userHasPermission(socket.user.id, 'ban_user');
     const canMod = canBan || userHasPermission(socket.user.id, 'manage_access');
     const canSeeAll = canMod || userHasPermission(socket.user.id, 'view_all_members');
 
@@ -1147,9 +1147,9 @@ module.exports = function register(socket, ctx) {
     if (!canSeeAll) {
       const channelCode = data && typeof data.channelCode === 'string' ? data.channelCode : null;
       if (channelCode) {
-        const ch = db.prepare('SELECT id, role_gate FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
-        // Its members are listed for people in the channel, and through its
-        // gate, not for anyone who knows its code.
+        const ch = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
+        // Its members are listed for people who can open the channel, not for
+        // anyone who knows its code.
         const inIt = ch && !ctx.openRefusal(socket.user, ch.id);
         if (inIt && userHasPermission(socket.user.id, 'view_channel_members', ch.id)) {
           channelOnly = ch.id;
@@ -1214,13 +1214,8 @@ module.exports = function register(socket, ctx) {
       // Moderators see the channels they can see themselves, and no invite
       // codes: a code is enough to join, so listing every channel's code
       // handed private channels to every moderator.
-      const seenBy = new Set();
-      if (canMod && !isAdmin) {
-        for (const c of db.prepare('SELECT c.id, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.is_dm = 0').all(socket.user.id)) {
-          if (ctx.roleGateAllows(socket.user.id, c)) seenBy.add(c.id);
-        }
-      }
-      const visible = (id) => isAdmin || seenBy.has(id);
+      const seenBy = canMod ? ctx.openChannels(socket.user.id) : new Set();
+      const visible = (id) => seenBy.has(id);
       let allChannels = [];
       if (canMod) {
         allChannels = db.prepare('SELECT id, name, code, parent_channel_id FROM channels WHERE is_dm = 0 ORDER BY position, name').all()
@@ -1297,10 +1292,10 @@ module.exports = function register(socket, ctx) {
         } : undefined,
         callerPerms: {
           isAdmin, canMod,
-          canPromote: isAdmin || userHasPermission(socket.user.id, 'promote_user'),
+          canPromote: userHasPermission(socket.user.id, 'promote_user'),
           canAdd: allChannels.some(c => c.canAdd), canRemove: allChannels.some(c => c.canRemove),
           canBan,
-          canInvite: isAdmin || userHasPermission(socket.user.id, 'invite_users') || userHasPermission(socket.user.id, 'manage_server'),
+          canInvite: userHasPermission(socket.user.id, 'invite_users') || userHasPermission(socket.user.id, 'manage_server'),
         }
       });
     } catch (err) {
@@ -1314,7 +1309,7 @@ module.exports = function register(socket, ctx) {
   // logs still name come after, by their stored username and id.
   socket.on('search-members', (data, cb) => {
     if (typeof cb !== 'function') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'view_audit_log')) return cb({ error: 'Permission denied' });
+    if (!userHasPermission(socket.user.id, 'view_audit_log')) return cb({ error: 'Permission denied' });
     const query = typeof data?.query === 'string' ? data.query.trim().toLowerCase().slice(0, 40) : '';
     const idOnly = !!data?.idOnly;
     if (!query || (idOnly && !/^\d+$/.test(query))) return cb({ results: [] });
@@ -1357,7 +1352,7 @@ module.exports = function register(socket, ctx) {
     const target = db.prepare('SELECT id, username, password_version, totp_secret, totp_enabled FROM users WHERE id = ?').get(userId);
     if (!target) return cb({ error: 'User not found' });
     if (target.id === socket.user.id) return cb({ error: 'Use Settings → Account to change your own password' });
-    if (getUserEffectiveLevel(target.id) >= getUserEffectiveLevel(socket.user.id)) return cb({ error: 'You can only do that for people ranked below you' });
+    if (!outranks(socket.user.id, target.id)) return cb({ error: 'You can only do that for people ranked below you' });
 
     // MFA gate (#5300 hardening): admin reset is a powerful escalation path
     // (admin learns user's new login secret), so we require the target to
@@ -1415,7 +1410,7 @@ module.exports = function register(socket, ctx) {
   // ══════════════════════════════════════════════════════════
 
   function _canManageAutomod() {
-    return socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
+    return userHasPermission(socket.user.id, 'manage_server');
   }
 
   // ── Idle-online accounts (v3.46.0) ──────────────────────

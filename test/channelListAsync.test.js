@@ -99,7 +99,7 @@ const topic = post.run(forum, users.bob, 'topic', 'user', null, '2026-01-03 00:0
 post.run(forum, users.bob, 'reply', 'user', topic, '2026-01-03 00:01:00');
 db.prepare('INSERT INTO read_positions (user_id, channel_id, last_read_message_id) VALUES (?, ?, ?)').run(users.alice, general, first);
 const permissions = createPermissions(db);
-const lists = createChannelLists({ db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows });
+const lists = createChannelLists({ db, userHasPermission: permissions.userHasPermission });
 
 const intervals = [];
 const nativeSetInterval = global.setInterval;
@@ -206,12 +206,10 @@ for (const backend of ['sqlite', 'postgres']) {
       assert.equal(byName.private.canManageSettings, true);
       assert.equal(byName.child.canManageSettings, true);
       assert.equal(byName.private.canManageSubs, false);
-      assert.equal(byName['read-only'].canOverrideReadOnly, true);
       assert.equal(byName.dm.dm_target.avatarShape, 'hex');
       assert.equal(byName.self.is_self_dm, 1);
       assert.equal(byName.group.group_pending[0].id, users.guest);
       assert.equal(byName.dm.display_code, null);
-      assert.equal(byName.dm.code_visibility, undefined);
     });
 
     await t.test('a password login leads to a real Socket.IO room list and room membership', async (t) => {

@@ -144,10 +144,12 @@ function createAccountDeletion({ io, db, state, emitOnlineUsers, handleVoiceLeav
     state.activity?.clearUser(userId);
   }
 
-  /** Staff delete accounts: [{ id, username, display_name }]. Kept on the list of deleted ones. */
-  function deleteByStaff(targets, { by, scrub = false, reason = '', notice }) {
+  /** Staff delete accounts: [{ id, username, display_name }]. Kept on the list
+   *  of deleted ones. ban also keeps them out: their usernames stay blocked. */
+  function deleteByStaff(targets, { by, scrub = false, reason = '', notice, ban = false }) {
     signOut(targets.map(t => t.id), notice);
     const logged = db.transaction(() => targets.map((t) => {
+      if (ban && !bans.isBanned(db, t.id)) runSync(bans.place(db, { userId: t.id, by: by.id, reason }));
       const done = deleteRows({ db, messageLog }, t.id, { heirId: by.id, scrub });
       db.prepare('INSERT INTO deleted_users (username, display_name, reason, deleted_by) VALUES (?, ?, ?, ?)').run(t.username, t.display_name, reason, by.id);
       return done.logged;

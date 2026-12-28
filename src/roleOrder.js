@@ -31,6 +31,22 @@ function placeRole(db, roleId, { below = null, under = Infinity } = {}) {
   setRoleOrder(db, ids);
 }
 
+/**
+ * Makes a role at the bottom of the order. A name that is taken gets a number.
+ * look is any of its other columns. Gives { id, name }.
+ */
+function addRole(db, wanted, look = {}) {
+  const taken = new Set(db.prepare('SELECT name FROM roles').all().map(r => r.name.toLowerCase()));
+  // Names are up to 30 characters (create-role).
+  const cut = (max) => { let text = wanted; while (text.length > max) text = [...text].slice(0, -1).join(''); return text.trim(); };
+  let name = cut(30);
+  for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${cut(29 - String(n).length)} ${n}`;
+  const columns = { name, level: 0, scope: 'server', ...look };
+  const id = Number(db.prepare(`INSERT INTO roles (${Object.keys(columns)}) VALUES (${Object.keys(columns).map(() => '?')})`).run(...Object.values(columns)).lastInsertRowid);
+  placeRole(db, id);
+  return { id, name };
+}
+
 // Someone's rank may have changed: whoever is online with one of their own
 // keeps a list of the people above it (peopleAbove in access.js).
 function tellRank(io, userId, rank) {
@@ -121,4 +137,4 @@ function freeExceptionsFromRoles(db) {
   })();
 }
 
-module.exports = { OWNER_RANK, rankedIds, setRoleOrder, placeRole, tellRank, convertRoleLevels, freeExceptionsFromRoles };
+module.exports = { OWNER_RANK, rankedIds, setRoleOrder, placeRole, addRole, tellRank, convertRoleLevels, freeExceptionsFromRoles };

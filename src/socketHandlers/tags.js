@@ -33,7 +33,7 @@ module.exports = function register(socket, ctx) {
   };
 
   const canManageTags = () =>
-    socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags');
+    userHasPermission(socket.user.id, 'manage_tags');
 
   // Recompute and rebroadcast the tag footer of every message a mutation
   // touched, so anyone with those messages on screen sees the rename/delete

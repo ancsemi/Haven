@@ -61,14 +61,13 @@ module.exports = function register(socket, ctx) {
   function roleRefusal(roleId) {
     const role = db.prepare("SELECT level FROM roles WHERE id = ? AND scope = 'server'").get(roleId);
     if (!role) return 'Role not found';
-    return socket.user.isOwner || role.level < getUserEffectiveLevel(me) ? null : 'You can only change roles below your highest role';
+    return role.level < getUserEffectiveLevel(me) ? null : 'You can only change roles below your highest role';
   }
   function personRefusal(userId) {
     if (userId === me) return 'You cannot change your own permissions here';
-    const target = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if (!target) return 'User not found';
-    if (target.is_admin) return 'The Owner already has every permission';
-    return socket.user.isOwner || getUserEffectiveLevel(userId) < getUserEffectiveLevel(me) ? null : 'You can only change people ranked below you';
+    if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return 'User not found';
+    if (ctx.isOwner(userId)) return 'The Owner already has every permission';
+    return ctx.outranks(me, userId) ? null : 'You can only change people ranked below you';
   }
 
   const nameOf = ({ roleId, userId }) => (roleId ? db.prepare('SELECT name FROM roles WHERE id = ?').get(roleId).name
@@ -87,7 +86,7 @@ module.exports = function register(socket, ctx) {
 
   // Whom they can't take out of a channel: themselves, and whoever doesn't
   // rank below them.
-  const staysIn = (userId) => !socket.user.isOwner && (userId === me || getUserEffectiveLevel(userId) >= getUserEffectiveLevel(me));
+  const staysIn = (userId) => !ctx.outranks(me, userId);
 
   // What Everyone or a lower role is denied here also goes for people ranked
   // higher, so it can't take what their roles give them. What everyone has

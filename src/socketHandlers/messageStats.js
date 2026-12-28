@@ -23,25 +23,23 @@ const { isInt } = require('./helpers');
 const STAFF_PERMS = ['mute_user', 'ban_user', 'view_audit_log'];
 
 module.exports = function register(socket, ctx) {
-  const { db, userHasPermission, roleGateAllows } = ctx;
+  const { db, userHasPermission, openChannels } = ctx;
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
 
   // Any error denies.
   const isStaff = () => {
     try {
-      return socket.user.isAdmin || STAFF_PERMS.some(p => userHasPermission(socket.user.id, p));
+      return STAFF_PERMS.some(p => userHasPermission(socket.user.id, p));
     } catch (err) {
       console.warn('[message-stats] permission check failed:', err.message);
       return false;
     }
   };
 
-  // The server channels this person can read: a member who passes the gate.
+  // The server channels this person can read.
   const readableChannels = () => {
-    if (socket.user.isAdmin) return db.prepare('SELECT id, code FROM channels WHERE is_dm = 0').all();
-    return db.prepare(`SELECT c.id, c.code, c.role_gate FROM channels c
-      JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.is_dm = 0`).all(socket.user.id)
-      .filter(c => roleGateAllows(socket.user.id, c));
+    const open = openChannels(socket.user.id);
+    return db.prepare('SELECT id, code FROM channels WHERE is_dm = 0').all().filter(c => open.has(c.id));
   };
 
   socket.on('get-member-message-stats', (data, callback) => {

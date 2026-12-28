@@ -1625,7 +1625,7 @@ function findWebhook(token) {
   if (!token || typeof token !== 'string' || token.length !== 64) return null;
   const db = require('./src/database').getDb();
   const row = db.prepare(
-    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
+    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
   ).get(token) || null;
   // The token stops working once its maker can no longer open the channel
   // (src/botAccess.js).
@@ -2360,33 +2360,15 @@ function getModUser(req, permission) {
     return { error: 'Insufficient permissions', status: 403 };
   }
   const isAdmin = verifyAdminFromDb(user);
-  if (permission && !isAdmin && !(socketRuntime && socketRuntime.userHasPermission(user.id, permission))) {
+  if (permission && !isAdmin && !socketRuntime?.userHasPermission(user.id, permission)) {
     return { error: 'Insufficient permissions', status: 403 };
   }
   return { user, isAdmin, isOwner: verifyOwnerFromDb(user) };
 }
 
-function modOutranks(auth, targetId) {
-  if (!auth || !auth.user || targetId === auth.user.id) return false;
-  const { getDb } = require('./src/database');
-  const target = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(targetId);
-  if (target && target.is_admin) return false;
-  if (auth.isOwner) return true;
-  if (!socketRuntime) return false;
-  return socketRuntime.getUserEffectiveLevel(targetId) < socketRuntime.getUserEffectiveLevel(auth.user.id);
-}
-
-// Undoing a ban or mute: an admin's stands, as does one placed by someone of
-// equal or higher rank.
-function modMayUndo(auth, placedBy) {
-  if (!auth || !auth.user) return false;
-  if (auth.isOwner || !placedBy || placedBy === auth.user.id) return true;
-  const { getDb } = require('./src/database');
-  const placer = getDb().prepare('SELECT is_admin FROM users WHERE id = ?').get(placedBy);
-  if (placer && placer.is_admin) return false;
-  if (!socketRuntime) return false;
-  return socketRuntime.getUserEffectiveLevel(placedBy) < socketRuntime.getUserEffectiveLevel(auth.user.id);
-}
+const modOutranks = (auth, targetId) => !!auth?.user && targetId !== auth.user.id && !!socketRuntime?.outranks(auth.user.id, targetId);
+// Undoing a ban or mute: one placed by someone of equal or higher rank stands.
+const modMayUndo = (auth, placedBy) => !!auth?.user && !!socketRuntime?.mayUndo(auth.user.id, placedBy);
 
 // Bans over HTTP, for these routes and for bots. How long is `duration` in
 // minutes or `endsAt` as an ISO date; without either the ban has no end.
@@ -2395,9 +2377,9 @@ function httpBan(auth, body, res) {
   if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
   const { getDb } = require('./src/database');
   const db = getDb();
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
+  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot ban the Owner' });
+  if (socketRuntime?.isOwner(userId)) return res.status(403).json({ error: 'Cannot ban the Owner' });
   if (!modOutranks(auth, userId)) {
     return res.status(403).json({ error: auth.bot ? BOT_RANK_DENIED : 'You can only ban people ranked below you' });
   }
@@ -2578,7 +2560,7 @@ function getWebhookByToken(token) {
   const { getDb } = require('./src/database');
   const row = getDb().prepare(`
     SELECT w.id, w.name, w.channel_id, w.callback_url, w.can_moderate,
-           w.can_use_voice, w.created_by, c.code AS channel_code, c.role_gate
+           w.can_use_voice, w.created_by, c.code AS channel_code
     FROM webhooks w
     LEFT JOIN channels c ON c.id = w.channel_id
     WHERE w.token = ? AND w.is_active = 1 AND COALESCE(c.is_dm, 0) = 0
@@ -2654,10 +2636,10 @@ const BOT_RANK_DENIED = 'This bot can only act on people ranked below the person
 function botModAuth(webhook, permission = null, channelId = null) {
   if (!webhook || !webhook.created_by) return null;
   const { getDb } = require('./src/database');
-  const creator = getDb().prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(webhook.created_by);
+  const creator = getDb().prepare('SELECT id, username, display_name FROM users WHERE id = ?').get(webhook.created_by);
   if (!creator) return null;
-  if (permission && !creator.is_admin && !(socketRuntime && socketRuntime.userHasPermission(creator.id, permission, channelId))) return null;
-  return { user: { id: creator.id, username: creator.username, displayName: creator.display_name || creator.username }, isOwner: !!creator.is_admin, bot: webhook };
+  if (permission && !socketRuntime?.userHasPermission(creator.id, permission, channelId)) return null;
+  return { user: { id: creator.id, username: creator.username, displayName: creator.display_name || creator.username }, isOwner: socketRuntime.isOwner(creator.id), bot: webhook };
 }
 function httpModAudit(auth, action, targetId, targetName, details) {
   try {
@@ -2682,14 +2664,15 @@ app.post('/api/webhooks/:token/moderation/kick', webhookLimiter, express.json({ 
   // Only from the bot's own channel.
   const channel = db.prepare('SELECT id, name FROM channels WHERE code = ? AND id = ? AND is_dm = 0').get(channelCode, webhook.channel_id);
   if (!channel) return res.status(404).json({ error: 'Channel not found' });
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
+  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot remove the Owner' });
+  if (socketRuntime?.isOwner(userId)) return res.status(403).json({ error: 'Cannot remove the Owner' });
   const botAuth = botModAuth(webhook);
   if (!botAuth || !socketRuntime?.mayRemoveFrom({ id: botAuth.user.id, isAdmin: socketRuntime.isAdministrator(botAuth.user.id) }, channel)) {
     return res.status(403).json({ error: BOT_MOD_DENIED });
   }
   if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: BOT_RANK_DENIED });
+  if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, userId)) return res.status(404).json({ error: 'User is not in this channel' });
   httpModAudit(botAuth, 'user_kick', userId, target.username, { channel: channel.name, channelId: channel.id });
 
   socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
@@ -2720,9 +2703,9 @@ app.post('/api/webhooks/:token/moderation/mute', webhookLimiter, express.json({ 
   const { userId, duration, reason } = req.body || {};
   if (!Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
 
-  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
+  const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
-  if (target.is_admin) return res.status(403).json({ error: 'Cannot mute the Owner' });
+  if (socketRuntime?.isOwner(userId)) return res.status(403).json({ error: 'Cannot mute the Owner' });
   const botAuth = botModAuth(webhook, 'mute_user');
   if (!botAuth) return res.status(403).json({ error: BOT_MOD_DENIED });
   if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: BOT_RANK_DENIED });
@@ -2863,15 +2846,15 @@ app.get('/api/bot-commands', (req, res) => {
   const user = token ? verifyToken(token) : null;
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   const { getDb } = require('./src/database');
-  const isAdmin = verifyAdminFromDb(user);
+  const open = socketRuntime?.openChannels(user.id) || new Set();
   const rows = getDb().prepare(`
-    SELECT bc.command, bc.description, bc.subcommands_json, w.name as bot_name, c.code as channel_code, c.id AS channel_id, c.role_gate
+    SELECT bc.command, bc.description, bc.subcommands_json, w.name as bot_name, c.code as channel_code, c.id AS channel_id
     FROM bot_commands bc
     JOIN webhooks w ON bc.webhook_id = w.id
     JOIN channels c ON c.id = w.channel_id
     JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
     WHERE w.is_active = 1 AND ${CREATOR_NOT_BANNED_SQL}
-  `).all(user.id).filter(r => isAdmin || !socketRuntime || socketRuntime.roleGateAllows(user.id, { id: r.channel_id, role_gate: r.role_gate }));
+  `).all(user.id).filter(r => open.has(r.channel_id));
   const commands = [];
   for (const row of rows) {
     let subcommands = [];

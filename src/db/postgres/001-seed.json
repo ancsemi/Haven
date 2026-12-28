@@ -691,7 +691,6 @@
       "scope": "server",
       "color": "#3498db",
       "auto_assign": 0,
-      "link_channel_access": 0,
       "icon": null,
       "max_upload_mb": null,
       "transparent": 0,
@@ -707,7 +706,6 @@
       "scope": "server",
       "color": "#95a5a6",
       "auto_assign": 1,
-      "link_channel_access": 0,
       "icon": null,
       "max_upload_mb": null,
       "transparent": 0,
@@ -723,7 +721,6 @@
       "scope": "server",
       "color": "#e74c3c",
       "auto_assign": 0,
-      "link_channel_access": 0,
       "icon": null,
       "max_upload_mb": null,
       "transparent": 0,
@@ -761,10 +758,6 @@
     {
       "key": "server_icon",
       "value": ""
-    },
-    {
-      "key": "permission_thresholds",
-      "value": "{}"
     },
     {
       "key": "who_can_join",

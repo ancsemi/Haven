@@ -103,7 +103,7 @@ const DOES = {
   create_channel: { try: async () => { const called = name('new'); P.emit('create-channel', { name: called }); await wait(250); return !!row('SELECT 1 FROM channels WHERE name = ?', called); } },
   create_temp_channel: { try: async () => { const called = name('temp'); P.emit('create-temp-channel', { name: called }); await wait(250); return !!row('SELECT 1 FROM channels WHERE name = ?', called); } },
   delete_channel: { try: async () => { const gone = await make('create-channel', {}, name('gone')); P.emit('delete-channel', { code: gone.code }); await wait(300); return !row('SELECT 1 FROM channels WHERE id = ?', gone.id); } },
-  invite_users: { try: async () => { const count = () => row('SELECT COUNT(*) AS n FROM invite_codes WHERE created_by = ?', person.id).n, before = count(); P.emit('create-invite-code', { channels: [room.id], maxUses: 0 }); await wait(250); return count() > before; } },
+  invite_users: { try: async () => { const count = () => row('SELECT COUNT(*) AS n FROM invite_codes WHERE created_by = ?', person.id).n, before = count(); P.emit('create-invite-code', { maxUses: 0 }); await wait(250); return count() > before; } },
   upload_files: { try: () => upload('/api/upload', 'image', png()) },
   use_voice: { try: async () => { await enter(room); const ok = await got('voice-join', { code: room.code }, 'voice-existing-users'); P.emit('voice-leave', { code: room.code }); return ok; } },
   use_tts: { try: () => says({ content: '/tts hello' }, (m) => m.tts && m.content === 'hello') },

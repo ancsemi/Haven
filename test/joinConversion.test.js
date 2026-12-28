@@ -20,6 +20,7 @@ const { signUpRefusal } = require('../src/inviteCodes');
 const { runSync } = require('../src/db/transactionSteps');
 const { sync, start, leave } = require('../src/channelMembership');
 const access = require('../src/access');
+const retired = require('../src/retiredColumns');
 
 const log = console.log;
 console.log = () => {};
@@ -98,6 +99,7 @@ test('channels new members did not start in go to a role everyone here gets', ()
     assert.equal(convertDefaultChannels(db), null, none);
     assert.equal(get('default_join_channels'), undefined);
   }
+  retired.add(db);
   put('default_join_channels', `[${lobby}]`);
   db.prepare("INSERT INTO roles (name, level) VALUES ('full Member', 0)").run();
   assert.equal(convertDefaultChannels(db), 'Full member 2');

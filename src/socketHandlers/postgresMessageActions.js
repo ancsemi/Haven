@@ -69,8 +69,8 @@ function createPostgresMessageActions(io, db, channelMembers) {
         if (!target) return;
         const payload = await apply(tx, target);
         if (!payload) return;
-        const { channel, permissions } = target;
-        const members = payload.senderOnly ? [] : await channelMembers(tx, channel, permissions);
+        const { channel } = target;
+        const members = payload.senderOnly ? [] : await channelMembers(tx, channel);
         return { channel, members, payload };
       });
       if (!result) return;
@@ -194,11 +194,8 @@ function createPostgresMessageActions(io, db, channelMembers) {
       if (own && !user.isAdmin) {
         if (!await permissions.userHasPermission(user.id, 'delete_own_messages', channel.id)) throw new Error("You don't have permission to delete messages");
       } else if (!own) {
-        let allowed = !channel.is_dm && (user.isAdmin || await permissions.userHasPermission(user.id, 'delete_message', channel.id));
-        if (!allowed && !channel.is_dm && await permissions.userHasPermission(user.id, 'delete_lower_messages', channel.id)) {
-          const level = await permissions.getUserEffectiveLevel(user.id, channel.id);
-          allowed = level > await permissions.getUserEffectiveLevel(message.user_id, channel.id);
-        }
+        const allowed = !channel.is_dm && (await permissions.userHasPermission(user.id, 'delete_message', channel.id)
+          || (await permissions.userHasPermission(user.id, 'delete_lower_messages', channel.id) && await permissions.outranks(user.id, message.user_id)));
         if (!allowed) throw new Error('You can only delete your own messages');
       }
 
@@ -220,7 +217,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
     if (!code || !Number.isSafeInteger(data?.messageId) || data.messageId <= 0) return;
     const user = socket.user;
     return changeMessage(socket, data.messageId, code, async (tx, { channel, permissions }) => {
-      if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'pin_message', channel.id)) {
+      if (!await permissions.userHasPermission(user.id, 'pin_message', channel.id)) {
         throw new Error(`You don't have permission to ${pinned ? 'pin' : 'unpin'} messages`);
       }
       const message = await lockMessage(tx, channel.id, data.messageId, { historyOnly: false });
@@ -247,7 +244,7 @@ function createPostgresMessageActions(io, db, channelMembers) {
     if (!code || !Number.isSafeInteger(data?.messageId) || data.messageId <= 0) return;
     const user = socket.user;
     return changeMessage(socket, data.messageId, code, async (tx, { channel, permissions }) => {
-      if (!user.isAdmin && !await permissions.userHasPermission(user.id, 'archive_messages', channel.id)) {
+      if (!await permissions.userHasPermission(user.id, 'archive_messages', channel.id)) {
         throw new Error(`You don't have permission to ${archived ? 'archive' : 'unarchive'} messages`);
       }
       const message = await lockMessage(tx, channel.id, data.messageId, { historyOnly: false });

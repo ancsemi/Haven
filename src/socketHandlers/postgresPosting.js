@@ -283,7 +283,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
         silent: picked.silent ? 1 : 0, breakChain,
         topicTitle: topic?.title ?? null, topicTags: topic?.tags.length ? JSON.stringify(topic.tags) : null, topicNsfw: topic?.nsfw ? 1 : 0,
       });
-      const members = await channelMembers(tx, channel, permissions);
+      const members = await channelMembers(tx, channel);
       return {
         slowKey, channelId: channel.id, memberIds: new Set(members.map(member => member.id)),
         message: {
@@ -317,7 +317,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     const user = socket.user;
     let slowKey;
     const refusalOf = check => { try { check(); return null; } catch (err) { return err.message; } };
-    const skips = async (perms, permission, channelId) => user.isAdmin || perms.userHasPermission(user.id, permission, channelId);
+    const skips = async (perms, permission, channelId) => perms.userHasPermission(user.id, permission, channelId);
     return {
       run: (work, failed) => withPostingTransaction(user, async tx => ({ effect: await runAsync(work(tx)), slowKey }))
         .then(({ effect }) => effect?.(), failed),

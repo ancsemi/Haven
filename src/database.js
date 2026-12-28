@@ -27,6 +27,7 @@ const { convertKick } = require('./kickConversion');
 const { convertMemberSwitch } = require('./memberListConversion');
 const { convertInviteToken, convertWhitelist, convertDefaultChannels } = require('./joinConversion');
 const { convertReadOnlyOverride } = require('./readOnlyConversion');
+const retired = require('./retiredColumns');
 const { migrateBadges } = require('./badges');
 const { installGuard: installProtectedGuard } = require('./protectedMessages');
 
@@ -228,7 +229,6 @@ function initDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT NOT NULL UNIQUE,
       label TEXT DEFAULT '',
-      channels TEXT DEFAULT '',
       enabled INTEGER DEFAULT 1,
       max_uses INTEGER DEFAULT 0,
       expires_at DATETIME DEFAULT NULL,
@@ -426,7 +426,6 @@ function initDatabase() {
   // back to Haven when that is unset too. (#5489)
   insertSetting.run('server_name', '');                // displayed in sidebar header + server bar
   insertSetting.run('server_icon', '');                // path to uploaded server icon image
-  insertSetting.run('permission_thresholds', '{}');    // retired: permissions come from ticks only (src/permissionThresholds.js)
   insertSetting.run('who_can_join', 'anyone');          // or 'link' or 'nobody' (src/inviteCodes.js)
   insertSetting.run('registration_captcha_enabled', 'false'); // opt-in Cloudflare Turnstile CAPTCHA on registration
   insertSetting.run('turnstile_site_key', '');          // Turnstile public site key (safe to expose to the page)
@@ -820,24 +819,6 @@ function initDatabase() {
   // ── Migration: original_name on messages for file uploads ──
   addColumn('messages', 'original_name', "TEXT DEFAULT NULL");
 
-  // ── Migration: channel code settings columns ─────────────
-  const codeSettingsCols = [
-    { name: 'code_visibility',        sql: "ALTER TABLE channels ADD COLUMN code_visibility TEXT DEFAULT 'public'" },
-    { name: 'code_mode',              sql: "ALTER TABLE channels ADD COLUMN code_mode TEXT DEFAULT 'static'" },
-    { name: 'code_rotation_type',     sql: "ALTER TABLE channels ADD COLUMN code_rotation_type TEXT DEFAULT 'time'" },
-    { name: 'code_rotation_interval', sql: "ALTER TABLE channels ADD COLUMN code_rotation_interval INTEGER DEFAULT 60" },
-    { name: 'code_rotation_counter',  sql: "ALTER TABLE channels ADD COLUMN code_rotation_counter INTEGER DEFAULT 0" },
-    { name: 'code_last_rotated',      sql: "ALTER TABLE channels ADD COLUMN code_last_rotated DATETIME DEFAULT NULL" },
-  ];
-  for (const col of codeSettingsCols) {
-    if (!hasColumn('channels', col.name)) db.exec(col.sql);
-  }
-
-  // ── Migration: per-channel default role (#5389) ──────────
-  // When set, every existing and future member of this channel is granted
-  // this role scoped to this channel via user_roles. NULL = no auto-grant.
-  addColumn('channels', 'default_role_id', "INTEGER DEFAULT NULL REFERENCES roles(id) ON DELETE SET NULL");
-
   // ── Migration: sub-channels (parent_channel_id, position) ──
   addColumn('channels', 'parent_channel_id', "INTEGER DEFAULT NULL REFERENCES channels(id) ON DELETE SET NULL");
   addColumn('channels', 'position', "INTEGER DEFAULT 0");
@@ -1193,10 +1174,6 @@ function initDatabase() {
     // (recurring sweep) instead of being a one-shot.
     { name: 'auto_delete_mode',           sql: "ALTER TABLE channels ADD COLUMN auto_delete_mode TEXT DEFAULT 'delete'" },
     { name: 'auto_delete_interval_hours', sql: "ALTER TABLE channels ADD COLUMN auto_delete_interval_hours INTEGER DEFAULT NULL" },
-    // Role gate: JSON {"mode":"any"|"all","roles":[id,...]}. Membership still
-    // decides who is IN the channel; the gate decides who may open it, on top
-    // of that, so a channel can ask for one of several roles or all of them.
-    { name: 'role_gate',                  sql: "ALTER TABLE channels ADD COLUMN role_gate TEXT DEFAULT NULL" },
     // Forum layout an admin set for everyone: JSON {"view","tile","at"}.
     // A reader's own pick, made after "at", still wins on their browser (#5656).
     { name: 'forum_layout',               sql: "ALTER TABLE channels ADD COLUMN forum_layout TEXT DEFAULT NULL" },
@@ -1342,30 +1319,6 @@ function initDatabase() {
   // ── Migration: password_version for session invalidation ──
   addColumn('users', 'password_version', "INTEGER DEFAULT 1");
 
-  // ── Migration: mark auto-joins made by view_all_channels ─
-  // The permission inserts a real channel_members row per channel, which is
-  // what makes losing it dangerous: without knowing which rows it created,
-  // revoking cannot take them back and a demoted mod keeps every private
-  // channel. Rows it adds carry this flag; everything else stays 0 and is
-  // never touched by the cleanup. (#5512)
-  addColumn('channel_members', 'auto_all_channels', "INTEGER NOT NULL DEFAULT 0");
-
-  // ── Migration: role-based channel access ────────────────
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS role_channel_access (
-      role_id    INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
-      channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-      grant_on_promote  INTEGER NOT NULL DEFAULT 0,
-      revoke_on_demote  INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (role_id, channel_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_rca_role ON role_channel_access(role_id);
-    CREATE INDEX IF NOT EXISTS idx_rca_channel ON role_channel_access(channel_id);
-  `);
-
-  // ── Migration: link_channel_access flag on roles ────────
-  addColumn('roles', 'link_channel_access', "INTEGER NOT NULL DEFAULT 0");
-
   // ── Migration: TOTP 2FA columns on users ────────────────
   addColumn('users', 'totp_secret', "TEXT DEFAULT NULL");
   addColumn('users', 'totp_enabled', "INTEGER DEFAULT 0");
@@ -1409,10 +1362,8 @@ function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_poll_votes_msg ON poll_votes(message_id);
   `);
 
-  // ── Required roles are membership (#5649) ──
-  // A membership row the gate created is marked, so it can be taken back
-  // when the person stops passing the gate; rows added by hand are not.
-  addColumn('channel_members', 'via_role_gate', "INTEGER NOT NULL DEFAULT 0");
+  // ── What only the upgrade from an older version reads (src/retiredColumns.js) ──
+  if (!retired.upgraded(db)) retired.add(db);
   // One-time: the role-side "grant these channels" lists become Required
   // roles on those channels (any of the roles that granted it), and the
   // role-side switch is turned off. Same intent, one place to see it.
@@ -1790,6 +1741,8 @@ function initDatabase() {
   try {
     const converted = convertChannelAccess(db);
     if (converted && converted.channels) console.log(`[access] Private channels, required roles, read-only and channel roles are now one access list per channel (${converted.channels} channels not open to everyone)`);
+    for (const { name, people } of converted?.made || []) console.log(`[access] New role "${name}" (${people} ${people === 1 ? 'person' : 'people'}), for what could only be set inside a channel. Rename it as you like`);
+    if (converted?.gone.length) console.log(`[access] Those take the place of ${converted.gone.map(n => `"${n}"`).join(', ')}, which only worked inside single channels`);
   } catch (e) {
     // Nothing was changed, and without the new permissions nobody but the
     // administrators sees a channel. Better than running with half of it.
@@ -1821,6 +1774,12 @@ function initDatabase() {
     if (role) console.log(`[access] Open channels that new members did not start in are now open to the role "${role}", which everyone here has`);
   } catch (e) {
     console.error('[access] Dropping the default channels failed; new members start in every open channel until it succeeds:', e.message);
+  }
+
+  try {
+    if (retired.upgraded(db)) retired.drop(db);
+  } catch (e) {
+    console.error('[upgrade] Clearing out the columns nothing reads any more failed; it is tried again at the next start:', e.message);
   }
 
   // ── Migration: settings for what follows from permissions now ──

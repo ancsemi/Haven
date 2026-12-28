@@ -28,7 +28,7 @@ function clearVote(db, messageId, userId) {
 
 // A message with the forum settings its vote checks need.
 function voteTarget(db, messageId) {
-  return db.prepare(`SELECT m.id, m.thread_id, c.id AS channel_id, c.code, c.is_forum, c.is_dm, c.forum_blog, c.forum_votes, c.role_gate
+  return db.prepare(`SELECT m.id, m.thread_id, c.id AS channel_id, c.code, c.is_forum, c.is_dm, c.forum_blog, c.forum_votes
     FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`).get(messageId);
 }
 
@@ -65,7 +65,7 @@ function blogSettings(db, channelId) {
 
 // The forum a top-level message (a topic) lives in, or nothing for a reply.
 function topicChannel(db, topicId) {
-  return db.prepare(`SELECT c.id, c.code, c.is_forum, c.role_gate FROM messages m JOIN channels c ON c.id = m.channel_id
+  return db.prepare(`SELECT c.id, c.code, c.is_forum FROM messages m JOIN channels c ON c.id = m.channel_id
     WHERE m.id = ? AND m.thread_id IS NULL`).get(topicId);
 }
 

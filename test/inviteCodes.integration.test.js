@@ -27,6 +27,7 @@ test('old codes turn into invite links once, and only the ones that let people i
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM invite_codes').get().n, 0, 'a new server starts without links');
     // Back to how an older server looks.
     db.prepare("DELETE FROM server_settings WHERE key = 'channel_codes_converted'").run();
+    db.exec("ALTER TABLE channels ADD COLUMN code_visibility TEXT DEFAULT 'public'; ALTER TABLE channels ADD COLUMN code_mode TEXT DEFAULT 'static'");
     const add = db.prepare('INSERT INTO channels (id, name, code, is_private, is_dm, parent_channel_id, code_visibility, code_mode, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
     add.run(1, 'general', 'aaaa0001', 0, 0, null, 'public', 'static', null);
     add.run(2, 'staff', 'aaaa0002', 1, 0, null, 'public', 'static', null);
@@ -39,21 +40,25 @@ test('old codes turn into invite links once, and only the ones that let people i
     set.run('server_code', 'bbbb0001'); set.run('vanity_code', 'my-server');
   });
   start();
-  const links = (db) => db.prepare('SELECT code, label, channels, enabled, max_uses, expires_at, created_by, old_code FROM invite_codes ORDER BY code').all();
+  const links = (db) => db.prepare('SELECT code, label, enabled, max_uses, expires_at, created_by, old_code FROM invite_codes ORDER BY code').all();
   const plain = { enabled: 1, max_uses: 0, expires_at: null, created_by: null, old_code: 1 };
   open(dir, (db) => {
     assert.deepEqual(links(db), [
-      { code: 'aaaa0001', label: '#general', channels: '[1]', ...plain },
-      { code: 'aaaa0007', label: '#event', channels: '[7]', ...plain, expires_at: '2030-01-02 03:04:05' },
-      { code: 'bbbb0001', label: 'Server code', channels: '', ...plain },
-      { code: 'my-server', label: 'Custom link', channels: '', ...plain },
+      { code: 'aaaa0001', label: '#general', ...plain },
+      { code: 'aaaa0007', label: '#event', ...plain, expires_at: '2030-01-02 03:04:05' },
+      { code: 'bbbb0001', label: 'Server code', ...plain },
+      { code: 'my-server', label: 'Custom link', ...plain },
     ]);
     assert.deepEqual(db.prepare('SELECT id FROM channels WHERE is_private = 1 ORDER BY id').all().map((r) => r.id), [2, 3], 'a hidden code meant private');
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM server_settings WHERE key IN ('server_code', 'vanity_code')").get().n, 0);
     db.prepare("DELETE FROM invite_codes WHERE code = 'aaaa0001'").run();
   });
   start();
-  open(dir, (db) => assert.equal(links(db).length, 3, 'a deleted link stays deleted'));
+  open(dir, (db) => {
+    assert.equal(links(db).length, 3, 'a deleted link stays deleted');
+    const columns = db.prepare('PRAGMA table_info(channels)').all().map((c) => c.name);
+    assert.ok(columns.includes('code') && !columns.some((c) => /^code_|role_gate/.test(c)), 'what only the upgrade reads is gone, and stays gone');
+  });
 });
 
 const TOWN = 'cafe0001';

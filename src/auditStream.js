@@ -100,7 +100,7 @@ function createAuditStream({ db, userHasPermission, onLost }) {
       if (sub.actions && !sub.actions.has(row.action)) continue;
       if (isNoteAbout(row, socket.user.id)) continue;
       const { id: botId, isAdmin } = socket.user;
-      const [named] = runSync(nameChannels(db, [row], ch => isAdmin || userHasPermission(botId, 'see_channel', ch.id)));
+      const [named] = runSync(nameChannels(db, [row], ch => userHasPermission(botId, 'see_channel', ch.id)));
       socket.emit('audit-entry', isAdmin ? named : hideChannelCodes(named));
     }
   }

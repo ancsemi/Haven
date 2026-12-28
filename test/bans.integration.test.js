@@ -154,7 +154,7 @@ test('deleting the account from the page: password and code, nothing left hangin
   const message = db.prepare("INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, 'hello')").run(general, eve.id).lastInsertRowid;
   db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)').run(message, general, eve.id);
   db.prepare("INSERT INTO custom_emojis (name, filename, uploaded_by) VALUES ('wave', 'wave.png', ?)").run(eve.id);
-  const invite = db.prepare("INSERT INTO invite_codes (code, created_by, enabled, channels) VALUES ('evelink', ?, 1, '[]') RETURNING id").get(eve.id).id;
+  const invite = db.prepare("INSERT INTO invite_codes (code, created_by, enabled) VALUES ('evelink', ?, 1) RETURNING id").get(eve.id).id;
   const frank = await h.register('frank');
   db.prepare("INSERT INTO bans (user_id, banned_by, reason) VALUES (?, ?, 'by eve')").run(frank.id, eve.id);
   const secret = new OTPAuth.Secret({ size: 20 });
@@ -213,6 +213,22 @@ test('an account staff delete while banned keeps its name blocked until someone 
   assert.equal((await signUp('quinn')).status, 200);
 });
 
+test('a bulk cleanup keeps the names out, and wrong passwords have a limit when deleting your own account', async () => {
+  const spam = await h.register('spamlord'), own = await h.register('leaving');
+  const res = await h.ask(A, 'bulk-remove-users', { userIds: [spam.id], reason: 'bots' });
+  assert.equal(res.removed, 1, JSON.stringify(res));
+  assert.equal(db.prepare('SELECT 1 FROM users WHERE id = ?').get(spam.id), undefined);
+  const again = await request('POST', '/api/auth/register', { body: { username: 'SpamLord', password: 'access12345', eulaVersion: '2.0', ageVerified: true } });
+  assert.notEqual(again.status, 200, 'it says Ban + Delete, so the name stays blocked');
+
+  const S = await h.connect(own.token), errors = [];
+  for (let i = 0; i < 11; i++) errors.push((await h.ask(S, i % 2 ? 'self-purge-messages' : 'self-delete-account', { password: 'wrong' })).error);
+  assert.equal(errors[0], 'Incorrect password');
+  assert.match(errors[10], /Too many wrong passwords/);
+  assert.match((await h.ask(S, 'self-delete-account', { password: 'access12345' })).error, /Too many/, 'the right one waits as well');
+  S.close();
+});
+
 test('an address banned along with an account still reaches the page about it, and ends with the ban', async () => {
   const ip = '203.0.113.50';
   const oscar = await h.register('oscar');
@@ -254,7 +270,7 @@ test('invite links wait while their maker is banned or may not invite people', a
   db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'invite_users', 1)").run(role);
   db.prepare("DELETE FROM everyone_permissions WHERE permission = 'invite_users'").run();
   const give = () => db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)').run(maker.id, role);
-  const link = db.prepare("INSERT INTO invite_codes (code, created_by, enabled, channels) VALUES (?, ?, 1, '[]')");
+  const link = db.prepare("INSERT INTO invite_codes (code, created_by, enabled) VALUES (?, ?, 1)");
   link.run('makerlink', maker.id);
   link.run('serverlink', null);
   const set = db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)');

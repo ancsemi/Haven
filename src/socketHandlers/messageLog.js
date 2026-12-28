@@ -23,7 +23,7 @@
 const store = require('../messageLogStore');
 
 module.exports = function register(socket, ctx) {
-  const { db, messageLog, userHasPermission, roleGateAllows, getUserEffectiveLevel, logAudit } = ctx;
+  const { db, messageLog, userHasPermission, openChannels, logAudit } = ctx;
   const reply = (cb) => (typeof cb === 'function' ? cb : () => {});
 
   socket.on('subscribe-message-changes', (data, callback) => {
@@ -43,21 +43,14 @@ module.exports = function register(socket, ctx) {
 
   socket.on('disconnect', () => messageLog.unsubscribe(socket));
 
-  const canView = () => !!socket.user && (socket.user.isAdmin || userHasPermission(socket.user.id, 'view_audit_log'));
+  const canView = () => !!socket.user && userHasPermission(socket.user.id, 'view_audit_log');
 
   // Entries are kept as proof, so what lets them go is only for the Owner and
   // for administrators ranked above the author, never the author themselves.
-  const mayRelease = (authorId) => socket.user.isOwner
-    || (socket.user.isAdmin && authorId !== socket.user.id && getUserEffectiveLevel(authorId) < getUserEffectiveLevel(socket.user.id));
+  const mayRelease = (authorId) => socket.user.isAdmin && ctx.outranks(socket.user.id, authorId);
 
   // The channels this reader may see entries from, or null for all.
-  const readableChannels = () => {
-    if (socket.user.isAdmin) return null;
-    return db.prepare(`SELECT c.id, c.role_gate FROM channels c
-        JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ?
-        WHERE c.is_dm = 0 AND COALESCE(c.is_group, 0) = 0`).all(socket.user.id)
-      .filter(c => roleGateAllows(socket.user.id, c)).map(c => c.id);
-  };
+  const readableChannels = () => (socket.user.isAdmin ? null : [...openChannels(socket.user.id)]);
 
   socket.on('get-message-logs', (data, callback) => {
     const done = reply(callback);

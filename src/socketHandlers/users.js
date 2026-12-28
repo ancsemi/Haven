@@ -18,7 +18,7 @@ const registerEncryptionKeys = require('./encryptionKeys');
 const PUSH_SCOPES = ['all', 'mentions'];
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel, isAdministrator,
+  const { io, db, state, userHasPermission, isAdministrator,
           emitOnlineUsers, emitDmPresence, broadcastVoiceUsers, generateToken,
           touchVoiceActivity, enforceAutomod, DATA_DIR, logAudit } = ctx;
   const { channelUsers, voiceUsers } = state;
@@ -530,27 +530,21 @@ module.exports = function register(socket, ctx) {
   // self-rename. A blank displayName resets the target back to their username.
   socket.on('rename-user-global', (data) => {
     if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_display_names')) {
+    if (!userHasPermission(socket.user.id, 'manage_display_names')) {
       return socket.emit('error-msg', 'You do not have permission to manage display names');
     }
     const targetId = parseInt(data.targetId, 10);
     if (!Number.isFinite(targetId) || targetId <= 0) return;
 
-    const target = db.prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(targetId);
+    const target = db.prepare('SELECT id, username, display_name FROM users WHERE id = ?').get(targetId);
     if (!target) return socket.emit('error-msg', 'User not found');
 
     // (#5482) Renaming someone is a moderation action, so it respects rank the
     // same way kick, ban and mute do. Without this, anyone holding the
     // permission could rename the server owner.
-    if (!socket.user.isOwner) {
-      if (target.is_admin) {
-        return socket.emit('error-msg', 'You cannot change the Owner\'s display name');
-      }
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      const targetLevel = getUserEffectiveLevel(targetId);
-      if (targetLevel >= myLevel) {
-        return socket.emit('error-msg', 'You cannot change the display name of someone at or above your rank');
-      }
+    if (!ctx.outranks(socket.user.id, targetId)) {
+      return socket.emit('error-msg', ctx.isOwner(targetId) ? 'You cannot change the Owner\'s display name'
+        : 'You cannot change the display name of someone at or above your rank');
     }
 
     // Blank still means "reset to the login username", so only a non-empty

@@ -36,7 +36,8 @@ test('automatic roles stay within what the editor could give out', async () => {
   const created = await h.ask(A, 'create-role', { name: 'Helper', level: 10, permissions: [] });
   const helperId = created.roleId;
   assert.ok(helperId, 'helper role made');
-  const opened = await h.ask(A, 'set-channel-role-gate', { code: staff.code, mode: 'any', roles: [helperId] });
+  const opened = await h.ask(A, 'set-channel-permissions', { channelId: staff.id,
+    changes: [{ permission: 'see_channel', allowed: false }, { roleId: helperId, permission: 'see_channel', allowed: true }] });
   assert.ok(opened.success);
   await wait(100);
 

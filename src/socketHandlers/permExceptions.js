@@ -7,7 +7,7 @@
 const { isInt, VALID_ROLE_PERMS } = require('./helpers');
 
 module.exports = function register(socket, ctx) {
-  const { db, getUserGlobalPermissions, getUserEffectiveLevel, logAudit, permPanel } = ctx;
+  const { db, getUserGlobalPermissions, isOwner, outranks, logAudit, permPanel } = ctx;
   const audit = typeof logAudit === 'function' ? logAudit : () => {};
 
   // Who may edit whom: only people ranked below, whatever permissions either
@@ -15,11 +15,9 @@ module.exports = function register(socket, ctx) {
   const refuse = (userId) => {
     if (!permPanel || !permPanel.canManagePermPanel(socket)) return 'You lack permission to manage roles';
     if (userId === socket.user.id) return 'You cannot change your own permissions here';
-    const target = db.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(userId);
-    if (!target) return 'User not found';
-    if (target.is_admin) return 'The Owner already has every permission';
-    if (getUserEffectiveLevel(userId) >= getUserEffectiveLevel(socket.user.id)) return 'You can only change people ranked below you';
-    return null;
+    if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return 'User not found';
+    if (isOwner(userId)) return 'The Owner already has every permission';
+    return outranks(socket.user.id, userId) ? null : 'You can only change people ranked below you';
   };
 
   const nameOf = (userId) => db.prepare('SELECT COALESCE(display_name, username) AS u FROM users WHERE id = ?').get(userId)?.u || null;

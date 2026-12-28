@@ -28,7 +28,7 @@ function freshDb() {
   return db;
 }
 
-const hasPerm = (id, perm) => id === 3 && perm === 'manage_bots';
+const hasPerm = (id, perm) => id === 1 || (id === 3 && perm === 'manage_bots');
 
 test('a Bot Creator and a Bot Manager manage a bot of their own rank or lower', () => {
   const db = freshDb();

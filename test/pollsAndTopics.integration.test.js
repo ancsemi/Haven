@@ -7,6 +7,7 @@
 
 const assert = require('node:assert/strict');
 const { onBothServers, packet, emit } = require('./bothServers');
+const accessLists = require('../src/accessLists');
 
 onBothServers('polls, topic edits and read markers', async (t, server) => {
   const { db, account, connect, channelWith, drain } = server;
@@ -268,9 +269,9 @@ onBothServers('polls, topic edits and read markers', async (t, server) => {
     assert.deepEqual(await state(desk), { reads: { [first.id]: reply.id } });
     assert.deepEqual(await state(await connect(outsider.token)), { reads: {} });
 
-    // A gate the member no longer passes hides the thread too.
+    // A channel the member no longer sees hides the thread too.
     const role = await db.prepare("INSERT INTO roles (name, level) VALUES ('Read gate', 5) RETURNING id").get();
-    await db.prepare('UPDATE channels SET role_gate = ? WHERE id = ?').run(JSON.stringify({ mode: 'any', roles: [role.id] }), channel.id);
+    await accessLists.setRequiredRoles(db, channel.id, [role.id]);
     assert.deepEqual(await state(desk), { reads: {} });
     await drain(peer);
     assert.equal(strayed, 0);

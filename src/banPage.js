@@ -111,7 +111,7 @@ function createBanPage({ secret, limiter, hasPassword, sessionUserId, signedIn, 
       try {
         const { userHasPermission } = require('./socketHandlers/permissions')(db);
         for (const s of req.app.get('io')?.sockets.sockets.values() || []) {
-          if (s.user && (s.user.isAdmin || viewAs.through(s, () => userHasPermission(s.user.id, 'ban_user')))) {
+          if (s.user && viewAs.through(s, () => userHasPermission(s.user.id, 'ban_user'))) {
             s.emit('ban-appeal-received', { userId: user.id, username: displayName });
           }
         }

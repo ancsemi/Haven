@@ -225,7 +225,7 @@ A post can have **co-hosts**. As its author, open **Edit post** and type a membe
 
 Turn any channel into a calendar from **Channel Functions → Calendar**, or tick **Calendar** when creating it. A calendar channel shows a month of events instead of messages, with the month's events listed under the grid. Anyone who can post in the channel adds an event with **Add event** or by clicking a day: give it a title, a start and end (or make it all day), and optionally a place, details and a color. Everyone who can read the channel opens an event to see who is coming and answers **Going**, **Maybe** or **Can't go**; press your answer again to take it back. Changes show up for everyone right away.
 
-Times show in each member's own time zone. An all-day event is a date, so it lands on the same day for everyone. An event's creator can edit or delete it, and so can anyone with **Delete Any Message** in the channel. Make the calendar **Read Only** to keep event planning to the people with the read-only override while everyone else can still answer. A channel is a forum or a calendar, not both, and switching a calendar off keeps its events for when it is switched back on.
+Times show in each member's own time zone. An all-day event is a date, so it lands on the same day for everyone. An event's creator can edit or delete it, and so can anyone with **Delete Any Message** in the channel. Make the calendar **Read Only** to keep event planning to the people and roles you let post there, while everyone else can still answer. A channel is a forum or a calendar, not both, and switching a calendar off keeps its events for when it is switched back on.
 
 ### Creating Sub-Channels
 
@@ -325,6 +325,17 @@ To keep new arrivals from looking through your members, take it from **Everyone*
 Guests and bots count as members: they get what Everyone gets, on the server and in every channel. A guest is someone who came in with **Join as Guest**, without making an account. They can't send direct messages, and their account is deleted when they disconnect, so a role is worth giving only to people who stay. Neither can be an administrator.
 
 To show guests less, take it from **Everyone** and give it to a role that members have.
+
+### Updating from an Older Version
+
+Before 4.34, a channel could require roles, roles could be held in a single channel, and roles had levels. Haven turns all of that into roles and channel permissions the first time it starts after the update. Nobody gains or loses access.
+
+- Roles keep their order, without the numbers.
+- A role that some people held in one channel becomes a role of its own. **Mod** in #memes turns into **Mod (memes)**, which does there what Mod did, and nothing anywhere else. Whoever made the channel gets permissions of their own in it instead.
+- A channel that required several roles at once gets a role for having all of them, such as **VIP + Artist**. Someone who gets both roles later needs that one too.
+- Where none of this fits, such as an exception for one person, the person gets their own permissions in the channel.
+
+The server's log names every role it made. Rename them as you like. To go back to an older version, restore a backup from before the update.
 
 ### Every Permission
 

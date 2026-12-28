@@ -1,5 +1,5 @@
 /**
- * A role-gated channel's live messages reach only people its gate lets in.
+ * The live messages of a channel only some roles see reach nobody else.
  * Entering its code used to put anyone into its room, so they received every
  * new message there even though the channel stayed hidden from them.
  *
@@ -90,7 +90,8 @@ test('entering a gated channel\'s code does not stream its messages', async () =
   A.emit('create-channel', { name: 'staff' });
   const staff = (await list).find((c) => c.name === 'staff');
   const modRole = readDb("SELECT id FROM roles WHERE name = 'Mod'")[0];
-  const gated = await new Promise((r) => A.emit('set-channel-role-gate', { code: staff.code, mode: 'any', roles: [modRole.id] }, r));
+  const gated = await new Promise((r) => A.emit('set-channel-permissions', { channelId: staff.id,
+    changes: [{ permission: 'see_channel', allowed: false }, { roleId: modRole.id, permission: 'see_channel', allowed: true }] }, r));
   assert.ok(gated && !gated.error, 'gate set: ' + JSON.stringify(gated));
   await wait(300);
 

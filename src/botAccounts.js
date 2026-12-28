@@ -34,16 +34,16 @@ function ensureTable(db) {
 }
 
 function getBot(db, botId) {
-  return db.prepare('SELECT id, username, display_name, avatar, bot_disabled, bot_created_by, bot_audit_stream, is_admin FROM users WHERE id = ? AND is_bot = 1').get(botId) || null;
+  return db.prepare('SELECT id, username, display_name, avatar, bot_disabled, bot_created_by, bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(botId) || null;
 }
 
 // Whether a bot may hear audit log entries and message changes as they
 // happen: it can read the audit log and its "Stream audit log events" switch
 // is on. Gives why not, or null when it may.
 function streamRefusal(db, userHasPermission, userId) {
-  const row = db.prepare('SELECT is_admin, bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(userId);
+  const row = db.prepare('SELECT bot_audit_stream FROM users WHERE id = ? AND is_bot = 1').get(userId);
   if (!row) return 'Only bot accounts can follow the audit log';
-  if (!row.is_admin && !userHasPermission(userId, 'view_audit_log')) return 'This bot no longer has View Audit Log';
+  if (!userHasPermission(userId, 'view_audit_log')) return 'This bot no longer has View Audit Log';
   if (!row.bot_audit_stream) return 'Stream audit log events is off for this bot. Someone who can edit it turns it on under Settings, Bots & data.';
   return null;
 }
@@ -53,16 +53,13 @@ function streamRefusal(db, userHasPermission, userId) {
 function access(db, actor, botId, userHasPermission) {
   const bot = Number.isInteger(botId) ? getBot(db, botId) : null;
   if (!bot || !actor) return null;
-  const full = !!actor.isAdmin || !!userHasPermission(actor.id, 'manage_bots');
+  const full = !!userHasPermission(actor.id, 'manage_bots');
   if (!full && !isCreatorOf(db, bot, actor.id)) return null;
   // Whoever holds a bot's token acts with the bot's roles. So nobody but
   // the Owner manages a bot that outranks them, or one that is the Owner:
   // a new token would hand them that rank.
-  if (!actor.isOwner) {
-    if (bot.is_admin) return null;
-    const { getUserEffectiveLevel } = createPermissions(db);
-    if (getUserEffectiveLevel(bot.id) > getUserEffectiveLevel(actor.id)) return null;
-  }
+  const { getUserEffectiveLevel } = createPermissions(db);
+  if (getUserEffectiveLevel(bot.id) > getUserEffectiveLevel(actor.id)) return null;
   return { bot, full };
 }
 

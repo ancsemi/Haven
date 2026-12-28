@@ -34,12 +34,6 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
   const emit = (name, body) => () => socket.emit(name, body);
   const message = text => emit('error-msg', text);
 
-  // Someone else's ban is only undone, or changed, by who ranks above them.
-  function* heldAbove(tx, access, placedBy) {
-    if (access.isOwner || !placedBy || placedBy === socket.user.id) return false;
-    return (yield access.level(placedBy)) >= (yield access.level(socket.user.id));
-  }
-
   // Mutes apply to the whole server. Only server-wide grants and ranks count.
   event('mute-user', function* (tx, access, data) {
     if (!data || typeof data !== 'object') return;
@@ -47,7 +41,7 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
     const userId = data.userId;
     if (!isInt(userId)) return;
     if (userId === socket.user.id) return message("You can't mute yourself");
-    if (!access.isOwner && (yield access.level(userId)) >= (yield access.level(socket.user.id))) {
+    if (!(yield access.outranks(userId))) {
       return message("You can't mute a user with equal or higher rank");
     }
     const target = yield memberName(tx, userId, true);
@@ -76,15 +70,10 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
     if (!isInt(userId)) return;
     if (!access.isOwner && userId === socket.user.id) return message("You can't unmute yourself");
     const target = yield memberName(tx, userId, true);
-    if (!access.isOwner) {
-      const myLevel = yield access.level(socket.user.id);
-      const placers = yield tx.prepare(`SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > ${utcNow(tx)}`).all(userId);
-      for (const { muted_by: by } of placers) {
-        if (!by || by === socket.user.id) continue;
-        const placer = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(by);
-        if (placer?.is_admin) return message("You can't undo a mute placed by the Owner");
-        if ((yield access.level(by)) >= myLevel) return message("You can't undo a mute placed by someone of equal or higher rank");
-      }
+    const placers = yield tx.prepare(`SELECT DISTINCT muted_by FROM mutes WHERE user_id = ? AND expires_at > ${utcNow(tx)}`).all(userId);
+    for (const { muted_by: by } of placers) {
+      if (yield access.mayUndo(by)) continue;
+      return message(`You can't undo a mute placed by ${(yield access.ownedBy(by)) ? 'the Owner' : 'someone of equal or higher rank'}`);
     }
     if (!target) return message('User not found');
     const active = yield getActiveMute(tx, userId);
@@ -103,7 +92,7 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
     const userId = data.userId;
     if (!isInt(userId)) return;
     const ban = yield bans.banOf(tx, userId);
-    if (ban && (yield* heldAbove(tx, access, ban.banned_by))) return message("You can't undo a ban placed by someone of equal or higher rank");
+    if (ban && !(yield access.mayUndo(ban.banned_by))) return message("You can't undo a ban placed by someone of equal or higher rank");
     const addresses = yield* bans.lift(tx, userId);
     const target = yield memberName(tx, userId);
     yield audit(tx, { action: 'user_unban', target_id: userId, target_name: target?.username || null });
@@ -126,7 +115,7 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
     if (end.error) return message(end.error);
     const ban = yield bans.banOf(tx, userId);
     if (!ban) return message('That person is not banned');
-    if ((yield* heldAbove(tx, access, ban.banned_by)) || (yield* heldAbove(tx, access, userId))) {
+    if (!(yield access.mayUndo(ban.banned_by)) || !(yield access.mayUndo(userId))) {
       return message("You can't change a ban placed by, or on, someone of equal or higher rank");
     }
     yield* bans.setEnd(tx, userId, end.endsAt);
@@ -150,7 +139,7 @@ module.exports = function registerModerationReview(socket, ctx, on = socket.on.b
     const username = typeof data.username === 'string' ? data.username.trim() : '';
     const held = username && (yield bans.blockedName(tx, username));
     if (!held) return reply({ error: 'That username is not blocked' });
-    if (yield* heldAbove(tx, access, held.banned_by)) return reply({ error: "You can't undo a ban placed by someone of equal or higher rank" });
+    if (!(yield access.mayUndo(held.banned_by))) return reply({ error: "You can't undo a ban placed by someone of equal or higher rank" });
     yield bans.freeName(tx, username);
     yield audit(tx, { action: 'username_free', target_type: 'username', target_name: username });
     return reply({ success: true });

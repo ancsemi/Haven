@@ -1,5 +1,5 @@
 /**
- * Role templates, role-gated channels, per-role upload caps, channel
+ * Role templates, channels only some roles see, per-role upload caps, channel
  * templates and self-assign role menus.
  *
  * Needs a running Haven server. Boots one on a scratch port and data dir:
@@ -124,10 +124,9 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
     let chs = await channelsOf(B);
     assert.ok(chs.some((c) => c.code === gated), 'bob sees the channel before');
 
-    const all = await ask(A, 'set-channel-role-gate', { code: gated, mode: 'all', roles: [alpha.roleId, beta.roleId] });
-    assert.match(all.error || '', /any one of its roles/, 'needing several at once is not a thing any more');
-    const res = await ask(A, 'set-channel-role-gate', { code: gated, mode: 'any', roles: [alpha.roleId, beta.roleId] });
-    assert.deepStrictEqual(res.roleGate, { mode: 'any', roles: [alpha.roleId, beta.roleId] });
+    const res = await ask(A, 'set-channel-permissions', { channelId: chs.find((c) => c.code === gated).id,
+      changes: [{ permission: 'see_channel', allowed: false }, ...[alpha, beta].map(({ roleId }) => ({ roleId, permission: 'see_channel', allowed: true }))] });
+    assert.ok(res.success, JSON.stringify(res));
     await wait(300);
 
     chs = await channelsOf(B);
@@ -140,7 +139,6 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
     chs = await channelsOf(B);
     const opened = chs.find((c) => c.code === gated);
     assert.ok(opened, 'one of the roles opens it');
-    assert.deepStrictEqual(JSON.parse(opened.role_gate), { mode: 'any', roles: [alpha.roleId, beta.roleId] });
     assert.ok((await history(B, gated)).history, 'history loads again');
 
     await ask(A, 'revoke-role', { userId: bob.user.id, roleId: alpha.roleId });
@@ -161,12 +159,12 @@ test('roles wishlist: gates, caps, menus, templates', async (t) => {
     assert.ok(!names.includes('cara'), 'cara lacks them and is not listed, though she is online and a member');
   });
 
-  await t.test('deleting a role drops it from every gate', async () => {
+  await t.test('deleting a role takes its lines off every channel', async () => {
     await ask(A, 'delete-role', { roleId: alpha.roleId });
     await wait(300);
     const chs = await channelsOf(A);
-    const gate = JSON.parse(chs.find((c) => c.code === gated).role_gate);
-    assert.deepStrictEqual(gate.roles, [beta.roleId]);
+    const { lines } = await ask(A, 'get-channel-permissions', { channelId: chs.find((c) => c.code === gated).id });
+    assert.deepStrictEqual(lines.filter((l) => l.roleId).map((l) => l.roleId), [beta.roleId]);
   });
 
   await t.test('the upload cap is the server setting, raised by a role', async () => {

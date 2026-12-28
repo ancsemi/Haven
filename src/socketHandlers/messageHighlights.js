@@ -10,7 +10,7 @@ module.exports = function register(socket, ctx) {
   // Any error denies.
   const allowed = (perm, channelId) => {
     try {
-      return !!(socket.user.isAdmin || userHasPermission(socket.user.id, perm, channelId));
+      return !!userHasPermission(socket.user.id, perm, channelId);
     } catch (err) {
       console.warn('[highlight] permission check failed:', err.message);
       return false;

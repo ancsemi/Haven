@@ -17,7 +17,7 @@ const { stripRoleMentions, utcStamp } = require('./helpers');
 // @everyone, @here and @Role ping only from people who may mention everyone;
 // for anyone else the text stays and the ping is stopped.
 function* pingSafeSteps(tx, permissions, user, channelId, text) {
-  if (!text.includes('@') || user.isAdmin || (yield permissions.userHasPermission(user.id, 'mention_everyone', channelId))) return text;
+  if (!text.includes('@') || (yield permissions.userHasPermission(user.id, 'mention_everyone', channelId))) return text;
   const roles = yield tx.prepare('SELECT name FROM roles').all();
   return stripRoleMentions(text.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
 }
@@ -55,7 +55,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
   // PostgreSQL a subscription can outlive the membership it came from.
   function* audience(tx, perms, channel) {
     if (!pg) return null;
-    return new Set((yield ctx.channelMembers(tx, channel, perms)).map(member => member.id));
+    return new Set((yield ctx.channelMembers(tx, channel)).map(member => member.id));
   }
   const inRoom = (code, memberIds) => [...(io.sockets.adapter.rooms.get(`channel:${code}`) || [])]
     .map(id => io.sockets.sockets.get(id))

@@ -19,7 +19,7 @@
  *     channel, which the rule never counted) gets an exception saying no, so
  *     nobody gains it either. Anyone it reached through a tick of its own, or
  *     with an exception for it already, is left alone.
- * With the setting empty it does nothing on later starts.
+ * It takes the setting away, so it does nothing on later starts.
  *
  * New roles made at level 50 or above start with the two ticked instead
  * (app-role-tools.js), and can be unticked like any other permission.
@@ -42,7 +42,6 @@ function convertPermissionThresholds(db) {
   if (thresholds === null) return { converted: 0 };
   const entries = Object.entries(thresholds)
     .filter(([perm, min]) => typeof perm === 'string' && perm && Number.isInteger(min) && min >= 1 && min <= 100);
-  if (!entries.length && JSON.stringify(thresholds) === '{}') return { converted: 0 };
 
   const serverRoles = "SELECT id FROM roles WHERE COALESCE(scope, 'server') = 'server' AND level >= ?";
   const dropDenied = db.prepare(`DELETE FROM role_permissions WHERE permission = ? AND allowed = 0 AND role_id IN (${serverRoles})`);
@@ -83,7 +82,7 @@ function convertPermissionThresholds(db) {
       converted += tick.run(perm, min).changes;
       converted += keepByRank.run(perm, min, min, perm, min).changes;
     }
-    db.prepare("UPDATE server_settings SET value = '{}' WHERE key = 'permission_thresholds'").run();
+    db.prepare("DELETE FROM server_settings WHERE key = 'permission_thresholds'").run();
   })();
   return { converted };
 }

@@ -11,6 +11,7 @@ const { SqliteDatabase: Database } = require('../src/db/sqlite');
 
 const modCases = require('../src/modCases');
 const register = require('../src/socketHandlers/modCases');
+const rankStandIn = require('./rankStandIn');
 
 function freshDb() {
   const db = new Database(':memory:');
@@ -31,7 +32,7 @@ function fakeSocket(user, db, { perms = [], levels = {} } = {}) {
   register(socket, {
     io, db,
     userHasPermission: (_id, p) => user.isAdmin || perms.includes(p),
-    getUserEffectiveLevel: (id) => levels[id] ?? 0,
+    ...rankStandIn((id) => levels[id], (id) => id === 1),
     logAudit: (entry) => audit.push(entry),
   });
   const call = (ev, data) => new Promise(res => handlers[ev](data, res));

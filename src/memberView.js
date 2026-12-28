@@ -20,7 +20,7 @@ const STAFF_PERMS = ['view_all_members', 'manage_access', 'ban_user'];
 // Steps for either backend (src/db/transactionSteps.js), as are the next two.
 // channelId: null for whom they see anywhere.
 function* mayView(permissions, user, channelId = null) {
-  if (user.isAdmin || (yield permissions.userHasPermission(user.id, 'view_channel_members', channelId))) return true;
+  if ((yield permissions.userHasPermission(user.id, 'view_channel_members', channelId))) return true;
   for (const permission of STAFF_PERMS) if (yield permissions.userHasPermission(user.id, permission)) return true;
   return false;
 }

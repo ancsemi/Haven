@@ -8,7 +8,6 @@
 //
 // Each yield is one read, so the same rules answer on both databases.
 const { runSync, runAsync } = require('./db/transactionSteps');
-const { parseRoleGate } = require('./roleGate');
 const { OWNER_RANK } = require('./roleOrder');
 const administrators = require('./administrators');
 const everyone = require('./everyone');
@@ -306,17 +305,6 @@ function rulesFor(db, roles = null) {
     return Math.max(base, parseInt(row?.cap, 10) || 0);
   }
 
-  // A channel's required roles (src/roleGate.js). Held server-wide counts, and
-  // so does the same role given in this very channel.
-  function* roleGateAllows(userId, channel) {
-    const gate = parseRoleGate(channel && channel.role_gate);
-    if (!gate) return true;
-    const rows = yield db.prepare('SELECT role_id FROM user_roles WHERE user_id = ? AND (channel_id IS NULL OR channel_id = ?)')
-      .all(userId, channel.id || 0);
-    const held = new Set(rows.map(r => r.role_id));
-    return gate.mode === 'all' ? gate.roles.every(r => held.has(r)) : gate.roles.some(r => held.has(r));
-  }
-
   function* refusal(user, channelId, administratorsEnter) {
     const ch = channelId ? yield db.prepare('SELECT id, is_dm FROM channels WHERE id = ?').get(channelId) : null;
     if (!ch) return 'Channel not found';
@@ -338,7 +326,7 @@ function rulesFor(db, roles = null) {
 
   return {
     getChannelRoleChain, isOwner, isAdministrator, getUserEffectiveLevel, userHasPermission, explain, neutral,
-    getUserGlobalPermissions, channelDifferences, getUserRoles, getUserUploadMb, roleGateAllows, openRefusal, memberRefusal
+    getUserGlobalPermissions, channelDifferences, getUserRoles, getUserUploadMb, openRefusal, memberRefusal
   };
 }
 
@@ -384,11 +372,6 @@ const TOGETHER = {
   *getUserUploadMb(own, seen, id) {
     const mb = yield* seen.getUserUploadMb(id);
     return (yield* own.isOwner(id)) ? mb : Math.min(mb, yield* own.getUserUploadMb(id));
-  },
-  // Asked for each channel of a list, which then leaves out what those roles
-  // don't see.
-  *roleGateAllows(own, seen, id, channel) {
-    return (yield* own.roleGateAllows(id, channel)) && (yield* seen.userHasPermission(id, 'see_channel', channel.id));
   },
   *openRefusal(own, seen, user, channelId) { return yield* bothRefuse(own, seen, 'openRefusal', user, channelId); },
   *memberRefusal(own, seen, user, channelId) { return yield* bothRefuse(own, seen, 'memberRefusal', user, channelId); },
@@ -460,6 +443,28 @@ function rules(db) {
     const start = yield* startAs(userId);
     return new Map(rows.filter(c => (c.is_dm ? c.is_group : !(here.get(c.id)?.view_history ?? anywhere)))
       .map(c => [c.id, c.is_dm ? c.joined_at ?? NEVER : start(c.id, c.joined_at ?? NEVER)]));
+  };
+
+  // Whether someone's rank lets them act on another person, whatever
+  // permission that takes as well: nobody acts on people of equal or higher
+  // rank, and only the Owner on themselves.
+  all.outranks = function* (userId, targetId) {
+    if (userId === targetId) return yield* all.isOwner(userId);
+    return (yield* all.getUserEffectiveLevel(targetId)) < (yield* all.getUserEffectiveLevel(userId));
+  };
+
+  // Whether someone may undo what another person did, such as a ban: their own
+  // doing, and that of people below them. by is null when nobody is on record.
+  all.mayUndo = function* (userId, by) { return !by || by === userId || (yield* all.outranks(userId, by)); };
+
+  // The server's channels someone can open, by id: what openRefusal answers for
+  // one, for all of them at once.
+  all.openChannels = function* (userId) {
+    const here = yield* all.channelDifferences(userId);
+    const rows = yield db.prepare(`SELECT c.id FROM channels c WHERE c.is_dm = 0
+      AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?))`)
+      .all((yield* own.isAdministrator(userId)) ? 1 : 0, userId);
+    return new Set(rows.map(r => r.id).filter(id => here.get(id)?.see_channel ?? true));
   };
 
   // Who someone can't act on for their rank, whatever permission they have:

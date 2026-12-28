@@ -27,17 +27,17 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const run = steps => (pg ? runAsync(steps) : runSync(steps));
 
   function* isManager() {
-    return socket.user.isAdmin || !!(yield perms.userHasPermission(socket.user.id, 'manage_server'));
+    return !!(yield perms.userHasPermission(socket.user.id, 'manage_server'));
   }
 
   on('get-audit-log', async (opts, cb) => {
     if (typeof cb !== 'function') return;
     try {
-      if (!socket.user.isAdmin && !await perms.userHasPermission(socket.user.id, 'view_audit_log')) {
+      if (!await perms.userHasPermission(socket.user.id, 'view_audit_log')) {
         return cb({ error: 'Permission denied' });
       }
       cb(await readAuditLog(db.async || db, opts, socket.user,
-        ch => socket.user.isAdmin || perms.userHasPermission(socket.user.id, 'see_channel', ch.id)));
+        ch => perms.userHasPermission(socket.user.id, 'see_channel', ch.id)));
     } catch (err) {
       console.error('get-audit-log error:', err);
       cb({ error: 'Failed to load audit log' });

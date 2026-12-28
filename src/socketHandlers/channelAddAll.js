@@ -31,16 +31,14 @@ const MAX_IDS = 10000;
 const idList = (v) => (Array.isArray(v) && v.length <= MAX_IDS && v.every(Number.isInteger) ? [...new Set(v)] : null);
 
 module.exports = function register(socket, ctx) {
-  const { io, db, getUserEffectiveLevel, broadcastChannelLists, emitOnlineUsers, logAudit } = ctx;
+  const { io, db, broadcastChannelLists, emitOnlineUsers, logAudit } = ctx;
   const audit = typeof logAudit === 'function' ? logAudit : () => {};
 
   socket.on('add-all-members', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     const code = data && typeof data.code === 'string' ? data.code.trim() : '';
     if (!/^[a-f0-9]{8}$/i.test(code)) return cb({ error: 'Invalid channel' });
-    const channel = socket.user.isAdmin
-      ? db.prepare('SELECT * FROM channels WHERE code = ?').get(code)
-      : reachableChannelByCode(ctx, socket.user, code);
+    const channel = reachableChannelByCode(ctx, socket.user, code);
     if (!channel || channel.is_dm) return cb({ error: 'Channel not found' });
     if (!memberRules(ctx, socket.user, channel).canAdd) return cb({ error: "You don't have permission to add members" });
     if (closedChannel(db, channel.id)) return cb({ error: 'A private channel stays invite-only' });
@@ -66,9 +64,7 @@ module.exports = function register(socket, ctx) {
   // they may do nothing there (or cannot reach it).
   function access(code) {
     if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return null;
-    const channel = socket.user.isAdmin
-      ? db.prepare('SELECT * FROM channels WHERE code = ?').get(code)
-      : reachableChannelByCode(ctx, socket.user, code);
+    const channel = reachableChannelByCode(ctx, socket.user, code);
     if (!channel || channel.is_dm) return null;
     const { canAdd, canRemove } = memberRules(ctx, socket.user, channel);
     return canAdd || canRemove ? { channel, canAdd, canRemove } : null;
@@ -80,12 +76,8 @@ module.exports = function register(socket, ctx) {
     return a && a.canAdd ? a.channel : null;
   }
 
-  // Whether this person may take that member out. target: { id, is_admin }.
-  function removable(a, target, myLevel) {
-    if (!a.canRemove || target.id === socket.user.id) return false;
-    if (target.is_admin) return false;
-    return socket.user.isOwner || getUserEffectiveLevel(target.id) < myLevel;
-  }
+  // Whether this person may take that member out.
+  const removable = (a, userId) => a.canRemove && userId !== socket.user.id && ctx.outranks(socket.user.id, userId);
 
   function addMembers(channel, ids) {
     const addedIds = [];
@@ -134,9 +126,8 @@ module.exports = function register(socket, ctx) {
         if (!roleIds.has(r.user_id)) roleIds.set(r.user_id, []);
         roleIds.get(r.user_id).push(r.role_id);
       }
-      const myLevel = getUserEffectiveLevel(socket.user.id);
       const users = db.prepare(`
-        SELECT id, username, display_name, is_admin FROM users
+        SELECT id, username, display_name FROM users
         WHERE id NOT IN (SELECT user_id FROM active_bans) ORDER BY LOWER(COALESCE(display_name, username))
       `).all()
         // Someone who may only remove sees the people in the channel, not
@@ -145,7 +136,7 @@ module.exports = function register(socket, ctx) {
         .map(u => {
           const inChannel = members.has(u.id);
           return { id: u.id, username: u.username, displayName: u.display_name || u.username,
-            roles: roleIds.get(u.id) || [], inChannel, removable: inChannel && removable(a, u, myLevel) };
+            roles: roleIds.get(u.id) || [], inChannel, removable: inChannel && removable(a, u.id) };
         });
       const held = new Set([].concat(...roleIds.values()));
       const roles = shown.filter(r => held.has(r.id)).map(r => ({ id: r.id, name: r.name, color: r.color }));
@@ -159,21 +150,19 @@ module.exports = function register(socket, ctx) {
   socket.on('get-member-channels', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     const userId = data && Number.isInteger(data.userId) ? data.userId : null;
-    const target = userId && db.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(userId);
-    if (!target) return cb({ error: 'User not found' });
+    if (!userId || !db.prepare('SELECT 1 FROM users WHERE id = ?').get(userId)) return cb({ error: 'User not found' });
     try {
       const inIds = new Set(db.prepare('SELECT channel_id FROM channel_members WHERE user_id = ?').all(userId).map(r => r.channel_id));
       const channels = [];
       for (const ch of db.prepare('SELECT id, code, name, parent_channel_id FROM channels WHERE is_dm = 0 ORDER BY position, name').all()) {
         const a = access(ch.code);
         const inChannel = inIds.has(ch.id);
-        const myLevel = getUserEffectiveLevel(socket.user.id);
         const canAdd = !!a && a.canAdd && !inChannel;
-        const canRemove = !!a && inChannel && removable(a, target, myLevel);
+        const canRemove = !!a && inChannel && removable(a, userId);
         // Channels they are in are listed when this person can see them,
         // and may see who is in them.
         const seesIn = inChannel && ctx.memberView.canViewChannelMembers(socket.user, ch.id)
-          && (a || reachableChannelByCode(ctx, socket.user, ch.code) || socket.user.isAdmin);
+          && (a || reachableChannelByCode(ctx, socket.user, ch.code));
         if (canAdd || canRemove || seesIn) {
           channels.push({ code: ch.code, name: ch.name, sub: !!ch.parent_channel_id, inChannel, canAdd, canRemove });
         }
@@ -229,12 +218,9 @@ module.exports = function register(socket, ctx) {
     try {
       if (add.length) addedIds = addMembers(channel, add);
       if (remove.length) {
-        const myLevel = getUserEffectiveLevel(socket.user.id);
-        const member = db.prepare(`SELECT u.id, u.is_admin FROM users u
-          JOIN channel_members cm ON cm.user_id = u.id AND cm.channel_id = ? WHERE u.id = ?`);
+        const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?');
         for (const id of remove) {
-          const target = member.get(channel.id, id);
-          if (!target || !removable(a, target, myLevel)) continue;
+          if (!member.get(channel.id, id) || !removable(a, id)) continue;
           removeChannelMember(ctx, channel, id, { quiet: true });
           removedIds.push(id);
         }

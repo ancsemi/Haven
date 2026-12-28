@@ -3,8 +3,8 @@
 // What a bot may post. A bot acts for the person who made it (see
 // src/botAccess.js), so its messages follow that person's rules: nothing
 // while they are timed out or in a topic closed to them, the automod checks,
-// and pings only as they could ping. An admin's bot is held to none of it,
-// and neither is a bot with no maker on record.
+// and pings only as they could ping. The automod checks don't apply to an
+// administrator's bot, and nothing here does to a bot with no maker on record.
 
 const automod = require('./automod');
 const { stripRoleMentions } = require('./socketHandlers/helpers');
@@ -24,8 +24,7 @@ function textsIn(value, out = [], depth = 0) {
 // the text to store. `runtime` is the socket layer's permission functions.
 function applyWebhookRules(db, runtime, webhook, { content = '', extra = [], threadId = null }) {
   if (!webhook.created_by) return { content };
-  const maker = db.prepare('SELECT id, is_admin, created_at FROM users WHERE id = ?').get(webhook.created_by);
-  if (maker?.is_admin) return { content };
+  const maker = db.prepare('SELECT id, created_at FROM users WHERE id = ?').get(webhook.created_by);
   if (!maker || !runtime) return { status: 503, error: 'The server is not ready to check this bot yet' };
   const may = (permission) => runtime.userHasPermission(maker.id, permission, webhook.channel_id);
 
@@ -37,7 +36,7 @@ function applyWebhookRules(db, runtime, webhook, { content = '', extra = [], thr
     if (topic?.is_forum && topic.closed && !may('delete_message')) return { status: 403, error: 'This topic is closed' };
   }
   const verdict = automod.checkText([content, ...textsIn(extra)].filter(Boolean).join('\n'), {
-    userId: maker.id, isAdmin: false, createdAt: maker.created_at, surface: 'message', markdown: true,
+    userId: maker.id, isAdmin: runtime.isAdministrator(maker.id), createdAt: maker.created_at, surface: 'message', markdown: true,
     exempt: may('skip_link_filter'),
   });
   if (verdict && !verdict.ok) return { status: 403, error: verdict.message };

@@ -74,7 +74,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
         const chain = await permissions.getChannelRoleChain(channel.id);
         if (chain.length) profile.mergeProfileRoles(roles, await profile.profileChannelRoles(driver, row.id, chain));
       }
-      const seesHidden = socket.user.isAdmin || await permissions.userHasPermission(socket.user.id, 'manage_roles');
+      const seesHidden = await permissions.userHasPermission(socket.user.id, 'manage_roles');
       const online = [...io.sockets.sockets.values()].some(s => s.user && s.user.id === row.id);
       const card = profile.profileCard(row, socket.user.id, online);
 

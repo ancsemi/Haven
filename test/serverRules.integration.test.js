@@ -181,7 +181,7 @@ test('roles: a revoke needs the role, and a role a channel requires is not delet
   const none = await ack(M, 'revoke-role', { userId: carol.user.id, roleId: roleId('Fan') });
   assert.match(none.error || '', /do not have that role/);
   const ch = await channel('gated');
-  const gate = await ack(A, 'set-channel-role-gate', { code: ch.code, mode: 'any', roles: [roleId('Fan')] });
+  const gate = await ack(A, 'set-channel-permissions', { channelId: ch.id, changes: [{ permission: 'see_channel', allowed: false }, { roleId: roleId('Fan'), permission: 'see_channel', allowed: true }] });
   assert.ok(!gate.error, JSON.stringify(gate));
   const refused = await ack(M, 'delete-role', { roleId: roleId('Fan') });
   assert.match(refused.error || '', /requires this role|opens channels/);

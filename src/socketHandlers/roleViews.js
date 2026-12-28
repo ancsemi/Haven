@@ -270,7 +270,7 @@ function registerRoleViews(socket, on, db, permissions) {
     });
   }
 
-  const canManage = (p, user) => user.isAdmin || p.userHasPermission(user.id, 'manage_roles');
+  const canManage = (p, user) => p.userHasPermission(user.id, 'manage_roles');
   view('get-roles', db => readRows(db, [() => rolesWithPermissions(db)], roles => ({ roles })), 'Failed to load roles');
 
   // Your own, for when a channel gives you what your roles do not.
@@ -294,7 +294,7 @@ function registerRoleViews(socket, on, db, permissions) {
 
   view('get-role-assignment-data', (db, p, user, data) => {
     if (!data || typeof data !== 'object') return;
-    const promote = () => user.isAdmin || p.userHasPermission(user.id, 'promote_user');
+    const promote = () => p.userHasPermission(user.id, 'promote_user');
     return readRows(db, [promote, () => canManage(p, user)], (canPromote, manager) => {
       if (!canPromote && !manager) return { error: 'You lack permission to manage roles' };
       return assignmentData(db, p, user, canPromote);

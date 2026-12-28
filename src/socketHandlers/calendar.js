@@ -43,7 +43,7 @@ module.exports = function register(socket, ctx) {
   const mutedNotice = () => muteNotice(getActiveMute(db, uid()));
   // New accounts wait before adding events, as they do before posting.
   const { youngAccountWait } = createPostingWait(socket, ctx);
-  const moderates = (ch) => socket.user.isAdmin || userHasPermission(uid(), 'delete_message', ch.id);
+  const moderates = (ch) => userHasPermission(uid(), 'delete_message', ch.id);
   // Adding an event is posting.
   const mayPost = (ch) => userHasPermission(uid(), 'send_messages', ch.id);
   const postRefusal = (ch) => (!mayPost(ch) ? 'Only some members can add events to this calendar'

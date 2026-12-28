@@ -54,16 +54,16 @@ module.exports = function register(socket, ctx) {
   function botMessage(messageId) {
     const kept = messageId < 0 ? botComponents.getEphemeral(messageId) : null;
     if (messageId < 0 && kept?.recipientId !== socket.user.id) return null;
-    const room = kept && db.prepare('SELECT id AS channel_id, code, is_dm, role_gate FROM channels WHERE id = ?').get(kept.channelId);
+    const room = kept && db.prepare('SELECT id AS channel_id, code, is_dm FROM channels WHERE id = ?').get(kept.channelId);
     const msg = kept
       ? room && { ...room, id: messageId, thread_id: kept.threadId || null, is_webhook: kept.webhookId ? 1 : 0, webhook_id: kept.webhookId || null, user_id: kept.userId || null, is_bot: 1, kept }
       : db.prepare(`
-        SELECT m.id, m.thread_id, m.is_webhook, m.webhook_id, m.user_id, u.is_bot, c.id AS channel_id, c.code, c.is_dm, c.role_gate
+        SELECT m.id, m.thread_id, m.is_webhook, m.webhook_id, m.user_id, u.is_bot, c.id AS channel_id, c.code, c.is_dm
         FROM messages m JOIN channels c ON c.id = m.channel_id LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?
       `).get(messageId);
     const fromWebhook = !!(msg && msg.is_webhook && msg.webhook_id);
     if (!msg || (!fromWebhook && !msg.is_bot)) return null;
-    const channel = { id: msg.channel_id, is_dm: msg.is_dm, role_gate: msg.role_gate };
+    const channel = { id: msg.channel_id, is_dm: msg.is_dm };
     if (ctx.openRefusal(socket.user, channel.id)) return null;
     return { ...msg, fromWebhook, channel };
   }

@@ -11,20 +11,22 @@
 // Nobody gains or loses a channel by it, or anything they could do in one,
 // other than what is worth nothing without a permission they lack
 // (permissionRules.js).
-// So after the plain translation the old answers are compared with the new
-// ones, person by person, and where they differ the person gets a line. The
-// old values stay in the marker setting, in case they are needed.
+// Roles held in a single channel become roles of their own first
+// (channelRoleConversion.js). After that the old answers are compared with the
+// new ones, person by person, and where they still differ the person gets a
+// line. The old values stay in the marker setting, in case they are needed.
 //
-// What does not carry over: a role held in one channel no longer shows its
-// color there or counts for rank, as rank comes from server roles alone.
+// What does not carry over: a role held in one channel had its rank and color
+// only there. The one in its place has its color everywhere, and the lowest
+// rank a role can have.
 const access = require('./access');
 const { administratorIds } = require('./administrators');
-const { parseRoleGate } = require('./roleGate');
 const { runSync } = require('./db/transactionSteps');
 const { readRules, syncSteps } = require('./channelMembership');
 const { CHANNEL_PERMS, EVERYONE, roomOf, setLine, setReadOnly, ownList } = require('./accessLists');
 const { NEEDS, PART_OF, READ_ONLY } = require('./permissionRules');
 const { letWrite } = require('./readOnlyConversion');
+const { joinRoles, splitChannelRoles } = require('./channelRoleConversion');
 
 const MARKER = 'channel_access_converted';
 // upload_files was never looked at in a single channel.
@@ -33,6 +35,16 @@ const OLD_PERMS = CHANNEL_PERMS.filter(p => !NEW_PERMS.includes(p));
 // Allowed to everyone unless it was taken from the person: deleting your own
 // messages, and reading old ones, which nothing ever looked at.
 const ALWAYS = ['delete_own_messages', 'view_history'];
+
+// A channel's required roles, JSON {mode: 'any' or 'all', roles: [ids]}. Empty
+// or malformed counted as none.
+function parseRoleGate(raw) {
+  try {
+    const gate = JSON.parse(raw || 'null');
+    const roles = [...new Set((gate?.roles || []).map(n => parseInt(n, 10)).filter(n => n > 0))];
+    return roles.length ? { mode: gate.mode === 'all' ? 'all' : 'any', roles } : null;
+  } catch { return null; }
+}
 
 // The answers as they were, from what is in the tables now.
 function oldRules(db) {
@@ -70,7 +82,7 @@ function oldRules(db) {
   // A role held in any channel counted for uploads.
   const uploads = (userId) => has(userId, 'upload_files') || (!(own.get(userId) || []).some(o => o.permission === 'upload_files' && o.channel_id === null)
     && (held.get(userId) || []).some(r => (rolePerms.get(r.role_id) || []).some(p => p.permission === 'upload_files')));
-  return { has, counts, passesGate, uploads, held, own, rolePerms, scopeOf };
+  return { has, counts, passesGate, uploads, held, own, rolePerms, scopeOf, everyone };
 }
 
 function convertChannelAccess(db) {
@@ -88,8 +100,8 @@ function convertChannelAccess(db) {
     const wasIn = (userId, room) => (rows.has(`${room.id}:${userId}`) || old.has(userId, 'view_all_channels')) && old.passesGate(userId, room);
     const kept = {
       channels: rooms.filter(r => r.role_gate || r.default_role_id).map(r => ({ id: r.id, gate: r.role_gate, defaultRole: r.default_role_id })),
-      roles: db.prepare("SELECT id FROM roles WHERE scope = 'channel'").all().map(r => r.id),
-      held: db.prepare("SELECT ur.user_id, ur.role_id, ur.channel_id FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.channel_id IS NOT NULL OR r.scope = 'channel'").all(),
+      roles: db.prepare("SELECT * FROM roles WHERE scope = 'channel'").all().map(r => ({ ...r, permissions: (old.rolePerms.get(r.id) || []).map(p => p.permission) })),
+      held: db.prepare("SELECT ur.user_id, ur.role_id, ur.channel_id, ur.granted_by FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.channel_id IS NOT NULL OR r.scope = 'channel'").all(),
       exceptions: db.prepare('SELECT user_id, role_id, channel_id, permission, allowed FROM user_role_perms WHERE channel_id IS NOT NULL').all(),
     };
 
@@ -110,6 +122,7 @@ function convertChannelAccess(db) {
     db.prepare('UPDATE channels SET access_synced = 1 WHERE parent_channel_id IS NOT NULL AND is_dm = 0').run();
     const links = db.prepare(`SELECT rca.role_id, rca.channel_id FROM role_channel_access rca JOIN roles r ON r.id = rca.role_id JOIN channels c ON c.id = rca.channel_id
       WHERE r.link_channel_access = 1 AND rca.grant_on_promote = 1 AND c.is_dm = 0`).all();
+    const joined = new Map();
     for (const room of rooms) {
       const gate = parseRoleGate(room.role_gate);
       if (room.parent_channel_id && (room.is_private || gate)) {
@@ -119,9 +132,8 @@ function convertChannelAccess(db) {
       }
       if (room.is_private || gate) line(room.id, EVERYONE, 'see_channel', false);
       if (gate) {
-        // Every one of several roles has no line of its own: the people who
-        // hold them all get theirs below.
-        const roles = gate.mode === 'all' && gate.roles.length > 1 ? [] : gate.roles.filter(id => old.scopeOf.has(id));
+        const all = gate.mode === 'all' && gate.roles.length > 1;
+        const roles = all ? [joinRoles(db, gate.roles, old.held, joined)?.id].filter(Boolean) : gate.roles.filter(id => old.scopeOf.has(id));
         roles.forEach(roleId => line(room.id, { roleId }, 'see_channel', true));
         // See All Channels never got past required roles.
         seeAllRoles.filter(id => !roles.includes(id)).forEach(roleId => line(room.id, { roleId }, 'see_channel', false));
@@ -159,17 +171,27 @@ function convertChannelAccess(db) {
     db.prepare('DELETE FROM role_channel_access').run();
     db.prepare('UPDATE roles SET link_channel_access = 0').run();
 
+    const split = splitChannelRoles(db, {
+      rooms, held: kept.held.filter(h => h.channel_id !== null), channelRoles: kept.roles, admins, everyone: new Set([...old.everyone, ...ALWAYS]), gateOf: (room) => parseRoleGate(room.role_gate),
+      rolePerms: (roleId) => {
+        const all = new Set((old.rolePerms.get(roleId) || []).map(p => p.permission));
+        const channel = [...all].filter(p => OLD_PERMS.includes(p));
+        if (all.has('remove_from_voice') && all.has('manage_channel_settings')) channel.push('manage_access');
+        return { channel, writes: all.has('read_only_override'), uploads: all.has('upload_files') };
+      },
+    });
     const rules = access.sync(db);
     for (const o of kept.exceptions) if (!o.allowed && roomById.has(o.channel_id) && OLD_PERMS.includes(o.permission)) line(o.channel_id, { userId: o.user_id }, o.permission, false);
     for (const [userId, touched] of scoped) {
       if (admins.has(userId)) continue;
       // A sub-channel's answers build on its parent's new lines, and each
       // permission's on those it goes with, so both get a second look.
-      for (const subs of [false, false, true, true]) {
+      for (const [again, subs] of [[false, false], [true, false], [false, true], [true, true]]) {
         const base = new Set(rules.getUserGlobalPermissions(userId)), here = rules.channelDifferences(userId);
         for (const room of rooms) {
           if (!!room.parent_channel_id !== subs || !(touched.has(room.id) || touched.has(room.parent_channel_id))) continue;
           for (const perm of OLD_PERMS) {
+            if (PART_OF[perm] && !again) continue;   // the larger one may bring it along
             const was = old.counts(userId, perm, room), is = here.get(room.id)?.[perm] ?? base.has(perm);
             if (was !== is) line(room.id, { userId }, perm, was);
           }
@@ -179,7 +201,7 @@ function convertChannelAccess(db) {
         }
       }
     }
-    for (const id of lostUploads) db.prepare("INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, NULL, NULL, 'upload_files', 1)").run(id);
+    for (const id of lostUploads) if (!rules.userHasPermission(id, 'upload_files')) db.prepare("INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, NULL, NULL, 'upload_files', 1)").run(id);
 
     // ── Who is in which channel ───────────────────────────
     const now = runSync(readRules(db));
@@ -216,7 +238,7 @@ function convertChannelAccess(db) {
     runSync(syncSteps(db));
 
     db.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?)').run(MARKER, JSON.stringify(kept));
-    return { channels: rooms.filter(r => r.is_private || parseRoleGate(r.role_gate)).length, lines };
+    return { channels: rooms.filter(r => r.is_private || parseRoleGate(r.role_gate)).length, lines, made: [...joined.values(), ...split.made], gone: split.gone };
   })();
 }
 

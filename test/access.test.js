@@ -309,7 +309,7 @@ test('when what is set on a person or in a channel cannot be read, the answer is
 test('nothing else reads the permission tables to decide for itself', () => {
   // These store, convert, copy or list permissions. If a new file has to be
   // added here, it should not be answering "may this person": ask access.js.
-  const known = ['access.js', 'accessConversion.js', 'accessLists.js', 'administrators.js', 'channelMembership.js', 'database.js', 'db/postgres/001-schema.sql', 'db/postgres/001-seed.json',
+  const known = ['access.js', 'accessConversion.js', 'accessLists.js', 'administrators.js', 'channelMembership.js', 'channelRoleConversion.js', 'database.js', 'db/postgres/001-schema.sql', 'db/postgres/001-seed.json',
     'db/postgres/schema.js', 'everyone.js', 'joinConversion.js', 'kickConversion.js', 'memberListConversion.js', 'permissionThresholds.js', 'readOnlyConversion.js', 'roleDefaults.js', 'roleGrant.js', 'roleOrder.js', 'routes/backup.js', 'serverTemplate.js',
     'socketHandlers/admin.js', 'socketHandlers/channelAccess.js', 'socketHandlers/channelList.js', 'socketHandlers/channelPermissions.js', 'socketHandlers/ferry.js', 'socketHandlers/permExceptions.js', 'socketHandlers/roleViews.js', 'socketHandlers/roles.js'];
   const root = path.join(__dirname, '..', 'src');
