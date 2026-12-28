@@ -24,6 +24,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
+- A floating DM loses its unread badge when you come back and read it.
+- A phone no longer marks a new message read just because the chat scrolled by itself.
 - Messages moved into the channel you have open show up right away. They only appeared after leaving the channel and coming back.
 - The new sign-in-again setting no longer signs out someone who changed their display name while connected.
 - Deleting your own account disconnects your other devices right away as well.
