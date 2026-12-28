@@ -1036,7 +1036,7 @@ _reloadChannelFromPresent() {
   this._noMoreFuture = true;
   this._loadingFuture = false;
   this._historyAfter = null;
-  this.socket.emit('get-messages', { code: this.currentChannel });
+  this.socket.emit('get-messages', this._getMessagesParams(this.currentChannel));
 },
 
 // Debounced version used by image/media load handlers. Multiple images in the

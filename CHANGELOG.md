@@ -25,6 +25,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, forum lists and co-hosts, channel management, Channel Functions, pins and reactions, calendars, badges, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041, #6043, #6044, #6045, #6046).
 
 ### Fixed
+- Messages moved into the channel you have open show up right away. They only appeared after leaving the channel and coming back.
 - Settings > Desktop App shows Hide Menu Bar and Minimize to Tray as they are now when they were changed from the app's own menus.
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
 - Voice relay: people on the same network as the server can be given its local address (Settings > Admin > Large Server Setup > Local address). Needed when Haven runs in Docker, which hides that address, and the router can't loop calls back. The relay also no longer picks a container or virtual machine network over the real one by itself (#6048).

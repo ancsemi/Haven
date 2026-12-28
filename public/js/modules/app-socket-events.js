@@ -661,10 +661,12 @@ _listenMessageChanges() {
 
   // ── Messages received (destination channel) ──────
   this.socket.on('messages-received', (data) => {
-    if (data.channelCode === this.currentChannel) {
-      // Reload the channel to show the moved messages in correct order
-      this.socket.emit('join-channel', { code: this.currentChannel }, () => {});
-    }
+    if (data.channelCode !== this.currentChannel) return;
+    // They belong between the ones already here, by time, so the page is
+    // loaded again. Someone reading further up keeps their place, and Jump
+    // to latest does it for them.
+    if (this._isForumFeed?.() || this._feedAtEnd()) this._reloadChannelFromPresent();
+    else this._noMoreFuture = false;
   });
 
   // ── Pin / Unpin ──────────────────────────────────
