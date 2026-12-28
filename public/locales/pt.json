@@ -1438,6 +1438,7 @@
       "user_group": "Usuário",
       "language": "Idioma",
       "localization": "Localização",
+      "lite_mode": "Modo leve",
       "accessibility": "Acessibilidade",
       "layout": "Disposição",
       "sounds": "Sons",
@@ -1527,6 +1528,11 @@
     },
     "localization_section": {
       "title": "Localização"
+    },
+    "lite_mode": {
+      "title": "Modo leve",
+      "label": "Modo leve",
+      "hint": "Para dispositivos lentos ou antigos. Ativa a redução de movimento e mantém GIFs, emojis animados, avatares, banners e figurinhas parados no primeiro quadro até você passar o cursor sobre eles. Desativa efeitos de desfoque, mostra só o texto nas prévias de links e carrega vídeos apenas quando você inicia a reprodução. Só afeta este dispositivo."
     },
     "language_section": {
       "title": "Idioma",
