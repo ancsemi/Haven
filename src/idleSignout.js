@@ -38,9 +38,16 @@ function allowedSync(db, token, user, now = Date.now()) {
 async function touch(db, token, userId, now = Date.now()) {
   await drv(db).prepare('INSERT INTO session_activity (token_key, user_id, last_seen) VALUES (?, ?, ?) ON CONFLICT(token_key) DO UPDATE SET last_seen = excluded.last_seen').run(keyOf(token), userId, now);
 }
+// The token the app uses now: a new display name comes with a new one, while
+// the connection still carries the one it was opened with.
+const tokenOf = (s) => s.sessionToken || s.handshake?.auth?.token;
 async function sweep(db, io, now = Date.now()) {
-  const live = [...io.sockets.sockets.values()].filter((s) => s.user && s.user.id > 0 && !s.user.isBot && typeof s.handshake?.auth?.token === 'string');
-  for (const s of live) await touch(db, s.handshake.auth.token, s.user.id, now);
+  const live = [...io.sockets.sockets.values()].filter((s) => s.user && s.user.id > 0 && !s.user.isBot && typeof tokenOf(s) === 'string');
+  for (const s of live) {
+    // One that fails (its account was just deleted) must not keep the rest
+    // from being recorded.
+    await touch(db, tokenOf(s), s.user.id, now).catch((err) => console.warn('[idle-signout] could not record activity:', err.message));
+  }
   await drv(db).prepare('DELETE FROM session_activity WHERE last_seen < ?').run(now - KEPT_MS);
 }
 function start(db, io) {
@@ -50,6 +57,6 @@ function start(db, io) {
 }
 function watch(db, socket, token) {
   touch(db, token, socket.user.id).catch((err) => console.warn('[idle-signout] could not record sign-in:', err.message));
-  socket.on('disconnect', () => touch(db, token, socket.user.id).catch((err) => console.warn('[idle-signout] could not record sign-out:', err.message)));
+  socket.on('disconnect', () => touch(db, socket.sessionToken || token, socket.user.id).catch((err) => console.warn('[idle-signout] could not record sign-out:', err.message)));
 }
 module.exports = { allowed, allowedSync, touch, sweep, start, watch, forgetLimit, keyOf, limitOf, SWEEP_MS };
