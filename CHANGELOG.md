@@ -20,8 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - A forum topic that a moderator closed stays closed: its author can no longer reopen it. Authors still close and reopen their own topics as before.
 - Someone in a timeout cannot vote in polls until it ends, the same as posting and reacting.
 - A display name can no longer be the same as another member's login name, even when that member goes by a different display name.
-- More of Haven is in Brazilian Portuguese: the emoji Favorites tab and the Create Channel options (thanks jepharaujo, #6025, #6026).
-- More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
+- More of Haven is in Brazilian Portuguese: the emoji Favorites tab, the Create Channel options, and the Accessibility and Lite Mode settings (thanks jepharaujo, #6025, #6026, #6049, #6050).
+- More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, forum lists and co-hosts, channel management, Channel Functions, pins and reactions, calendars, badges, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041, #6043, #6044, #6045, #6046).
 
 ### Fixed
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
