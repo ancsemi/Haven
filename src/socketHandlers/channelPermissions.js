@@ -47,7 +47,7 @@ module.exports = function register(socket, ctx) {
     const roles = db.prepare("SELECT id, name, level, color, color2, color_shimmer FROM roles WHERE scope = 'server' ORDER BY level DESC, name").all();
     const holds = db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1');
     return {
-      channel: { id: channel.id, name: channel.name, isForum: !!channel.is_forum },
+      channel: { id: channel.id, name: channel.name, kind: channel.is_forum ? 'forum' : channel.is_calendar ? 'calendar' : null },
       parent: parent && { name: seesParent ? parent.name : null, synced: !!channel.access_synced, canSync: !!seesParent },
       lines,
       everyone: everyonePerms(db),

@@ -3,7 +3,7 @@
 // whether it goes by the channel above it. Edits wait for Save, and the server
 // checks each by itself (socketHandlers/channelPermissions.js). Looks like the
 // role menu and shares its styles and pickers.
-import { CHANNEL_GROUPS, CHANNEL_ONLY, CHANNEL_PERMS, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8007';
+import { CHANNEL_GROUPS, CHANNEL_KINDS, CHANNEL_ONLY, CHANNEL_PERMS, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8010';
 
 const EVERYONE = 'everyone';
 const READ_ONLY = ['send_messages', 'post_in_threads', 'create_threads'];
@@ -170,7 +170,14 @@ _cpSet(target, perm, allowed) {
 },
 // For Everyone, allowing what a channel allows anyway is the same as not
 // setting it, so 'talk' stands for both there.
-_cpPresets() { return Object.keys(PRESETS).filter(name => name !== 'neutral' || this._cp.pick !== EVERYONE); },
+_cpPresets() {
+  const threadless = this._cpIdle().includes('post_in_threads');
+  return Object.keys(PRESETS).filter(name => (name !== 'neutral' || this._cp.pick !== EVERYONE) && (name !== 'threads' || !threadless));
+},
+_cpPresetName(name) {
+  const kind = this._cp.info.channel.kind;
+  return t(CHANNEL_KINDS[kind]?.presets.includes(name) ? `channel_permissions.${kind}.presets.${name}` : `channel_permissions.presets.${name}`);
+},
 _cpAsPreset(perm, allowed) { return allowed === undefined || (allowed && this._cp.pick === EVERYONE && CHANNEL_ONLY.includes(perm)) ? null : allowed; },
 _cpPreset(name) {
   const cp = this._cp, set = PRESETS[name];
@@ -259,6 +266,10 @@ _warnStillIn(names) {
 },
 
 // ── Drawing ──
+// What a permission is called here, and those that do nothing here.
+_cpPermName(perm) { return permName(perm, this._cp.info.channel.kind); },
+_cpIdle() { return CHANNEL_KINDS[this._cp.info.channel.kind]?.idle || []; },
+
 _cpRender() { this._cpRenderTop(); this._cpRenderSide(); this._cpRenderMain(); this._cpRenderSave(); },
 
 _cpRenderTop() {
@@ -293,32 +304,35 @@ _cpWhy(target, perm) {
   const now = this._cpNeutral(target, perm);
   if (!now) return '';
   const by = { role: 'role', everyone: 'everyone', default: 'default', exception: 'exception', view_all_channels: 'permission' }[now.by] || (target === EVERYONE ? 'server_everyone' : 'server');
-  const why = t(`channel_permissions.by.${by}`, { role: this._cp.info.roles.find(r => r.id === now.roleId)?.name || '', permission: by === 'permission' ? permName(now.by) : '' });
+  const why = t(`channel_permissions.by.${by}`, { role: this._cp.info.roles.find(r => r.id === now.roleId)?.name || '', permission: by === 'permission' ? this._cpPermName(now.by) : '' });
   return t(now.allowed ? 'channel_permissions.now_yes' : 'channel_permissions.now_no', { why });
 },
 
 _cpRenderMain() {
   const cp = this._cp, main = document.getElementById('cp-main'), top = main.scrollTop, a = document.activeElement;
   const key = main.contains(a) ? (a.id ? `#${a.id}` : a.dataset.do && `[data-do="${a.dataset.do}"][data-v="${a.dataset.v || ''}"]`) : null, caret = a?.id === 'cp-find' ? a.selectionStart : null;
-  main.innerHTML = this._cpMainHtml();
+  main.innerHTML = this._cpMainHtml(main.querySelector('details')?.open);
   main.scrollTop = top;
   const back = key && main.querySelector(key);
   if (back) { back.focus({ preventScroll: true }); if (caret !== null) back.setSelectionRange(caret, caret); }
 },
 
-_cpMainHtml() {
+_cpMainHtml(idleOpen) {
   const cp = this._cp, target = cp.pick, esc = (s) => this._escapeHtml(String(s)), can = this._cpCanEdit(target), person = this._cpPerson(target), role = this._cpRole(target);
-  const q = cp.find.trim().toLowerCase(), now = this._cpPresetNow(), admin = this._cpHas(target, 'administrator'), forum = cp.info.channel.isForum;
+  const q = cp.find.trim().toLowerCase(), now = this._cpPresetNow(), admin = this._cpHas(target, 'administrator'), { kind } = cp.info.channel, idle = this._cpIdle();
   const face = person ? this._rmFace(person, true) : `<span class="rm-dot" style="background:${role ? this._roleFill(role, '#aaa') : '#aaa'}"></span>`;
   const head = `<div class="rm-title">${face}<div class="rm-who"><b>${esc(this._cpName(target))}</b><span>${esc(t(`channel_permissions.${person ? 'person' : role ? 'role' : 'everyone'}_hint`))}</span></div>
       ${can && target !== EVERYONE ? `<button type="button" class="btn-sm" data-do="remove">${t('channel_permissions.remove')}</button>` : ''}</div>
     ${admin ? `<p class="rm-note">👑 ${t('channel_permissions.administrator')}</p>` : can ? `<label class="rm-role-bar"><span>${t('channel_permissions.start_from')}</span><select id="cp-preset" class="rm-select">
-      ${now ? '' : `<option value="" selected>${t('channel_permissions.presets.custom')}</option>`}${this._cpPresets().map(name => `<option value="${name}"${name === now ? ' selected' : ''}>${esc(t(`channel_permissions.presets.${name}`))}</option>`).join('')}</select></label>`
+      ${now ? '' : `<option value="" selected>${t('channel_permissions.presets.custom')}</option>`}${this._cpPresets().map(name => `<option value="${name}"${name === now ? ' selected' : ''}>${esc(this._cpPresetName(name))}</option>`).join('')}</select></label>`
       : `<p class="rm-note">🔒 ${t(person?.id === this.user.id ? 'channel_permissions.self' : person ? 'channel_permissions.person_locked' : 'roles_window.role_locked')}</p>`}`;
+  // Found by the name it has elsewhere too.
+  const list = (perms) => perms.filter(p => !q || `${permName(p, kind)} ${permHint(p, kind)} ${permName(p)}`.toLowerCase().includes(q)).map(p => this._cpRowHtml(target, p, can)).join('');
+  const rest = list(idle);
   const rows = CHANNEL_GROUPS.map(({ key, perms }) => {
-    const found = perms.filter(p => !q || `${permName(p)} ${permHint(p)}`.toLowerCase().includes(q)).map(p => this._cpRowHtml(target, p, can)).join('');
-    return found && `<h4 class="rm-group">${t(`roles_window.sections.${key}`)}</h4>${forum && key === 'channel_basic' ? `<p class="rm-hint">${t('channel_permissions.forum_hint')}</p>` : ''}${found}`;
-  }).join('');
+    const found = list(perms.filter(p => !idle.includes(p)));
+    return found && `<h4 class="rm-group">${t(`roles_window.sections.${key}`)}</h4>${found}`;
+  }).join('') + (rest && `<details${idleOpen || q ? ' open' : ''}><summary class="rm-group">${t(`channel_permissions.${kind}.idle`)}</summary><p class="rm-hint">${t(`channel_permissions.${kind}.idle_hint`)}</p>${rest}</details>`);
   const find = esc(t('roles_window.search_permissions'));
   return `${head}<div class="rm-pinned"><input type="search" id="cp-find" class="settings-text-input rm-find" placeholder="${find}" aria-label="${find}" value="${esc(cp.find)}"></div>
     ${rows || `<p class="rm-hint">${t('roles_window.no_permission')}</p>`}`;
@@ -329,7 +343,7 @@ _cpRowHtml(target, perm, can) {
   const mine = cp.draft.has(keyOf(target, perm)) ? (cp.draft.get(keyOf(target, perm)) ? 'allow' : 'deny') : 'neutral', saved = cp.saved.get(keyOf(target, perm)) ?? null;
   // What counts is what shows. What was picked is kept for when the lock goes.
   const shown = lock ? (lock.on ? 'allow' : 'deny') : mine;
-  const note = lock ? t(lock.by === 'administrator' ? 'channel_permissions.locked_administrator' : lock.on ? 'channel_permissions.locked_on' : 'channel_permissions.locked_off', { permission: permName(lock.by) })
+  const note = lock ? t(lock.by === 'administrator' ? 'channel_permissions.locked_administrator' : lock.on ? 'channel_permissions.locked_on' : 'channel_permissions.locked_off', { permission: this._cpPermName(lock.by) })
     : mine === 'neutral' ? this._cpWhy(target, perm) : '';
   // Closing the channel to Everyone doesn't undo the rest of what they have.
   const still = target === EVERYONE && perm === 'see_channel' && shown === 'deny' ? t('channel_permissions.still_counts') : '';
@@ -340,15 +354,15 @@ _cpRowHtml(target, perm, can) {
     const off = !!lock || !hold || !(can || letIn);
     return `<button type="button" class="rm-${value}${shown === value ? ' is-on' : ''}" aria-pressed="${shown === value}" aria-label="${esc(label)}" title="${esc(label)}" data-do="set" data-v="${perm}:${value}" ${off ? 'disabled' : ''}>${sign}</button>`;
   };
-  return `<div class="rm-perm${lock ? ' is-off' : ''}" data-perm="${perm}"><div class="rm-perm-text"><b>${esc(permName(perm))}</b><span>${esc(permHint(perm))}</span>
+  return `<div class="rm-perm${lock ? ' is-off' : ''}" data-perm="${perm}"><div class="rm-perm-text"><b>${esc(this._cpPermName(perm))}</b><span>${esc(permHint(perm, cp.info.channel.kind))}</span>
       <em>${esc(note + kept + still)}${can && !hold ? ` 🔒 ${esc(t('channel_permissions.not_yours'))}` : ''}</em></div>
-    <div class="rm-tri" role="group" aria-label="${esc(permName(perm))}">${btn('deny', '✕', t('roles_window.deny'))}${btn('neutral', '/', t('roles_window.neutral'))}${btn('allow', '✓', t('roles_window.allow'))}</div></div>`;
+    <div class="rm-tri" role="group" aria-label="${esc(this._cpPermName(perm))}">${btn('deny', '✕', t('roles_window.deny'))}${btn('neutral', '/', t('roles_window.neutral'))}${btn('allow', '✓', t('roles_window.allow'))}</div></div>`;
 },
 
 _cpRenderSave() {
   const box = document.getElementById('cp-save'), cp = this._cp, list = this._cpChanges(), open = box.querySelector('details')?.open, dis = cp.saving ? 'disabled' : '', { parent } = cp.info;
   box.hidden = !list.length;
-  const say = (c) => t(`channel_permissions.changes.${c.allowed === null ? 'neutral' : c.allowed ? 'allow' : 'deny'}`, { name: this._cpName(c.target), permission: permName(c.permission) });
+  const say = (c) => t(`channel_permissions.changes.${c.allowed === null ? 'neutral' : c.allowed ? 'allow' : 'deny'}`, { name: this._cpName(c.target), permission: this._cpPermName(c.permission) });
   box.innerHTML = list.length ? `<details ${open ? 'open' : ''}><summary>${t(list.length === 1 ? 'roles_window.unsaved_one' : 'roles_window.unsaved', { count: list.length })}${parent?.synced ? `. ${this._escapeHtml(t('channel_permissions.will_disconnect', { parent: parent.name }))}` : ''}</summary><ul>${list.map(c => `<li>${this._escapeHtml(say(c))}</li>`).join('')}</ul></details>
     <button type="button" class="btn-sm" data-do="discard" ${dis}>${t('roles_window.discard')}</button><button type="button" class="btn-sm btn-accent" data-do="save" ${dis}>${t(cp.saving ? 'settings.admin.roles_saving' : 'roles_window.save')}</button>` : '';
 },

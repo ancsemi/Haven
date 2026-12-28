@@ -119,7 +119,7 @@ test('threads: posting in existing ones and starting new ones are separate, live
 test('in a forum a topic is a message and every reply goes into an existing thread', async () => {
   const forum = await make('ideas', { isForum: true });
   assert.equal(await say(A, forum, 'a topic'), undefined);
-  assert.ok((await set(A, forum, { permission: 'send_messages', allowed: false }, { permission: 'create_threads', allowed: false })).success);
+  assert.equal((await set(A, forum, { permission: 'send_messages', allowed: false }, { permission: 'create_threads', allowed: false })).channel?.kind, 'forum');
   assert.match(await say(P, forum, 'no topic'), /read-only/);
   assert.equal(await reply(P, lastId(forum), 'the first reply'), undefined);
 });

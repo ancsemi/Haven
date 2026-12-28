@@ -5534,7 +5534,57 @@
       "moderate": "Moderator",
       "manage": "Manager"
     },
-    "forum_hint": "In a forum, a new topic takes Send Messages, and every reply to one takes Post in Existing Threads.",
+    "forum": {
+      "names": {
+        "see_channel": "See Forum",
+        "send_messages": "Create Topics",
+        "post_in_threads": "Reply in Topics",
+        "view_history": "View Older Topics",
+        "edit_own_messages": "Edit Own Topics and Replies",
+        "delete_own_messages": "Delete Own Topics and Replies",
+        "delete_message": "Delete Any Topic or Reply",
+        "delete_lower_messages": "Delete Topics and Replies of People Below",
+        "move_messages": "Move Topics and Replies",
+        "pin_message": "Pin Topics and Replies",
+        "archive_messages": "Protect Topics and Replies"
+      },
+      "hints": {
+        "see_channel": "Find the forum in the list and open it.",
+        "send_messages": "Start a new topic.",
+        "post_in_threads": "Write in topics that are already there, also where Create Topics is off.",
+        "view_history": "Read topics from before they joined.",
+        "edit_own_messages": "Change their own topics and replies after posting, where they can still write.",
+        "delete_own_messages": "Delete their own topics and replies.",
+        "delete_message": "Delete anyone's topics and replies, edit or close any topic, and write in closed ones.",
+        "delete_lower_messages": "Delete topics and replies from people below them.",
+        "move_messages": "Move topics to another channel, and replies out of a topic.",
+        "pin_message": "Keep topics at the top, and pin replies.",
+        "archive_messages": "Keep topics and replies safe from deletion and cleanup."
+      },
+      "presets": {
+        "threads": "Read, and reply in topics",
+        "talk": "Can post"
+      },
+      "idle": "Not used in a forum",
+      "idle_hint": "Every reply in a forum goes by Reply in Topics. This only counts in sub-channels that sync with the forum."
+    },
+    "calendar": {
+      "names": {
+        "see_channel": "See Calendar",
+        "send_messages": "Create Events",
+        "delete_message": "Edit and Delete Any Event"
+      },
+      "hints": {
+        "see_channel": "Find the calendar in the list, see its events and say if they are going.",
+        "send_messages": "Add events, and change their own.",
+        "delete_message": "Change or delete anyone's events."
+      },
+      "presets": {
+        "talk": "Can create events"
+      },
+      "idle": "Not used in a calendar",
+      "idle_hint": "A calendar shows events, not messages. These only count in sub-channels that sync with the calendar."
+    },
     "now_yes": "Yes, {{why}}.",
     "now_no": "No, {{why}}.",
     "by": {

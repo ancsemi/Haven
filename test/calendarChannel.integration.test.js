@@ -40,6 +40,7 @@ test('calendar channels: events, answers, live updates and who may change what',
   assert.strictEqual(row.is_calendar, 1);
   assert.strictEqual(row.is_forum, 0);
   const code = row.code;
+  assert.strictEqual((await h.ask(A, 'get-channel-permissions', { channelId: row.id })).channel?.kind, 'calendar');
 
   const N = await h.connect(ana.token);
   const B = await h.connect(ben.token);

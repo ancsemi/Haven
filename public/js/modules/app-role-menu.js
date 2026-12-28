@@ -3,7 +3,7 @@
 // (role-draft.js) for Save. Everything hidden or locked here is only a
 // courtesy: the server checks each request by itself (socketHandlers/roles.js,
 // permExceptions.js). Dragging is in app-role-drag.js.
-import { PERM_GROUPS, ROLE_TEMPLATES, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8007';
+import { PERM_GROUPS, ROLE_TEMPLATES, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8010';
 import { copy, fromPanel, newRole, merge, changes } from './role-draft.js?v=4.34.8001';
 
 const SHOWN_MEMBERS = 100;

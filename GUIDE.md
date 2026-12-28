@@ -223,9 +223,9 @@ A post can have **co-hosts**. As its author, open **Edit post** and type a membe
 
 ### Calendar Channels 📅
 
-Turn any channel into a calendar from **Channel Functions → Calendar**, or tick **Calendar** when creating it. A calendar channel shows a month of events instead of messages, with the month's events listed under the grid. Anyone who can post in the channel adds an event with **Add event** or by clicking a day: give it a title, a start and end (or make it all day), and optionally a place, details and a color. Everyone who can read the channel opens an event to see who is coming and answers **Going**, **Maybe** or **Can't go**; press your answer again to take it back. Changes show up for everyone right away.
+Turn any channel into a calendar from **Channel Functions → Calendar**, or tick **Calendar** when creating it. A calendar channel shows a month of events instead of messages, with the month's events listed under the grid. Anyone with **Create Events** in the channel's permissions, which is everyone unless you change it, adds an event with **Add event** or by clicking a day: give it a title, a start and end (or make it all day), and optionally a place, details and a color. Everyone who can read the channel opens an event to see who is coming and answers **Going**, **Maybe** or **Can't go**; press your answer again to take it back. Changes show up for everyone right away.
 
-Times show in each member's own time zone. An all-day event is a date, so it lands on the same day for everyone. An event's creator can edit or delete it, and so can anyone with **Delete Any Message** in the channel. Make the calendar **Read Only** to keep event planning to the people and roles you let post there, while everyone else can still answer. A channel is a forum or a calendar, not both, and switching a calendar off keeps its events for when it is switched back on.
+Times show in each member's own time zone. An all-day event is a date, so it lands on the same day for everyone. An event's creator can edit or delete it, and so can anyone with **Edit and Delete Any Event** in the channel's permissions. Make the calendar **Read Only** to keep event planning to the people and roles you let post there, while everyone else can still answer. A channel is a forum or a calendar, not both, and switching a calendar off keeps its events for when it is switched back on.
 
 ### Creating Sub-Channels
 
@@ -276,11 +276,34 @@ If none of them says anything, seeing the channel and writing in it are allowed,
 
 **Read-only channels:** the **Read Only** switch denies writing for Everyone. To let a role write there anyway, set the same permissions to ✓ for it in that channel.
 
-**Threads:** **Post in Existing Threads** lets people reply in threads that are already there, even where **Send Messages** is off. **Create New Threads** lets them write the first reply under a message. In a forum, a new topic takes **Send Messages**, and every reply to one takes **Post in Existing Threads**.
+**Threads:** **Post in Existing Threads** lets people reply in threads that are already there, even where **Send Messages** is off. **Create New Threads** lets them write the first reply under a message.
 
 **Sub-channels** follow the channel above them, and the window says "Syncing permissions with #parent". Changing anything on the sub-channel disconnects it. It keeps what it had as a starting point, and later changes to the parent pass it by. **Sync** puts it back, and replaces its own permissions with the parent's. If you remove someone from a channel and they can still open a disconnected sub-channel, Haven tells you.
 
 Changing any of this takes **Manage Access** in the channel, and you can only change what you may do there yourself, for roles and people below you.
+
+### Forums and Calendars
+
+A forum has topics and a calendar has events instead of messages, so their **Permissions** window uses other names. These are the same permissions, and a role gives them under the name in the first column.
+
+| Permission | In a forum | In a calendar |
+|---|---|---|
+| **See Channel** | See Forum | See Calendar |
+| **Send Messages** | Create Topics | Create Events |
+| **Post in Existing Threads** | Reply in Topics | Not used |
+| **Create New Threads** | Not used | Not used |
+| **View Message History** | View Older Topics | Not used |
+| **Edit Own Messages** | Edit Own Topics and Replies | Not used |
+| **Delete Own Messages** | Delete Own Topics and Replies | Not used |
+| **Delete Any Message** | Delete Any Topic or Reply | Edit and Delete Any Event |
+| **Delete Messages of People Below** | Delete Topics and Replies of People Below | Not used |
+| **Move Messages** | Move Topics and Replies | Not used |
+| **Pin Messages** | Pin Topics and Replies | Not used |
+| **Protect Messages** | Protect Topics and Replies | Not used |
+
+What isn't used there is folded away at the bottom of the window, together with other permissions for messages in a calendar, such as **Upload Files**. It still counts in sub-channels that sync with the forum or calendar.
+
+People can always delete their own events, and change them while they have **Create Events**.
 
 ### Permissions That Need Another
 

@@ -220,3 +220,14 @@ test('every permission is listed, in the app\'s own words', async () => {
   const all = [...CHANNEL_ONLY, ...PERM_GROUPS.flatMap((g) => g.perms)];
   assert.deepEqual(table(part('Every Permission')), all.map((p) => [`**${names[p]}**`, hints[p], where(p)]));
 });
+
+test('forums and calendars go by the names in the app', async () => {
+  const { CHANNEL_KINDS } = await import('../public/js/modules/perm-catalog.js');
+  const { CHANNEL_PERMS } = require('../src/accessLists');
+  const own = JSON.parse(read('public/locales/en.json')).channel_permissions;
+  const called = (kind, p) => own[kind].names[p] || (CHANNEL_KINDS[kind].idle.includes(p) ? 'Not used' : names[p]);
+  const md = part('Forums and Calendars');
+  const listed = CHANNEL_PERMS.filter((p) => own.forum.names[p] || CHANNEL_KINDS.forum.idle.includes(p));
+  assert.deepEqual(table(md).sort(), listed.map((p) => [`**${names[p]}**`, called('forum', p), called('calendar', p)]).sort());
+  assert.ok(CHANNEL_KINDS.calendar.idle.includes(permOf['Upload Files']));
+});

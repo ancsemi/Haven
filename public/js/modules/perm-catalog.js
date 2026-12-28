@@ -25,6 +25,24 @@ export const CHANNEL_GROUPS = [
 ];
 export const CHANNEL_PERMS = CHANNEL_GROUPS.flatMap(g => g.perms);
 
+// A forum has topics and a calendar has events where other channels have
+// messages. named and presets go by a name of their own there
+// (channel_permissions.forum and .calendar in the locale files), idle ones
+// have nothing to do there. What a permission allows is the same everywhere.
+export const CHANNEL_KINDS = {
+  forum: {
+    named: ['see_channel', 'send_messages', 'post_in_threads', 'view_history', 'edit_own_messages', 'delete_own_messages', 'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages'],
+    presets: ['threads', 'talk'],
+    idle: ['create_threads'],
+  },
+  calendar: {
+    named: ['see_channel', 'send_messages', 'delete_message'],
+    presets: ['talk'],
+    idle: ['post_in_threads', 'create_threads', 'view_history', 'edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'use_ferry', 'skip_slow_mode',
+      'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages', 'manage_tags'],
+  },
+};
+
 // How they go together, the same as in src/permissionRules.js: worth nothing
 // without one of these, and coming along with a larger one.
 const POSTING = ['send_messages', 'post_in_threads'];
@@ -53,8 +71,10 @@ export function lockOf(perm, has, inChannel = false) {
   return null;
 }
 
-export const permName = (perm) => t(`permissions.${perm}`);
-export const permHint = (perm) => t(`permission_hints.${perm}`);
+// kind: what sort of channel it is about, when that is a forum or a calendar.
+const named = (perm, kind) => !!CHANNEL_KINDS[kind]?.named.includes(perm);
+export const permName = (perm, kind) => t(named(perm, kind) ? `channel_permissions.${kind}.names.${perm}` : `permissions.${perm}`);
+export const permHint = (perm, kind) => t(named(perm, kind) ? `channel_permissions.${kind}.hints.${perm}` : `permission_hints.${perm}`);
 
 const MEMBER = ['edit_own_messages', 'delete_own_messages', 'send_self_destruct', 'upload_files', 'use_voice', 'use_tts', 'view_history', 'view_channel_members'];
 

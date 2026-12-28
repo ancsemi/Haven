@@ -89,3 +89,38 @@ test('the settings show what the server answers', () => {
   }
   assert.ok(looked > 5000);
 });
+
+test('a forum and a calendar have names of their own, and fold away what they do not use', async () => {
+  const { CHANNEL_KINDS, CHANNEL_GROUPS } = await import('../public/js/modules/perm-catalog.js');
+  const texts = JSON.parse(fs.readFileSync(path.join(__dirname, '../public/locales/en.json'), 'utf8')).channel_permissions;
+  const draw = (kind, find = '') => Object.assign(Object.create(screen), {
+    _escapeHtml: String,
+    _cp: { info: { channel: { kind }, everyone: [], roles: [] }, draft: new Map(), saved: new Map(), people: new Map(), neutral: new Map(), added: [], mine: new Set(CHANNEL_PERMS), pick: 'everyone', find },
+  });
+  const rows = (html) => [...html.matchAll(/data-perm="(\w+)"/g)].map((m) => m[1]);
+  for (const kind of ['forum', 'calendar']) {
+    const { named, idle, presets } = CHANNEL_KINDS[kind], app = draw(kind);
+    for (const part of ['names', 'hints']) assert.deepEqual(Object.keys(texts[kind][part]).sort(), [...named].sort(), `${kind} ${part}`);
+    assert.deepEqual(Object.keys(texts[kind].presets).sort(), [...presets].sort());
+    assert.deepEqual([...named, ...idle].filter((p) => !CHANNEL_PERMS.includes(p)), []);
+    assert.deepEqual(named.filter((p) => idle.includes(p)), []);
+
+    const [used, folded] = app._cpMainHtml().split('<details');
+    assert.deepEqual(rows(folded).sort(), [...idle].sort());
+    assert.deepEqual([...rows(used), ...rows(folded)].sort(), [...CHANNEL_PERMS].sort(), 'every permission is still there');
+    assert.ok(used.includes(`<b>channel_permissions.${kind}.names.send_messages</b>`));
+    assert.ok(!folded.startsWith(' open') && app._cpMainHtml(true).includes('<details open'));
+    assert.deepEqual(rows(draw(kind, 'permissions.create_threads')._cpMainHtml()), ['create_threads']);
+    assert.deepEqual(rows(draw(kind, 'permissions.send_messages')._cpMainHtml()), ['send_messages'], 'found by its usual name');
+  }
+  const plain = draw(null)._cpMainHtml();
+  assert.deepEqual(rows(plain), CHANNEL_GROUPS.flatMap((g) => g.perms));
+  assert.ok(!plain.includes('<details') && plain.includes('<b>permissions.send_messages</b>'));
+  assert.ok(draw('forum')._cpPresets().includes('threads') && !draw('calendar')._cpPresets().includes('threads'));
+
+  // What the calendar asks about is never among what it does not use.
+  const calendar = fs.readFileSync(path.join(__dirname, '../src/socketHandlers/calendar.js'), 'utf8');
+  const asked = CHANNEL_PERMS.filter((p) => calendar.includes(`'${p}'`));
+  assert.deepEqual(asked.sort(), ['delete_message', 'send_messages']);
+  assert.deepEqual(asked.filter((p) => !CHANNEL_KINDS.calendar.named.includes(p)), []);
+});

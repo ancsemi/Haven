@@ -56,6 +56,7 @@ html.reduce-motion .rm-ghost.is-landing { transition: none; }
 .rm-jump button:hover { background: var(--bg-hover); color: var(--text-primary); }
 .rm-jump button.is-on { background: var(--accent); color: var(--accent-text); }
 .rm-group { margin: 20px 0 4px; font-size: 0.85rem; color: var(--text-primary); }
+summary.rm-group { font-weight: 700; cursor: pointer; }
 .rm-perm { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .rm-perm-text { flex: 1; min-width: 0; font-size: 0.85rem; }
 .rm-perm-text b { font-weight: 600; }
