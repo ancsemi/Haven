@@ -8,7 +8,7 @@ _setupVoiceCueSounds() {
   const n = this.notifications;
   const volume = document.getElementById('notif-cue-volume');
   if (volume) {
-    volume.value = Math.round(n.cueVolume * 100);
+    volume.value = Math.round((n.cueVolume ?? n.volume) * 100);
     volume.addEventListener('input', () => n.setCueVolume(volume.value / 100));
     // Let go of the slider to hear the new level.
     volume.addEventListener('change', () => n.play('mute', { preview: true }));

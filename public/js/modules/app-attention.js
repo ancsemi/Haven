@@ -7,7 +7,7 @@
 // Haven's page "showing" behind the lock screen, and then marked everything
 // read while it sat in a pocket, so the computer's notifications and unread
 // badges vanished before anyone saw them. On a phone it therefore also takes
-// a touch, scroll or key press in the last two minutes. Elsewhere the window
+// a touch or key press in the last two minutes. Elsewhere the window
 // has to have focus: one sitting behind another window is not being read.
 
 // How long a phone counts as looked at after its last touch.
@@ -54,7 +54,9 @@ _setupAttention() {
   };
   // Capture, so the time is set before any other handler of the same event
   // asks whether someone is looking.
-  for (const evt of ['pointerdown', 'touchstart', 'keydown', 'wheel', 'scroll']) {
+  // Not scroll: the feed scrolls by itself when a message arrives, and that
+  // would count as someone looking.
+  for (const evt of ['pointerdown', 'touchstart', 'keydown', 'wheel']) {
     document.addEventListener(evt, onInput, { capture: true, passive: true });
   }
   const changed = () => this._reportAttention();

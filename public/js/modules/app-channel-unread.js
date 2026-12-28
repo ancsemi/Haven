@@ -614,11 +614,21 @@ _resyncDesktopBadgeOnFocus() {
 // and on a click or key press. The new-message handler only clears them when
 // another message arrives, so without this the count stayed until someone
 // else posted. (#phantom-badge-on-focus-return)
+// The floating DM is read the same way as the open channel.
 _clearSeenUnread() {
-  const code = this.currentChannel;
-  if (!this._isActivelyViewing() || !code || !this._coupledToBottom || !this.unreadCounts?.[code]) return;
+  if (!this._isActivelyViewing()) return;
+  if (this.currentChannel && this._coupledToBottom) this._clearUnreadOf(this.currentChannel, this._newestMsgId);
+  const pip = this._activeDMPip && document.getElementById('dm-pip-messages');
+  if (pip && pip.scrollHeight - pip.scrollTop - pip.clientHeight <= 100) {
+    const shown = pip.querySelectorAll('[data-msg-id]');
+    this._clearUnreadOf(this._activeDMPip, Number(shown[shown.length - 1]?.dataset.msgId) || 0);
+  }
+},
+
+_clearUnreadOf(code, newestShown) {
+  if (!this.unreadCounts?.[code]) return;
   const ch = this.channels?.find(c => c.code === code);
-  const latestId = ch?.latestMessageId || this._newestMsgId;
+  const latestId = Math.max(ch?.latestMessageId || 0, newestShown || 0);
   this.unreadCounts[code] = 0;
   try { this._updateBadge?.(code); } catch (err) { console.warn('[Channels] _updateBadge failed', err); }
   try { this._updateDmSectionBadge?.(); } catch (err) { console.warn('[Channels] _updateDmSectionBadge failed', err); }

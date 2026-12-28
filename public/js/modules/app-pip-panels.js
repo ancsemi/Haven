@@ -505,6 +505,22 @@ _bindThreadAndDmPanels() {
   document.querySelectorAll('.pip-input-resizer').forEach(handle => this._bindInputResizer(handle));
 },
 
+// Ask the server for the DM with someone, starting it if there is none.
+_startDm(targetUserId) {
+  this._dmAskedFor = targetUserId;
+  this.socket.emit('start-dm', { targetUserId });
+},
+
+// The server answers with dm-opened, and sends the same to the other person
+// when the DM is new. Only what was asked for here may take over the view:
+// someone else writing to you opens the floating window at most.
+_dmOpenedByServer(data) {
+  const asked = !!data.dm_target && this._dmAskedFor === data.dm_target.id;
+  if (asked) this._dmAskedFor = null;
+  if (asked) this._openDmPreferred(data.code);
+  else this._openDMPiP(data.code);
+},
+
 // Open a DM the way the person chose in Settings > Chat: the full view when
 // "Open DMs in fullscreen" is on, otherwise the floating window. Every way
 // of opening a DM goes through here, not only a click in the sidebar (#6037).
