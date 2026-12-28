@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- Messages moved into the channel you have open show up right away. They only appeared after leaving the channel and coming back.
 - Settings > Desktop App shows Hide Menu Bar and Minimize to Tray as they are now when they were changed from the app's own menus.
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
 - In Settings, a page picked during a search keeps its list of sections after the search is cleared.

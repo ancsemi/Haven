@@ -6,7 +6,7 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.33.7934';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.33.7927';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.34.7002';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.34.7103';
 import UIBindMethods   from './modules/app-ui.js?v=4.33.7933';
 import ComposerMethods from './modules/app-composer.js?v=4.32.7704';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.27.24';
@@ -68,7 +68,7 @@ import StreamTileMethods from './modules/app-stream-tiles.js?v=4.27.56';
 import MusicMethods from './modules/app-music.js?v=4.27.17';
 import MusicFileMethods from './modules/app-music-file.js?v=4.27.49';
 import MusicKeyMethods from './modules/app-music-keys.js?v=4.24.19';
-import UtilityMethods  from './modules/app-utilities.js?v=4.33.7910';
+import UtilityMethods  from './modules/app-utilities.js?v=4.34.7103';
 import MessageContentMethods from './modules/app-message-content.js?v=4.33.7922';
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
