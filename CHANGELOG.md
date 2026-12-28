@@ -25,6 +25,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Fixed
 - Messages moved into the channel you have open show up right away. They only appeared after leaving the channel and coming back.
+- The new sign-in-again setting no longer signs out someone who changed their display name while connected.
+- Deleting your own account disconnects your other devices right away as well.
 - Settings > Desktop App shows Hide Menu Bar and Minimize to Tray as they are now when they were changed from the app's own menus.
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
 - In Settings, a page picked during a search keeps its list of sections after the search is cleared.
