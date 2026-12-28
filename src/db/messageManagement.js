@@ -81,7 +81,7 @@ function setProtection(db, messageId, archived) {
 function listPins(db, channelId, floor) {
   // Match the message history available in the PostgreSQL preview.
   const visible = db.kind === 'postgres'
-    ? 'AND m.channel_id = pm.channel_id AND m.thread_id IS NULL AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0'
+    ? 'AND m.channel_id = pm.channel_id AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0'
     : '';
   return db.prepare(`
     SELECT m.id, m.content, m.created_at, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar,

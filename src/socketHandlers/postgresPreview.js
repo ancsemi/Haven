@@ -29,6 +29,7 @@ const registerForumUnread = require('./forumUnread');
 const registerForumTopics = require('./forumTopics');
 const registerReadMarkers = require('./readMarkers');
 const registerPolls = require('./polls');
+const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
@@ -322,14 +323,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     on('get-thread-messages', data => threads.load(socket, data));
     on('send-thread-message', (data, callback) => threads.send(socket, data, callback));
     on('edit-message', data => messageActions.edit(socket, data));
-    on('add-reaction', data => messageActions.react(socket, data, true));
-    on('remove-reaction', data => messageActions.react(socket, data, false));
     on('delete-message', data => messageActions.remove(socket, data));
-    on('pin-message', data => messageActions.pin(socket, data, true));
-    on('unpin-message', data => messageActions.pin(socket, data, false));
-    on('archive-message', data => messageActions.protect(socket, data, true));
-    on('unarchive-message', data => messageActions.protect(socket, data, false));
-    on('get-pinned-messages', data => messageActions.getPins(socket, data));
+    registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges: messageActions.pending }, on);
     on('typing', async data => {
       const code = data?.code;
       if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return;
