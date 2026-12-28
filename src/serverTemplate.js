@@ -6,6 +6,8 @@ const { sanitizeText, VALID_ROLE_PERMS, ADMIN_ONLY_PERMS, CHANNEL_NAME_RE, roleM
 const { sniffImageType, stripImageBuffer } = require('./imageMetadata');
 const { isPortableEmoji, cleanEmojiName } = require('./builtinEmojis');
 const { generateUniqueChannelCode } = require('./channelRotation');
+const { transactionSteps } = require('./db/transactionSteps');
+const { insertChannel } = require('./db/channelStructure');
 const diskGuard = require('./diskGuard');
 const { STAGING_DIR } = require('./paths');
 const { MEMBER_PERMS, getAdminRoleId } = require('./roleDefaults');
@@ -157,7 +159,7 @@ async function exportTemplate(db, opts = {}) {
     const base = path.basename(m[2], path.extname(m[2])).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[-_]+/, '').slice(0, 48) || 'asset';
     return put(base, IMAGE_EXT[type], { kind, type, sha256: sha256(buf), data: buf.toString('base64') }, buf.length);
   };
-  const rows = new Map(db.prepare('SELECT key, value FROM server_settings').all().map((r) => [r.key, r.value]));
+  const rows = new Map((await db.prepare('SELECT key, value FROM server_settings').all()).map((r) => [r.key, r.value]));
   const settings = {};
   for (const key of Object.keys(SETTINGS)) {
     if (!rows.has(key) || key === 'permission_thresholds') continue;
@@ -165,7 +167,7 @@ async function exportTemplate(db, opts = {}) {
     v === null ? warnings.push(`Left out setting ${key}: its stored value is not valid`) : (settings[key] = v);
   }
   const skip = new Set(excludeChannels.map((n) => String(n).toLowerCase()));
-  const all = db.prepare('SELECT * FROM channels ORDER BY position, id').all().filter((r) => !r.is_dm && !r.is_group && !r.is_temp_voice && !(r.expires_at && r.auto_delete_mode !== 'clear'));
+  const all = (await db.prepare('SELECT * FROM channels ORDER BY position, id').all()).filter((r) => !r.is_dm && !r.is_group && !r.is_temp_voice && !(r.expires_at && r.auto_delete_mode !== 'clear'));
   const top = new Set(all.filter((r) => !r.parent_channel_id && !skip.has(r.name.toLowerCase())).map((r) => r.id));
   const listed = all.filter((r) => (r.parent_channel_id ? top.has(r.parent_channel_id) && !skip.has(r.name.toLowerCase()) : top.has(r.id)));
   const kept = new Set(cap(listed, LIMITS.channels, 'channels').map((r) => r.id));
@@ -179,11 +181,11 @@ async function exportTemplate(db, opts = {}) {
   }
   // The Admin role is the one whoever holds admin wears; another server has
   // its own, so it never travels in a template.
-  const adminRoleId = getAdminRoleId(db);
-  const roleRows = cap(db.prepare('SELECT * FROM roles ORDER BY level DESC, id').all().filter((r) => r.id !== adminRoleId), LIMITS.roles, 'roles');
+  const adminRoleId = await getAdminRoleId(db);
+  const roleRows = cap((await db.prepare('SELECT * FROM roles ORDER BY level DESC, id').all()).filter((r) => r.id !== adminRoleId), LIMITS.roles, 'roles');
   const roleNames = new Set();
   const roleMake = refMaker(), roleRef = new Map(roleRows.map((r) => [r.id, roleMake(r.name)]));
-  const perms = db.prepare('SELECT role_id, permission, allowed FROM role_permissions ORDER BY permission').all();
+  const perms = (await db.prepare('SELECT role_id, permission, allowed FROM role_permissions ORDER BY permission').all());
   const roles = await mapInOrder(roleRows, async (r) => {
     const allowed = perms.filter((p) => p.role_id === r.id && p.allowed && VALID_ROLE_PERMS.includes(p.permission)).map((p) => p.permission);
     const adminOnly = allowed.filter((p) => ADMIN_ONLY_PERMS.includes(p));
@@ -227,7 +229,7 @@ async function exportTemplate(db, opts = {}) {
     if (r.auto_delete_mode === 'clear' && r.auto_delete_interval_hours) o.autoDeleteHours = Math.min(720, Math.max(1, Math.round(Number(r.auto_delete_interval_hours) || 1)));
     return o;
   });
-  const roleChannelAccess = cap(db.prepare('SELECT * FROM role_channel_access').all().filter((a) => roleRef.has(a.role_id) && chRef.has(a.channel_id))
+  const roleChannelAccess = cap((await db.prepare('SELECT * FROM role_channel_access').all()).filter((a) => roleRef.has(a.role_id) && chRef.has(a.channel_id))
     .map((a) => ({ role: roleRef.get(a.role_id), channel: chRef.get(a.channel_id), grantOnPromote: !!a.grant_on_promote, revokeOnDemote: !!a.revoke_on_demote })), LIMITS.access, 'role channel access rows');
   // A menu's text is not exported: an import always posts the standard text
   // the menu's roles make.
@@ -237,17 +239,17 @@ async function exportTemplate(db, opts = {}) {
     return (Array.isArray(list) ? list : []).filter((x) => x && roleRef.has(x.roleId) && menuEmoji(x.emoji) && !seen.has(`r:${x.roleId}`) && !seen.has(`e:${x.emoji}`) && seen.add(`r:${x.roleId}`).add(`e:${x.emoji}`))
       .slice(0, 20).map((x) => ({ role: roleRef.get(x.roleId), emoji: x.emoji }));
   };
-  const roleMenus = cap(db.prepare('SELECT rm.channel_id, rm.title, rm.data FROM role_menus rm JOIN messages m ON m.id = rm.message_id ORDER BY rm.message_id').all()
+  const roleMenus = cap((await db.prepare('SELECT rm.channel_id, rm.title, rm.data FROM role_menus rm JOIN messages m ON m.id = rm.message_id ORDER BY rm.message_id').all())
     .filter((m) => chRef.has(m.channel_id)).map((m) => ({ channel: chRef.get(m.channel_id), title: fit(m.title, 120), roles: menuRoles((parse(m.data) || {}).roles) }))
     .filter((m) => m.roles.length), LIMITS.menus, 'role menus');
   const hookEvents = (v) => {
     const list = String(v || '*').split(',').map((e) => e.trim()).filter((e) => WEBHOOK_EVENTS.includes(e));
     return String(v || '*').trim() === '*' || !list.length ? '*' : [...new Set(list)].join(',');
   };
-  const webhooks = await mapInOrder(cap(db.prepare('SELECT channel_id, name, avatar_url, subscribed_events, can_moderate, can_use_voice FROM webhooks ORDER BY id').all().filter((w) => chRef.has(w.channel_id)), LIMITS.webhooks, 'webhooks'),
+  const webhooks = await mapInOrder(cap((await db.prepare('SELECT channel_id, name, avatar_url, subscribed_events, can_moderate, can_use_voice FROM webhooks ORDER BY id').all()).filter((w) => chRef.has(w.channel_id)), LIMITS.webhooks, 'webhooks'),
     async (w) => ({ channel: chRef.get(w.channel_id), name: tidy(w.name, 32, 'Webhook'), avatar: w.avatar_url ? await addAsset(w.avatar_url) : null, events: hookEvents(w.subscribed_events), canModerate: !!w.can_moderate, canUseVoice: !!w.can_use_voice }));
   const authors = Array.isArray(postAuthors) && postAuthors.length ? new Set(postAuthors) : null;
-  const postRows = posts === 'none' ? [] : db.prepare('SELECT m.channel_id, m.content, m.webhook_username, m.webhook_avatar FROM pinned_messages p JOIN messages m ON m.id = p.message_id WHERE m.is_webhook = 1 AND m.thread_id IS NULL ORDER BY m.id').all()
+  const postRows = posts === 'none' ? [] : (await db.prepare('SELECT m.channel_id, m.content, m.webhook_username, m.webhook_avatar FROM pinned_messages p JOIN messages m ON m.id = p.message_id WHERE m.is_webhook = 1 AND m.thread_id IS NULL ORDER BY m.id').all())
     .filter((m) => chRef.has(m.channel_id) && (!authors || authors.has(m.webhook_username)));
   const postText = async (m) => {
     // Text that only looks like an asset reference is dropped, so the import
@@ -260,13 +262,13 @@ async function exportTemplate(db, opts = {}) {
   const postList = (await mapInOrder(cap(postRows, LIMITS.posts, 'posts'),
     async (m) => ({ channel: chRef.get(m.channel_id), author: tidy(m.webhook_username, 32, 'Server'), avatar: m.webhook_avatar ? await addAsset(m.webhook_avatar) : null, pinned: true, content: await postText(m) })))
     .filter((p) => (p.content && p.content.length <= LIMITS.post) || (warnings.push(`Left out a post in #${chRows.find((c) => chRef.get(c.id) === p.channel).name}: ${p.content ? `longer than ${LIMITS.post} characters` : 'nothing left once cleaned up'}`), false));
-  const automodDomains = cap(db.prepare('SELECT domain, mode, include_subdomains, note FROM automod_domains ORDER BY domain').all(), LIMITS.domains, 'link rules')
+  const automodDomains = cap((await db.prepare('SELECT domain, mode, include_subdomains, note FROM automod_domains ORDER BY domain').all()), LIMITS.domains, 'link rules')
     .map((d) => ({ domain: typeof d.domain === 'string' && d.domain.length <= 253 ? normalizeHost(d.domain.trim()) : '', mode: d.mode === 'deny' ? 'deny' : 'allow', includeSubdomains: d.include_subdomains !== 0, note: fit(d.note, 200) }))
     .filter((d) => (d.domain.includes('.') && /^[a-z0-9.-]+$/.test(d.domain)) || (warnings.push(`Left out the link rule for ${d.domain || 'an empty domain'}: it is not a plain domain name`), false));
   const libraryName = (v, max) => String(v || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '').slice(0, max);
-  const emojis = (await mapInOrder(cap(db.prepare('SELECT name, filename FROM custom_emojis ORDER BY name').all().filter((e) => cleanEmojiName(e.name)), LIMITS.emojis, 'custom emojis'),
+  const emojis = (await mapInOrder(cap((await db.prepare('SELECT name, filename FROM custom_emojis ORDER BY name').all()).filter((e) => cleanEmojiName(e.name)), LIMITS.emojis, 'custom emojis'),
     async (e) => ({ name: cleanEmojiName(e.name).toLowerCase(), asset: await addAsset(`/uploads/${e.filename}`) }))).filter((e) => e.asset);
-  const stickers = (await mapInOrder(cap(db.prepare("SELECT name, pack_name, filename FROM stickers WHERE NOT (uploaded_by IS NULL AND filename LIKE 'starter-%') ORDER BY pack_name, name").all().filter((s) => libraryName(s.name, 40)), LIMITS.stickers, 'stickers'),
+  const stickers = (await mapInOrder(cap((await db.prepare("SELECT name, pack_name, filename FROM stickers WHERE NOT (uploaded_by IS NULL AND filename LIKE 'starter-%') ORDER BY pack_name, name").all()).filter((s) => libraryName(s.name, 40)), LIMITS.stickers, 'stickers'),
     async (s) => ({ name: libraryName(s.name, 40), pack: tidy(s.pack_name, 40, 'General'), asset: await addAsset(`/uploads/stickers/${s.filename}`, 'sticker') }))).filter((s) => s.asset);
   const ids = (list) => (Array.isArray(list) ? list.map((id) => chRef.get(Number(id))).filter(Boolean) : null);
   const creator = rows.get('channel_creator_role');
@@ -489,10 +491,12 @@ async function applyTemplate(db, tpl, opts = {}) {
   const warn = (msg) => { if (!r.warnings.includes(msg)) r.warnings.push(msg); };
   // Emojis and stickers keep to this server's own size limits, as an upload
   // would, and only images something in the template uses are copied.
-  const kb = (key, dflt) => parseInt(db.prepare('SELECT value FROM server_settings WHERE key = ?').get(key)?.value, 10) || dflt;
-  const fits = (list, key, dflt, what) => list.filter((x) => tpl.assets[x.asset].buf.length <= kb(key, dflt) * 1024
-    || (warn(`The ${what} ${x.name} was left out: it is larger than this server's ${kb(key, dflt)} KB limit`), false));
-  const emojis = fits(tpl.emojis, 'max_emoji_kb', 256, 'emoji'), stickers = fits(tpl.stickers, 'max_sticker_kb', 1024, 'sticker');
+  const fits = async (list, key, dflt, what) => {
+    const kb = parseInt((await db.prepare('SELECT value FROM server_settings WHERE key = ?').get(key))?.value, 10) || dflt;
+    return list.filter((x) => tpl.assets[x.asset].buf.length <= kb * 1024
+      || (warn(`The ${what} ${x.name} was left out: it is larger than this server's ${kb} KB limit`), false));
+  };
+  const emojis = await fits(tpl.emojis, 'max_emoji_kb', 256, 'emoji'), stickers = await fits(tpl.stickers, 'max_sticker_kb', 1024, 'sticker');
   const used = new Set([
     tpl.server.icon, tpl.server.banner, ...tpl.roles.map((x) => x.icon), ...tpl.webhooks.map((x) => x.avatar), ...tpl.posts.map((x) => x.avatar),
     ...tpl.posts.flatMap((x) => [...x.content.matchAll(ASSET_TOKEN_RE)].map((m) => m[1])), ...emojis.map((x) => x.asset), ...stickers.map((x) => x.asset),
@@ -522,33 +526,46 @@ async function applyTemplate(db, tpl, opts = {}) {
     if (!dryRun) throw Object.assign(new Error('The server is low on disk space, so the template was not imported. Free some space and try again.'), { code: 'TEMPLATE_DISK_FULL' });
     warn('The server is low on disk space, so importing this template would be refused');
   }
-  const run = () => {
+  // The changes themselves, as steps for either database.
+  const steps = function* (db) {
+    // What is there now decides what is added, so on PostgreSQL nobody else
+    // changes these tables until this is done. Reading them stays possible.
+    if (db.kind === 'postgres') {
+      yield db.exec('LOCK TABLE roles, role_permissions, role_menus, channels, server_settings, webhooks IN SHARE ROW EXCLUSIVE MODE');
+    }
+    // What to do about a row that is there already.
+    const clash = (key, ...cols) => (replace ? `ON CONFLICT(${key}) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}` : `ON CONFLICT(${key}) DO NOTHING`);
     const now = Date.now();
     const roleId = new Map(), chId = new Map(), touched = new Set();
-    const existingRoles = db.prepare('SELECT id, name FROM roles').all();
+    const existingRoles = yield db.prepare('SELECT id, name FROM roles').all();
     const roleByName = new Map(existingRoles.map((x) => [x.name.toLowerCase(), x.id]));
-    const insPerm = db.prepare('INSERT OR REPLACE INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, ?)');
-    const setPerms = (id, role) => { db.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(id); if (role.level > 0) { role.permissions.forEach((p) => insPerm.run(id, p, 1)); role.denied.forEach((p) => insPerm.run(id, p, 0)); } };
-    let autoRole = db.prepare('SELECT id FROM roles WHERE auto_assign = 1').get()?.id || null;
+    const insPerm = db.prepare('INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, ?, ?) ON CONFLICT(role_id, permission) DO UPDATE SET allowed = excluded.allowed');
+    const setPerms = function* (id, role) {
+      yield db.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(id);
+      if (role.level <= 0) return;
+      for (const p of role.permissions) yield insPerm.run(id, p, 1);
+      for (const p of role.denied) yield insPerm.run(id, p, 0);
+    };
+    let autoRole = (yield db.prepare('SELECT id FROM roles WHERE auto_assign = 1').get())?.id || null;
     // Roles people get without an admin choosing them (every new member, a
     // role menu, everyone who joins a channel) may only carry what the stock
     // Member role has, sit below every level threshold and leave the upload
     // cap alone, so a template cannot hand power to anyone who clicks.
     const levels = (raw) => { try { const o = JSON.parse(raw || '{}'); return isObj(o) ? Object.values(o).filter(Number.isInteger) : []; } catch { return []; } };
-    const lowest = Math.min(...levels(db.prepare("SELECT value FROM server_settings WHERE key = 'permission_thresholds'").get()?.value), ...levels(tpl.server.settings.permission_thresholds));
+    const lowest = Math.min(...levels((yield db.prepare("SELECT value FROM server_settings WHERE key = 'permission_thresholds'").get())?.value), ...levels(tpl.server.settings.permission_thresholds));
     const powerful = (level, perms, maxUploadMb) => level >= lowest || !!maxUploadMb || (level > 0 && perms.some((p) => !MEMBER_PERMS.includes(p)));
-    const powerfulRole = (id) => {
-      const row = db.prepare('SELECT level, max_upload_mb FROM roles WHERE id = ?').get(id);
-      return !row || powerful(row.level, db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1').all(id).map((x) => x.permission), row.max_upload_mb);
+    const powerfulRole = function* (id) {
+      const row = yield db.prepare('SELECT level, max_upload_mb FROM roles WHERE id = ?').get(id);
+      return !row || powerful(row.level, (yield db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1').all(id)).map((x) => x.permission), row.max_upload_mb);
     };
     const handedOut = new Set([
-      ...db.prepare('SELECT id FROM roles WHERE auto_assign = 1').all().map((x) => x.id),
-      ...db.prepare('SELECT default_role_id AS id FROM channels WHERE default_role_id IS NOT NULL').all().map((x) => x.id),
+      ...(yield db.prepare('SELECT id FROM roles WHERE auto_assign = 1').all()).map((x) => x.id),
+      ...(yield db.prepare('SELECT default_role_id AS id FROM channels WHERE default_role_id IS NOT NULL').all()).map((x) => x.id),
     ]);
-    for (const row of db.prepare('SELECT data FROM role_menus').all()) {
+    for (const row of yield db.prepare('SELECT data FROM role_menus').all()) {
       try { (JSON.parse(row.data).roles || []).forEach((e) => handedOut.add(e.roleId)); } catch { /* a malformed menu offers no roles */ }
     }
-    const adminRole = getAdminRoleId(db);
+    const adminRole = yield getAdminRoleId(db);
     for (const role of tpl.roles) {
       const found = roleByName.get(role.name.toLowerCase());
       if (found && found === adminRole) {
@@ -568,11 +585,11 @@ async function applyTemplate(db, tpl, opts = {}) {
       const auto = role.autoAssign && !tooMuch && (replace || !autoRole || autoRole === found);
       if (role.autoAssign && tooMuch) warn(`${role.name} was not made the role new members get, because it carries more than the Member role has`);
       else if (role.autoAssign && !auto) warn(`${role.name} was not made the role new members get, because this server already has one`);
-      if (auto) db.prepare('UPDATE roles SET auto_assign = 0 WHERE auto_assign = 1').run();
+      if (auto) yield db.prepare('UPDATE roles SET auto_assign = 0 WHERE auto_assign = 1').run();
       const vals = [role.level, role.scope, role.color, auto ? 1 : 0, role.linkChannelAccess ? 1 : 0, url(role.icon), role.maxUploadMb];
-      const id = found || db.prepare('INSERT INTO roles (name, level, scope, color, auto_assign, link_channel_access, icon, max_upload_mb) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(role.name, ...vals).lastInsertRowid;
-      if (found) db.prepare('UPDATE roles SET name = ?, level = ?, scope = ?, color = ?, auto_assign = ?, link_channel_access = ?, icon = ?, max_upload_mb = ? WHERE id = ?').run(role.name, ...vals, found);
-      setPerms(id, role);
+      const id = found || (yield db.prepare('INSERT INTO roles (name, level, scope, color, auto_assign, link_channel_access, icon, max_upload_mb) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id').get(role.name, ...vals)).id;
+      if (found) yield db.prepare('UPDATE roles SET name = ?, level = ?, scope = ?, color = ?, auto_assign = ?, link_channel_access = ?, icon = ?, max_upload_mb = ? WHERE id = ?').run(role.name, ...vals, found);
+      yield* setPerms(id, role);
       r.rolePermissions[role.name] = { id, level: role.level, permissions: role.level > 0 ? role.permissions : [], denied: role.level > 0 ? role.denied : [] };
       roleId.set(role.ref, id);
       (found ? r.updated : r.created).roles.push(role.name);
@@ -580,12 +597,13 @@ async function applyTemplate(db, tpl, opts = {}) {
     }
     const tplRoles = new Set(tpl.roles.map((x) => x.name.toLowerCase()));
     r.extra.roles = existingRoles.filter((x) => !tplRoles.has(x.name.toLowerCase())).map((x) => x.name);
-    const existing = db.prepare('SELECT id, name, parent_channel_id, position, show_welcome FROM channels WHERE is_dm = 0 ORDER BY position, id').all();
+    const existing = yield db.prepare('SELECT id, name, parent_channel_id, position, show_welcome FROM channels WHERE is_dm = 0 ORDER BY position, id').all();
     const hadWelcome = existing.find((x) => x.show_welcome);
     const matched = new Set();
-    const users = joinMembers ? db.prepare('SELECT id FROM users').all() : [];
-    const addMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-    const newCode = () => generateUniqueChannelCode(db, () => crypto.randomBytes(4).toString('hex'));
+    const addMember = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
+    const addEveryone = db.prepare('INSERT INTO channel_members (channel_id, user_id) SELECT ?, id FROM users WHERE true ON CONFLICT DO NOTHING');
+    const randomCode = () => crypto.randomBytes(4).toString('hex');
+    const newCode = db.kind === 'postgres' ? randomCode : () => generateUniqueChannelCode(db, randomCode);
     let pos = existing.reduce((m, x) => Math.max(m, x.position || 0), 0);
     const order = new Map(tpl.channels.map((ch, i) => [ch.ref, i + 1]));
     for (const ch of [...tpl.channels.filter((x) => !x.parent), ...tpl.channels.filter((x) => x.parent)]) {
@@ -593,38 +611,38 @@ async function applyTemplate(db, tpl, opts = {}) {
       const found = existing.find((x) => !matched.has(x.id) && x.name.toLowerCase() === ch.name.toLowerCase() && (x.parent_channel_id || null) === parentId);
       if (found) matched.add(found.id);
       if (found && !replace) { chId.set(ch.ref, found.id); r.existing.channels.push(ch.name); continue; }
-      const id = found ? found.id : db.prepare('INSERT INTO channels (name, code, created_by) VALUES (?, ?, ?)').run(ch.name, newCode(), actorId).lastInsertRowid;
+      const id = found ? found.id : (yield* insertChannel(db, { name: ch.name, created_by: actorId }, newCode)).id;
       chId.set(ch.ref, id);
       touched.add(ch.ref);
       (found ? r.updated : r.created).channels.push(ch.name);
-      if (!found && actorId) addMember.run(id, actorId);
-      if (!found && !ch.private && !ch.roleGate) users.forEach((u) => addMember.run(id, u.id));
+      if (!found && actorId) yield addMember.run(id, actorId);
+      if (!found && joinMembers && !ch.private && !ch.roleGate) yield addEveryone.run(id);
       const cols = {
         name: ch.name, category: ch.category, parent_channel_id: parentId, topic: ch.topic, position: replace ? order.get(ch.ref) : ++pos,
         role_gate: ch.roleGate && ch.roleGate.roles.length ? JSON.stringify({ mode: ch.roleGate.mode, roles: ch.roleGate.roles.map((x) => roleId.get(x)) }) : null,
-        default_role_id: ch.defaultRole && !powerfulRole(roleId.get(ch.defaultRole)) ? roleId.get(ch.defaultRole) : null, forum_tags: ch.forumTags && ch.forumTags.length ? JSON.stringify(ch.forumTags) : null,
+        default_role_id: ch.defaultRole && !(yield* powerfulRole(roleId.get(ch.defaultRole))) ? roleId.get(ch.defaultRole) : null, forum_tags: ch.forumTags && ch.forumTags.length ? JSON.stringify(ch.forumTags) : null,
         forum_layout: ch.forumLayout ? JSON.stringify({ ...ch.forumLayout, at: now }) : null, auto_delete_interval_hours: ch.autoDeleteMode === 'clear' ? ch.autoDeleteHours : null,
         expires_at: ch.autoDeleteMode === 'clear' && ch.autoDeleteHours ? new Date(now + ch.autoDeleteHours * 3600000).toISOString() : null,
       };
       for (const [k, col, kind] of CHANNEL_FIELDS) cols[col] = kind === 'flag' ? (ch[k] ? 1 : 0) : ch[k];
       if (ch.defaultRole && !cols.default_role_id) warn(`#${ch.name} does not give everyone who joins the ${tpl.roles.find((x) => x.ref === ch.defaultRole).name} role, because it carries more than the Member role has`);
       if (ch.welcome && !replace && hadWelcome) cols.show_welcome = 0, warn(`#${ch.name} was not made the welcome channel, because this server already has one`);
-      db.prepare(`UPDATE channels SET ${Object.keys(cols).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(cols), id);
+      yield db.prepare(`UPDATE channels SET ${Object.keys(cols).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(cols), id);
     }
     const extra = existing.filter((x) => !matched.has(x.id));
     r.extra.channels = extra.map((x) => x.name);
-    if (replace) extra.forEach((x, i) => db.prepare('UPDATE channels SET position = ? WHERE id = ?').run(tpl.channels.length + i + 1, x.id));
+    if (replace) for (const [i, x] of extra.entries()) yield db.prepare('UPDATE channels SET position = ? WHERE id = ?').run(tpl.channels.length + i + 1, x.id);
     const welcome = tpl.channels.find((ch) => ch.welcome && touched.has(ch.ref));
-    if (welcome && replace) db.prepare('UPDATE channels SET show_welcome = 0 WHERE is_dm = 0 AND id != ?').run(chId.get(welcome.ref));
-    for (const ch of tpl.channels) if (ch.afkChannel && touched.has(ch.ref)) db.prepare('UPDATE channels SET afk_sub_code = (SELECT code FROM channels WHERE id = ?) WHERE id = ?').run(chId.get(ch.afkChannel), chId.get(ch.ref));
-    for (const ch of tpl.channels) if (!ch.afkChannel && ch.afkDisconnect && touched.has(ch.ref)) db.prepare("UPDATE channels SET afk_sub_code = '__leave__' WHERE id = ?").run(chId.get(ch.ref));
-    const access = db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO role_channel_access (role_id, channel_id, grant_on_promote, revoke_on_demote) VALUES (?, ?, ?, ?)`);
-    for (const a of tpl.roleChannelAccess) r.counts.access += access.run(roleId.get(a.role), chId.get(a.channel), a.grantOnPromote ? 1 : 0, a.revokeOnDemote ? 1 : 0).changes;
-    const cur = new Map(db.prepare('SELECT key, value FROM server_settings').all().map((x) => [x.key, x.value]));
-    const set = (key, value, force = false) => {
+    if (welcome && replace) yield db.prepare('UPDATE channels SET show_welcome = 0 WHERE is_dm = 0 AND id != ?').run(chId.get(welcome.ref));
+    for (const ch of tpl.channels) if (ch.afkChannel && touched.has(ch.ref)) yield db.prepare('UPDATE channels SET afk_sub_code = (SELECT code FROM channels WHERE id = ?) WHERE id = ?').run(chId.get(ch.afkChannel), chId.get(ch.ref));
+    for (const ch of tpl.channels) if (!ch.afkChannel && ch.afkDisconnect && touched.has(ch.ref)) yield db.prepare("UPDATE channels SET afk_sub_code = '__leave__' WHERE id = ?").run(chId.get(ch.ref));
+    const access = db.prepare(`INSERT INTO role_channel_access (role_id, channel_id, grant_on_promote, revoke_on_demote) VALUES (?, ?, ?, ?) ${clash('role_id, channel_id', 'grant_on_promote', 'revoke_on_demote')}`);
+    for (const a of tpl.roleChannelAccess) r.counts.access += (yield access.run(roleId.get(a.role), chId.get(a.channel), a.grantOnPromote ? 1 : 0, a.revokeOnDemote ? 1 : 0)).changes;
+    const cur = new Map((yield db.prepare('SELECT key, value FROM server_settings').all()).map((x) => [x.key, x.value]));
+    const set = function* (key, value, force = false) {
       if (value === null || value === undefined || cur.get(key) === value) return;
       if (!replace && !force && cur.has(key) && cur.get(key) !== '') return r.existing.settings.push(key);
-      db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run(key, value);
+      yield db.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
       cur.set(key, value);
       r.updated.settings.push(key);
       r.changedSettings[key] = value;
@@ -635,7 +653,7 @@ async function applyTemplate(db, tpl, opts = {}) {
     try { curCats = JSON.parse(cur.get('channel_cat_order') || '[]'); } catch { curCats = []; }
     if (!Array.isArray(curCats)) curCats = [];
     delete s.channel_cat_order;
-    if (tplCats.length) set('channel_cat_order', JSON.stringify(replace ? [...tplCats, ...curCats.filter((x) => !tplCats.includes(x))] : [...curCats, ...tplCats.filter((x) => !curCats.includes(x))]), true);
+    if (tplCats.length) yield* set('channel_cat_order', JSON.stringify(replace ? [...tplCats, ...curCats.filter((x) => !tplCats.includes(x))] : [...curCats, ...tplCats.filter((x) => !curCats.includes(x))]), true);
     if (s.published_themes) {
       const want = JSON.parse(s.published_themes);
       want.filter((f) => !themes.has(f)).forEach((f) => warn(`Theme ${f} is not installed on this server, so it was not published`));
@@ -647,56 +665,62 @@ async function applyTemplate(db, tpl, opts = {}) {
     else if (dflt && (replace || !cur.get('default_theme'))) {
       let published = [];
       try { published = JSON.parse(cur.get('published_themes') || '[]'); } catch { published = []; }
-      if (Array.isArray(published) && !published.includes(dflt)) set('published_themes', JSON.stringify([...published, dflt]), true);
+      if (Array.isArray(published) && !published.includes(dflt)) yield* set('published_themes', JSON.stringify([...published, dflt]), true);
     }
     // Turned into ticks on the template's roles (thresholdsToTicks).
     delete s.permission_thresholds;
-    for (const [key, value] of Object.entries(s)) set(key, value);
-    set('server_icon', url(tpl.server.icon));
-    set('server_banner', url(tpl.server.banner));
-    if (tpl.server.defaultJoinChannels) set('default_join_channels', JSON.stringify(tpl.server.defaultJoinChannels.map((x) => chId.get(x))));
-    if (tpl.server.guestChannels) set('guest_channels', tpl.server.guestChannels.map((x) => chId.get(x)).join(','));
-    if (tpl.server.auditEventsChannel) set('audit_events_channel', db.prepare('SELECT code FROM channels WHERE id = ?').get(chId.get(tpl.server.auditEventsChannel)).code);
-    if (tpl.server.channelCreatorRole) set('channel_creator_role', ['default', 'none'].includes(tpl.server.channelCreatorRole) ? tpl.server.channelCreatorRole : String(roleId.get(tpl.server.channelCreatorRole)));
+    for (const [key, value] of Object.entries(s)) yield* set(key, value);
+    yield* set('server_icon', url(tpl.server.icon));
+    yield* set('server_banner', url(tpl.server.banner));
+    if (tpl.server.defaultJoinChannels) yield* set('default_join_channels', JSON.stringify(tpl.server.defaultJoinChannels.map((x) => chId.get(x))));
+    if (tpl.server.guestChannels) yield* set('guest_channels', tpl.server.guestChannels.map((x) => chId.get(x)).join(','));
+    if (tpl.server.auditEventsChannel) yield* set('audit_events_channel', (yield db.prepare('SELECT code FROM channels WHERE id = ?').get(chId.get(tpl.server.auditEventsChannel))).code);
+    if (tpl.server.channelCreatorRole) yield* set('channel_creator_role', ['default', 'none'].includes(tpl.server.channelCreatorRole) ? tpl.server.channelCreatorRole : String(roleId.get(tpl.server.channelCreatorRole)));
     const withAsset = (text) => text.replace(ASSET_TOKEN_RE, (_, name) => url(name) || '');
     if (withPosts) {
       const has = db.prepare('SELECT 1 FROM messages WHERE channel_id = ? AND content = ? LIMIT 1');
-      const ins = db.prepare('INSERT INTO messages (channel_id, user_id, content, is_webhook, webhook_username, webhook_avatar) VALUES (?, NULL, ?, 1, ?, ?)');
-      const pin = db.prepare('INSERT OR IGNORE INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)');
+      const ins = db.prepare('INSERT INTO messages (channel_id, user_id, content, is_webhook, webhook_username, webhook_avatar) VALUES (?, NULL, ?, 1, ?, ?) RETURNING id');
+      const pin = db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
       for (const p of tpl.posts) {
         const cid = chId.get(p.channel), content = withAsset(p.content);
-        if (has.get(cid, content)) continue;
-        const mid = ins.run(cid, content, p.author, url(p.avatar)).lastInsertRowid;
+        if (yield has.get(cid, content)) continue;
+        const { id: mid } = yield ins.get(cid, content, p.author, url(p.avatar));
         r.counts.posts++;
-        if (p.pinned) actorId ? pin.run(mid, cid, actorId) : warn('Posts were added but not pinned, because no admin account was given to pin them as');
+        if (p.pinned && actorId) yield pin.run(mid, cid, actorId);
+        else if (p.pinned) warn('Posts were added but not pinned, because no admin account was given to pin them as');
       }
       if (tpl.roleMenus.length && !actorId) warn('Role menus were not posted, because no admin account was given to post them as');
       for (const m of actorId ? tpl.roleMenus : []) {
-        const cid = chId.get(m.channel), entries = m.roles.map((x) => ({ roleId: roleId.get(x.role), emoji: x.emoji, name: db.prepare('SELECT name FROM roles WHERE id = ?').get(roleId.get(x.role)).name }))
-          .filter((e) => !powerfulRole(e.roleId) || (warn(`${e.name} was left off a role menu, because anyone could pick it and it carries more than the Member role has`), false));
+        const cid = chId.get(m.channel), entries = [];
+        for (const x of m.roles) {
+          const entry = { roleId: roleId.get(x.role), emoji: x.emoji };
+          entry.name = (yield db.prepare('SELECT name FROM roles WHERE id = ?').get(entry.roleId)).name;
+          if (yield* powerfulRole(entry.roleId)) warn(`${entry.name} was left off a role menu, because anyone could pick it and it carries more than the Member role has`);
+          else entries.push(entry);
+        }
         if (!entries.length) continue;
         const key = JSON.stringify(entries.map((e) => e.roleId).sort());
-        const same = db.prepare('SELECT data FROM role_menus WHERE channel_id = ?').all(cid).some((row) => { try { return JSON.stringify((JSON.parse(row.data).roles || []).map((e) => e.roleId).sort()) === key; } catch { return false; } });
+        const same = (yield db.prepare('SELECT data FROM role_menus WHERE channel_id = ?').all(cid)).some((row) => { try { return JSON.stringify((JSON.parse(row.data).roles || []).map((e) => e.roleId).sort()) === key; } catch { return false; } });
         if (same) continue;
-        const mid = db.prepare('INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, ?)').run(cid, actorId, roleMenuContent(m.title, entries)).lastInsertRowid;
-        db.prepare('INSERT INTO role_menus (message_id, channel_id, created_by, title, data) VALUES (?, ?, ?, ?, ?)').run(mid, cid, actorId, m.title, JSON.stringify({ roles: entries.map((e) => ({ roleId: e.roleId, emoji: e.emoji })) }));
-        entries.forEach((e) => db.prepare('INSERT OR IGNORE INTO reactions (message_id, user_id, emoji) VALUES (?, ?, ?)').run(mid, actorId, e.emoji));
+        const { id: mid } = yield db.prepare('INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, ?) RETURNING id').get(cid, actorId, roleMenuContent(m.title, entries));
+        yield db.prepare('INSERT INTO role_menus (message_id, channel_id, created_by, title, data) VALUES (?, ?, ?, ?, ?)').run(mid, cid, actorId, m.title, JSON.stringify({ roles: entries.map((e) => ({ roleId: e.roleId, emoji: e.emoji })) }));
+        for (const e of entries) yield db.prepare('INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(mid, actorId, e.emoji);
         r.counts.roleMenus++;
       }
     }
     for (const w of withWebhooks ? tpl.webhooks : []) {
       const cid = chId.get(w.channel);
-      if (db.prepare('SELECT 1 FROM webhooks WHERE channel_id = ? AND name = ?').get(cid, w.name)) continue;
-      db.prepare('INSERT INTO webhooks (channel_id, name, token, avatar_url, created_by, subscribed_events, can_moderate, can_use_voice) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      if (yield db.prepare('SELECT 1 FROM webhooks WHERE channel_id = ? AND name = ?').get(cid, w.name)) continue;
+      yield db.prepare('INSERT INTO webhooks (channel_id, name, token, avatar_url, created_by, subscribed_events, can_moderate, can_use_voice) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .run(cid, w.name, crypto.randomBytes(32).toString('hex'), url(w.avatar), actorId, w.events, w.canModerate ? 1 : 0, w.canUseVoice ? 1 : 0);
       r.created.webhooks.push(`${w.name} (#${tpl.channels.find((ch) => ch.ref === w.channel).name})`);
     }
-    const dom = db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO automod_domains (domain, mode, include_subdomains, note, added_by) VALUES (?, ?, ?, ?, ?)`);
-    for (const d of tpl.automodDomains) r.counts.domains += dom.run(d.domain, d.mode, d.includeSubdomains ? 1 : 0, d.note, actorId).changes;
-    const emo = db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO custom_emojis (name, filename, uploaded_by) VALUES (?, ?, ?)`);
-    for (const e of emojis) if (emo.run(e.name, urls[e.asset].file, actorId).changes) r.created.emojis.push(e.name);
-    const stk = db.prepare(`INSERT OR ${replace ? 'REPLACE' : 'IGNORE'} INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, ?)`);
-    for (const st of stickers) if (stk.run(st.name, st.pack, urls[st.asset].file, actorId).changes) r.created.stickers.push(st.name);
+    const dom = db.prepare(`INSERT INTO automod_domains (domain, mode, include_subdomains, note, added_by) VALUES (?, ?, ?, ?, ?) ${clash('domain', 'mode', 'include_subdomains', 'note', 'added_by')}`);
+    for (const d of tpl.automodDomains) r.counts.domains += (yield dom.run(d.domain, d.mode, d.includeSubdomains ? 1 : 0, d.note, actorId)).changes;
+    const emo = db.prepare(`INSERT INTO custom_emojis (name, filename, uploaded_by) VALUES (?, ?, ?) ${clash('name', 'filename', 'uploaded_by')}`);
+    for (const e of emojis) if ((yield emo.run(e.name, urls[e.asset].file, actorId)).changes) r.created.emojis.push(e.name);
+    const stk = db.prepare(`INSERT INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, ?) ${clash('name', 'pack_name', 'filename', 'uploaded_by')}`);
+    for (const st of stickers) if ((yield stk.run(st.name, st.pack, urls[st.asset].file, actorId)).changes) r.created.stickers.push(st.name);
   };
   // Files go in before the database changes, and come out again if those
   // fail: an unused image costs a little space, a row pointing at a missing
@@ -716,7 +740,7 @@ async function applyTemplate(db, tpl, opts = {}) {
         written.push(f);
       }
     }
-    db.transaction(() => { run(); if (dryRun) throw ROLLBACK; })();
+    await transactionSteps(db, function* (tx) { yield* steps(tx); if (dryRun) throw ROLLBACK; });
   } catch (err) {
     for (const f of written) {
       try {

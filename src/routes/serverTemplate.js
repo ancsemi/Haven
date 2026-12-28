@@ -7,16 +7,14 @@
 const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
-const { verifyToken } = require('../auth');
+const { adminOf } = require('./adminRequest');
 const serverTemplate = require('../serverTemplate');
 
 module.exports = function registerServerTemplate(deps) {
   const { app, verifyAdminFromDb, uploadLimiter, uploadDiskGuard, THEMES_DIR, late } = deps;
   const pendingTemplates = new Map();
   const templateAdmin = (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    return user && verifyAdminFromDb(user) ? user : (res.status(403).json({ error: 'Admin only' }), null);
+    return adminOf(req, verifyAdminFromDb) || (res.status(403).json({ error: 'Admin only' }), null);
   };
   const templateOptions = (body) => ({ mode: body.mode === 'replace' ? 'replace' : 'merge', posts: body.posts !== false, webhooks: body.webhooks !== false, joinMembers: body.joinMembers !== false });
   const templateUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: serverTemplate.LIMITS.bytes, files: 1, fields: 4 } }).single('template');
@@ -86,24 +84,24 @@ module.exports = function registerServerTemplate(deps) {
       const runtime = late.socketRuntime;
       const effects = runtime.settingEffects;
       require('../automod').invalidate();
-      runtime.syncRoleGateMemberships();
+      await runtime.syncRoleGateMemberships();
       runtime.broadcastChannelLists();
       // Holders of a role the template created or changed get their new
       // permissions now, as when a role is edited in Settings.
-      runtime.refreshRoleHolders(Object.values(report.rolePermissions).map((x) => x.id));
+      await runtime.refreshRoleHolders(Object.values(report.rolePermissions).map((x) => x.id));
       late.io.except('bot-sockets').emit('roles-updated');
       // Each changed setting goes out live and sets off, and is logged, just
       // as if it had been saved on the settings screen.
       for (const [key, value] of Object.entries(report.changedSettings)) {
         effects.emitSettingChanged(key, value);
-        effects.afterSettingSaved(key, value);
-        effects.auditSettingChange(user, key, value);
+        await effects.afterSettingSaved(key, value);
+        await effects.auditSettingChange(user, key, value);
       }
-      if (report.counts.domains) effects.broadcastLinkPolicy();
+      if (report.counts.domains) await effects.broadcastLinkPolicy();
       if (report.created.emojis.length) late.io.emit('library-updated', { kind: 'emojis' });
       if (report.created.stickers.length) late.io.emit('library-updated', { kind: 'stickers' });
       const names = (list) => (list.length > 15 ? [...list.slice(0, 15), `and ${list.length - 15} more`] : list);
-      runtime.logAudit({
+      await runtime.logAudit({
         actor: user, action: 'server_template_apply', target_type: 'server', target_name: entry.template.meta.name || '',
         details: {
           mode: report.mode,
@@ -114,7 +112,7 @@ module.exports = function registerServerTemplate(deps) {
       });
       // One entry per role the template created or changed, with what it may do.
       for (const [name, { id, ...role }] of Object.entries(report.rolePermissions)) {
-        runtime.logAudit({ actor: user, action: report.created.roles.includes(name) ? 'role_create' : 'role_update', target_type: 'role', target_id: id, target_name: name, details: { ...role, via: 'server template' } });
+        await runtime.logAudit({ actor: user, action: report.created.roles.includes(name) ? 'role_create' : 'role_update', target_type: 'role', target_id: id, target_name: name, details: { ...role, via: 'server template' } });
       }
     } catch (err) { console.error('Template follow-up failed:', err.message); }
     res.json(report);

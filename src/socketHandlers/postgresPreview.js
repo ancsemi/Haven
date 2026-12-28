@@ -19,7 +19,9 @@ const registerPreferences = require('./preferences');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
 const { showBots } = require('../botMessages');
-const { runAsync } = require('../db/transactionSteps');
+const { runAsync, transactionSteps } = require('../db/transactionSteps');
+const { syncGateMemberships } = require('../roleGate');
+const createRoleNews = require('./postgresRoleNews');
 const { registerRoleViews } = require('./roleViews');
 const registerBadges = require('./badges');
 const registerChannelTypes = require('./channelTypes');
@@ -35,7 +37,7 @@ const registerReadMarkers = require('./readMarkers');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
-const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
+const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS, createSettingEffects } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
@@ -49,7 +51,7 @@ const registerCalendar = require('./calendar');
 const automod = require('../automod');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
-function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
+function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPolicyChange = () => {} } = {}) {
   const permissions = createPermissions(db);
   const readPositions = createReadPositions(db);
   const presence = createPostgresPresence(io, db, permissions);
@@ -245,6 +247,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   io.on('connection', socket => {
     let queue = Promise.resolve();
     const handlers = new Set();
+    if (socket.user.isAdmin) socket.join('admins');
     function on(event, handler) {
       handlers.add(event);
       socket.on(event, (...args) => {
@@ -262,6 +265,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
             return;
           }
           socket.user.isAdmin = !!account.is_admin;
+          if (!socket.user.isAdmin) socket.leave('admins');
           return handler(...args);
         }).catch(err => {
           console.warn('[postgres-preview] ' + event + ' failed:', err.code || err.message);
@@ -444,9 +448,23 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       });
     }).catch(err => { console.warn('[postgres-preview] session setup failed:', err.code || err.message); socket.disconnect(true); });
   });
+
+  const openRooms = () => new Set(viewers.values());
+  const emitMembers = code => presence.emitMembers(code)
+    .catch(err => console.warn('[postgres-preview] member list refresh failed:', err.code || err.message));
+  // What a server template sets off once it is applied.
+  const settingEffects = createSettingEffects({
+    io, logAudit, onReferrerPolicyChange, emitOnlineUsers: emitMembers,
+    automod: { linkPolicy, invalidate() { /* no settings are kept in memory here */ } },
+    channelUsers: { *[Symbol.iterator]() { for (const code of openRooms()) yield [code]; } },
+  });
+  const { refreshRoleHolders } = createRoleNews({ io, db, permissions, openRooms, emitMembers, broadcastChannelLists });
+  const syncRoleGateMemberships = only => transactionSteps(db, tx => syncGateMemberships(tx, only));
+
   return {
     state: { channelUsers: viewers }, activity: null,
-    logAudit, broadcastChannelLists, roomAudience, linkPolicy,
+    logAudit, broadcastChannelLists, roomAudience,
+    settingEffects, refreshRoleHolders, syncRoleGateMemberships,
     messageChanges: messageActions.pending, inThreadOrder: threads.inThreadOrder,
     close: async () => {
       clearInterval(expiryTimer);

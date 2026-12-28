@@ -3,6 +3,8 @@
 // Stock roles for a new server (and Reset to Default).
 // Admin/host is users.is_admin, not a row in `roles`.
 
+const { run } = require('./db/transactionSteps');
+
 const MEMBER_PERMS = [
   'edit_own_messages', 'delete_own_messages', 'send_self_destruct', 'upload_files',
   'use_voice', 'use_tts', 'view_history', 'view_channel_members',
@@ -50,12 +52,15 @@ function seedDefaultRoles(db) {
 // The Admin role (#5707): a real role at the top that whoever holds admin
 // wears, so they look the part. It adds no power (that comes from is_admin).
 // Its id is kept in server_settings so renaming it changes nothing, and an
-// admin who deletes it is never handed a new one.
+// admin who deletes it is never handed a new one. On PostgreSQL the answer
+// comes with a promise.
 function getAdminRoleId(db) {
-  const row = db.prepare("SELECT value FROM server_settings WHERE key = 'admin_role_id'").get();
-  const id = row ? parseInt(row.value, 10) : NaN;
-  if (!Number.isInteger(id) || id <= 0) return null;
-  return db.prepare('SELECT id FROM roles WHERE id = ?').get(id) ? id : null;
+  return run(db, (function* () {
+    const row = yield db.prepare("SELECT value FROM server_settings WHERE key = 'admin_role_id'").get();
+    const id = row ? parseInt(row.value, 10) : NaN;
+    if (!Number.isInteger(id) || id <= 0) return null;
+    return (yield db.prepare('SELECT id FROM roles WHERE id = ?').get(id)) ? id : null;
+  })());
 }
 
 function createAdminRole(db, { name = 'Admin', color = '#e74c3c', icon = null } = {}) {

@@ -2543,13 +2543,14 @@ privacyPass.setProgressEmitter((req, percent) => {
   for (const [, s] of io.sockets.sockets) if (s.user?.id === user.id) s.emit('upload-processing', { uploadId, percent });
 });
 
+const onReferrerPolicyChange = (v) => { if (VALID_REFERRER_POLICIES.includes(v)) currentReferrerPolicy = v; };
 if (postgresPreview) {
   console.log('[db] PostgreSQL browser preview: signup, login, text chat, direct messages and status are enabled; unsupported actions and background integrations are disabled.');
   privacyPass.startUploads();
   await _refreshIpBanCache();
   app.set('io', io);
   setFcmAdminEnabled(false);
-  socketRuntime = require('./src/socketHandlers/postgresPreview').setupPostgresPreview(io, db, { isIpBanned });
+  socketRuntime = require('./src/socketHandlers/postgresPreview').setupPostgresPreview(io, db, { isIpBanned, onReferrerPolicyChange });
   require('./src/httpAudit').setAuditSink(socketRuntime.logAudit);
 } else {
 // ── Admin password reset (one-time, from .env) ───────────
@@ -2616,7 +2617,7 @@ socketRuntime = setupSocketHandlers(io, db, {
   getUploadUsage,
   botAudioManager,
   // Keep the Referrer-Policy cache in sync when an admin changes it.
-  onReferrerPolicyChange: (v) => { if (VALID_REFERRER_POLICIES.includes(v)) currentReferrerPolicy = v; }
+  onReferrerPolicyChange,
 });
 activityRef.engine = socketRuntime.activity;
 automod.attachSweep(io);
