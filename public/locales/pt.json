@@ -1438,6 +1438,7 @@
       "user_group": "Usuário",
       "language": "Idioma",
       "localization": "Localização",
+      "accessibility": "Acessibilidade",
       "layout": "Disposição",
       "sounds": "Sons",
       "push": "Push",
@@ -2878,6 +2879,52 @@
     },
     "search_placeholder": "Pesquisar configurações (Ctrl+F)",
     "accessibility": {
+      "title": "Acessibilidade",
+      "hint": "Salvo neste dispositivo. Cada alteração é aplicada na hora.",
+      "reset": "Redefinir",
+      "text_size": {
+        "title": "Tamanho do texto das mensagens",
+        "smaller": "Diminuir texto",
+        "larger": "Aumentar texto",
+        "slider_label": "Tamanho do texto das mensagens",
+        "preview": "Um pequeno jabuti xereta viu dez cegonhas felizes.",
+        "hint": "Ajusta o tamanho em mensagens, tópicos, publicações no fórum e na caixa de mensagem, além do ajuste de zoom. O restante da interface continua igual."
+      },
+      "line_spacing": {
+        "title": "Espaçamento entre linhas",
+        "normal": "Normal",
+        "relaxed": "Ampliado",
+        "loose": "Bem amplo"
+      },
+      "letter_spacing": {
+        "title": "Espaçamento entre letras",
+        "normal": "Normal",
+        "wide": "Amplo"
+      },
+      "spacing_hint": "Aplica-se onde você lê e escreve mensagens.",
+      "font": {
+        "title": "Fonte",
+        "theme": "Fonte do tema",
+        "system": "Fonte do sistema",
+        "hyperlegible": "Atkinson Hyperlegible",
+        "dyslexic": "OpenDyslexic",
+        "hint": "Substitui a fonte do tema em todo o aplicativo. A Atkinson Hyperlegible facilita distinguir letras parecidas. A OpenDyslexic tem letras mais pesadas na base. O código continua em fonte monoespaçada."
+      },
+      "motion": {
+        "title": "Reduzir movimento",
+        "system": "Seguir o sistema",
+        "on": "Ativado",
+        "off": "Desativado",
+        "hint": "Desativa animações, efeitos do tema, o brilho animado das cores dos cargos e a rolagem suave. GIFs, emojis animados e fotos de perfil só são animados quando você passa o cursor sobre eles ou toca neles."
+      },
+      "display": {
+        "title": "Exibição",
+        "high_contrast": "Alto contraste",
+        "high_contrast_hint": "Deixa o texto secundário mais claro, realça as bordas e engrossa o contorno de foco em qualquer tema.",
+        "underline_links": "Sublinhar links",
+        "large_targets": "Áreas de clique maiores",
+        "large_targets_hint": "Aumenta os botões e a altura das linhas nas barras laterais, na caixa de mensagem e nas ações das mensagens."
+      },
       "emoji": {
         "title": "Emoji",
         "system": "Emoji do seu dispositivo",
