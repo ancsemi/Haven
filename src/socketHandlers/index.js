@@ -97,6 +97,7 @@ const registerMoveToThread = require('./moveToThread');
 const registerChannelAddAll = require('./channelAddAll');
 const registerChannelMerge = require('./channelMerge');
 const registerMessageNsfw = require('./messageNsfw');
+const registerSignupGuard = require('./signupGuard');
 const registerBlockedNames = require('./blockedNames');
 const registerAuditStream = require('./auditStream');
 const { createAuditStream } = require('../auditStream');
@@ -2898,6 +2899,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerChannelMerge(socket, ctx);
     registerMessageNsfw(socket, ctx);
     registerBlockedNames(socket, ctx);
+    registerSignupGuard(socket, ctx);
     registerAuditStream(socket, ctx);
     registerMessageLog(socket, ctx);
     registerMessageStats(socket, ctx);

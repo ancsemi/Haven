@@ -14,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Right-click a server icon in the server bar for Remove server. The red x in the corner of a server icon now appears only after the pointer has rested on the icon for half a second, so switching servers no longer removes one by accident.
 - Muting and unmuting your microphone can play a sound of your choice, at its own volume (Settings > Sounds: Mic Muted, Mic Unmuted, Mute Cue Vol). Two new built-in sounds, Beep and Click, are easier to hear over a game, and uploaded sounds work too. Nothing changes until you pick (thanks SerChiz).
 - Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
+- Guard bots can check new sign-ups and remove the spam. A bot with the Ban Members permission can ask which accounts were never used and how many came from the same address (`signup-facts`), and remove an unused one no older than 7 days (`remove-signup`), which frees the username. With Ban IP Addresses it bans the address too, unless a member uses it. The bot never sees an address, and staff, bots, guests and used accounts are refused. See the bot section of GUIDE.md.
 
 ### Changed
 - People with the Manage Server permission can remove an entry from the Shippy Container leaderboard. Only the admin account could.
@@ -25,6 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, forum lists and co-hosts, channel management, Channel Functions, pins and reactions, calendars, badges, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041, #6043, #6044, #6045, #6046).
 
 ### Fixed
+- Deleting an account along with its messages takes them off screens that are already open. Its greeting and messages stayed there until a reload.
 - With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
 - A floating DM loses its unread badge when you come back and read it.
 - A phone no longer marks a new message read just because the chat scrolled by itself.

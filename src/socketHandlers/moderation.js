@@ -148,8 +148,11 @@ module.exports = function register(socket, ctx) {
       }
     }
     removeUserFromVoice(uid);
+    const shown = scrubMessages ? db.prepare(`SELECT m.id, c.code FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.user_id = ? AND ${SCRUBBABLE}`).all(uid) : [];
     const logged = db.transaction(() => purgeUserCascade(uid, targetUser, socket.user.id, scrubMessages, reason))();
     messageLog?.deleted(logged, { id: socket.user.id, username: socket.user.username }, 'account_removed');
+    if (shown.length > 7) for (const code of new Set(shown.map(m => m.code))) io.to(`channel:${code}`).emit('messages-purged', { channelCode: code, userId: uid });
+    else for (const m of shown) io.to(`channel:${m.code}`).emit('message-deleted', { channelCode: m.code, messageId: m.id });
   }
   ctx.removeAccount = removeAccount;
 
