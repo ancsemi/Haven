@@ -246,7 +246,7 @@ module.exports = function register(socket, ctx) {
       `).run(channel.id, guildId, guild.name, discordChannelId, dChannel.name, direction, outMode, socket.user.id,
         Number.isInteger(dChannel.type) ? dChannel.type : null);
 
-      logAudit({ actor: socket.user, action: 'ferry_link_create', target_type: 'channel', target_id: channel.id,
+      logAudit({ actor: socket.user, action: 'ferry_link_create', target_type: 'channel', target_id: channel.id, target_name: channel.name,
         details: { guild: guild.name, discord_channel: dChannel.name, direction, out_mode: outMode } });
       sendConfig();
     } catch (err) {
@@ -263,7 +263,8 @@ module.exports = function register(socket, ctx) {
     const id = parseInt(data?.id);
     if (!Number.isInteger(id)) return;
 
-    const link = db.prepare('SELECT id, discord_channel_type FROM ferry_links WHERE id = ?').get(id);
+    const link = db.prepare(`SELECT l.id, l.discord_channel_type, l.channel_id, c.name AS channel_name
+      FROM ferry_links l LEFT JOIN channels c ON c.id = l.channel_id WHERE l.id = ?`).get(id);
     if (!link) return socket.emit('error-msg', 'Pairing not found');
 
     const sets = [];
@@ -283,7 +284,7 @@ module.exports = function register(socket, ctx) {
     args.push(id);
     db.prepare(`UPDATE ferry_links SET ${sets.join(', ')} WHERE id = ?`).run(...args);
 
-    logAudit({ actor: socket.user, action: 'ferry_link_update', target_type: 'channel', target_id: id,
+    logAudit({ actor: socket.user, action: 'ferry_link_update', target_type: 'channel', target_id: link.channel_id, target_name: link.channel_name,
       details: { direction: data.direction, out_mode: data.outMode, active: data.isActive } });
     sendConfig();
   });
@@ -299,13 +300,14 @@ module.exports = function register(socket, ctx) {
     // Which topic matches which Discord post is forgotten with the pairing,
     // so pairing the same forums again later starts clean instead of
     // threading new replies into posts from before.
-    const gone = db.prepare('SELECT channel_id, discord_channel_id FROM ferry_links WHERE id = ?').get(id);
+    const gone = db.prepare(`SELECT l.channel_id, l.discord_channel_id, c.name AS channel_name
+      FROM ferry_links l LEFT JOIN channels c ON c.id = l.channel_id WHERE l.id = ?`).get(id);
     if (gone) {
       db.prepare('DELETE FROM ferry_forum_threads WHERE channel_id = ? AND discord_forum_id = ?')
         .run(gone.channel_id, gone.discord_channel_id);
     }
     db.prepare('DELETE FROM ferry_links WHERE id = ?').run(id);
-    logAudit({ actor: socket.user, action: 'ferry_link_delete', target_type: 'channel', target_id: id, details: {} });
+    logAudit({ actor: socket.user, action: 'ferry_link_delete', target_type: 'channel', target_id: gone?.channel_id, target_name: gone?.channel_name, details: {} });
     sendConfig();
   });
 

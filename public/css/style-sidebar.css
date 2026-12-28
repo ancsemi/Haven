@@ -289,6 +289,31 @@
 
 .temp-channel-create-btn:hover { opacity: 0.8 !important; }
 
+/* Channels they may see but aren't in, and the window to go back to them
+   (app-left-channels.js). */
+.left-channels-bar {
+  width: 100%;
+  padding: 4px 12px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+}
+.left-channels-bar:hover { color: var(--text-primary); }
+.left-channels-modal { max-width: 28rem; }
+.left-channels-rows { max-height: 50vh; overflow-y: auto; }
+.left-channels-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.left-channels-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.left-channels-row small { display: block; color: var(--text-muted); }
+
 .channel-item.active::before {
   content: '';
   position: absolute;

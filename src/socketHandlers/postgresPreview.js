@@ -14,7 +14,7 @@ const { since } = require('../messageHistory');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresThreads, historyThreads } = require('./postgresThreads');
-const { createPostgresPresence, channelMembers } = require('./postgresPresence');
+const { createPostgresPresence, channelMembers, seesList } = require('./postgresPresence');
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
 const registerPreferences = require('./preferences');
@@ -338,8 +338,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     });
     on('get-channel-members', async data => {
       const ch = await accessible(socket, data?.code);
-      const rows = await channelMembers(db, ch, permissions);
-      const members = rows.map(({ id, username, loginName, birthday }) => ({ id, username, loginName, birthday }));
+      const rows = await channelMembers(db, ch, permissions), all = await seesList(permissions, socket.user, ch);
+      const members = rows.filter(row => all || row.id === socket.user.id).map(({ id, username, loginName, birthday }) => ({ id, username, loginName, birthday }));
       socket.emit('channel-members', { channelCode: ch.code, members });
     });
     on('set-status', data => presence.setStatus(socket, data));

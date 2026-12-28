@@ -50,13 +50,12 @@ const { creatorCanReachChannel } = require('../botAccess');
 const viewAs = require('../viewAs');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
-const protectedMessages = require('../protectedMessages');
 const { ipBanRefusal, isStaff } = require('../ipBanGuard');
 const bans = require('../bans');
 const { createMemberBan } = require('../memberBan');
 const { memberRules } = require('./channelAccess');
 const { createAccountDeletion } = require('../accountDeletion');
-const { runSync, transactionSteps } = require('../db/transactionSteps');
+const { transactionSteps } = require('../db/transactionSteps');
 
 const { createActivity } = require('../activity');
 const createDmCalls = require('../dmCalls');
@@ -264,7 +263,7 @@ function setupSocketHandlers(io, db, opts = {}) {
   const settingEffects = createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit });
   // Live pushes to people whose roles or role permissions changed.
   const roleRefresh = createRoleRefresh({
-    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream,
+    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, memberView, onRolesChanged: checkBotAuditStream,
     cutOff: (...args) => liveAccess.cutOff(...args)
   });
 
@@ -596,7 +595,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     for (const sid of room) {
       const s = io.of('/').sockets.get(sid);
       if (!s || !s.user) continue;
-      if (channel.is_dm || viewAs.through(s, () => memberView.canViewChannelMembers(s.user, channel.id))) full.push(sid);
+      if (channel.is_dm || memberView.forSocket(s, channel.code, channel.id).allowed) full.push(sid);
       else s.emit('channel-members', { channelCode: channel.code, members: members.filter(m => m.id === s.user.id) });
     }
     if (full.length) io.to(full).emit('channel-members', { channelCode: channel.code, members });
@@ -990,9 +989,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     }
 
     let users;
-    if (mode === 'none') {
-      users = [];
-    } else if (mode === 'all') {
+    if (mode === 'all') {
       const allMembers = db.prepare(`
         SELECT u.id, COALESCE(u.display_name, u.username) as username
         FROM users u
@@ -1115,6 +1112,8 @@ function setupSocketHandlers(io, db, opts = {}) {
       const viewer = s.user.id;
       if (viewGated) {
         const view = memberView.forSocket(s, code, channel.id);
+        // The @ list goes with it.
+        if (view.flipped) s.emit('channel-members', { channelCode: code, members: viewAs.through(s, () => mentionableMembersFor(s.user, channel)) });
         if (!view.allowed) {
           const me = byId.get(viewer);
           const list = me ? [me] : [];
@@ -2883,9 +2882,8 @@ function setupSocketHandlers(io, db, opts = {}) {
 
       // (#5381) Guest cleanup: if this was the last live socket for an
       // ephemeral guest account, delete the users row so the username is
-      // freed for the next person. Cascade FKs purge their (mostly empty)
-      // chat history. We schedule this slightly after the disconnect so
-      // socket.io reconnect blips don't churn the row.
+      // freed for the next person. We schedule this slightly after the
+      // disconnect so socket.io reconnect blips don't churn the row.
       if (socket.user.isGuest) {
         const guestId = socket.user.id;
         const guestName = socket.user.username;
@@ -2896,14 +2894,9 @@ function setupSocketHandlers(io, db, opts = {}) {
           }
           if (stillOnline) return;
           try {
-            // Protected messages outlive the guest, unattributed, the way an
-            // account deletion keeps them.
-            db.transaction(() => {
-              // Banned: the name is not free until the ban ends.
-              runSync(bans.keepName(db, guestId));
-              db.prepare(`UPDATE messages SET user_id = NULL WHERE id IN (SELECT m.id FROM messages m WHERE m.user_id = ? AND ${protectedMessages.keptSql('m')})`).run(guestId);
-              db.prepare('DELETE FROM users WHERE id = ? AND is_guest = 1').run(guestId);
-            })();
+            // Protected messages stay, unattributed. Banned: the name is not
+            // free until the ban ends.
+            accountDeletion.deleteGuest(guestId);
             console.log(`👤 guest ${guestName} (id=${guestId}) cleaned up, username freed`);
           } catch (err) {
             console.warn(`[guest-cleanup] failed for ${guestName}:`, err.message);

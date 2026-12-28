@@ -11,12 +11,12 @@ const Database = require('better-sqlite3');
 
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
 
-test('guests and bots are refused before any group is looked up', () => {
+test('bots are refused before any group is looked up', () => {
   const src = read('src/socketHandlers/roles.js');
   const handler = src.slice(src.indexOf("socket.on('update-groups'"));
   const refusal = handler.indexOf('if (!maySelfAssign(socket.user))');
   assert.ok(refusal > 0 && refusal < handler.indexOf('SELECT'), 'the refusal comes before the first query');
-  assert.match(src, /const maySelfAssign = [^\n]*isGuest[^\n]*botAccount/);
+  assert.match(src, /const maySelfAssign = [^\n]*botAccount/);
 });
 
 test('only the admin sets how much a role may upload', () => {

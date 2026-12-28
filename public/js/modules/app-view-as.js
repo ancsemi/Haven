@@ -28,9 +28,10 @@ _initViewAs() {
 _viewAsId() { return (this.user.viewAs && this.socket?.id) || null; },
 _viewAsHeader(xhr) { if (this._viewAsId()) xhr.setRequestHeader('X-View-As', this._viewAsId()); },
 
-// roleIds: none for what everyone may do, null to stop.
-async _viewAs(roleIds) {
-  const res = await this._roleAsk('view-as', { roleIds });
+// roleIds: none for what everyone may do, null to stop. since: when it began,
+// to go on with it.
+async _viewAs(roleIds, since) {
+  const res = await this._roleAsk('view-as', { roleIds, since });
   if (res.error) this._showToast(res.error, 'error');
   return !res.error;
 },
@@ -39,7 +40,7 @@ async _viewAs(roleIds) {
 _viewAsAgain() {
   if (!this.user.viewAs) return;
   this._viewAsRenewed = true;
-  this._viewAs(this.user.viewAs.roleIds).then((on) => {
+  this._viewAs(this.user.viewAs.roleIds, this.user.viewAs.since).then((on) => {
     if (on || !this.user.viewAs) return;
     this.user.viewAs = null;
     this._viewAsMoved = true;

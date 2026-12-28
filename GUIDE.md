@@ -202,7 +202,7 @@ That's it. The batch file will:
 ### Step 4: Invite Friends
 
 1. Click **Invite** in the sidebar
-2. Pick the channels the link opens, and optionally how often and how long it works
+2. Optionally pick how often and how long the link works, and a role it gives
 3. Send your friends the link
 
 They open it, register their own account, and land in your channels. See [Invite Links](#invite-links).
@@ -213,7 +213,7 @@ They open it, register their own account, and land in your channels. See [Invite
 
 ### How Channels Work
 
-Every conversation in Haven happens inside a **channel**. Channels are like rooms. To get into one, you create it, open an [invite link](#invite-links) to it, or someone who manages it adds you.
+Every conversation in Haven happens inside a **channel**. Channels are like rooms. You are in every channel you may see. If you leave one, it moves to the list of channels you're not in, under your channels, and you can join it again from there. Who sees a channel is set in its [permissions](#channel-permissions).
 
 ### Forum Channels 🗂️
 
@@ -249,7 +249,7 @@ People can have any number of roles. Each permission in a role is on or off: **o
 
 To make an exception for one person, use **Member overrides** in the role menu. What is set there comes before all of their roles, on or off.
 
-To find out what a role can really do, right-click it in the role menu and pick **View server as role**.
+To find out what a role can really do, right-click it in the role menu and pick **View server as role**. Without **View Message History**, channels then start empty, as they do for someone who just joined.
 
 ### Channel Permissions
 
@@ -272,7 +272,9 @@ If none of them says anything, seeing the channel and writing in it are allowed,
 | Mod, Muted, Member | / | ✕ Mod says nothing, so Muted still decides |
 | Mod, Muted, Member | ✓ | ✓ Mod is higher than Muted |
 
-Two permissions get past what is denied for Everyone, but not past a ✕ for the person or their role: **See All Channels** for seeing a channel, and **Read-Only Override** for writing in it.
+**See All Channels** gets past a ✕ for Everyone on **See Channel**, but not past a ✕ for the person or their role.
+
+**Read-only channels:** the **Read Only** switch denies writing for Everyone. To let a role write there anyway, set the same permissions to ✓ for it in that channel.
 
 **Threads:** **Post in Existing Threads** lets people reply in threads that are already there, even where **Send Messages** is off. **Create New Threads** lets them write the first reply under a message. In a forum, a new topic takes **Send Messages**, and every reply to one takes **Post in Existing Threads**.
 
@@ -312,9 +314,17 @@ Without **View Message History**, people only see what was posted since they got
 - A reply still shows the message it answers.
 - In a group DM it always works this way. A DM between two people always shows everything.
 
+### Who Sees the Members
+
+Without **View Channel Members**, people see only themselves in the member list and the @ list. They can't start a DM with someone new, but can answer one, and still open the profile of anyone who wrote where they can read.
+
+To keep new arrivals from looking through your members, take it from **Everyone** and give it to the role that lets them in. People with **View All Server Members**, **Manage Access** or **Ban Users** see the members either way.
+
 ### Guests and Bots
 
-Bots count as members. Guests only see the channels picked for them in the guest settings. There, a ✕ for Everyone counts for them and a ✓ doesn't. Of what Everyone can do on the server, guests only get **Delete Own Messages** and **View Message History**.
+Guests and bots count as members: they get what Everyone gets, on the server and in every channel. A guest is someone who came in with **Join as Guest**, without making an account. They can't send direct messages, and their account is deleted when they disconnect, so a role is worth giving only to people who stay. Neither can be an administrator.
+
+To show guests less, take it from **Everyone** and give it to a role that members have.
 
 ### Every Permission
 
@@ -340,7 +350,7 @@ Bots count as members. Guests only see the channels picked for them in the guest
 | **Ban Users** | Remove someone from the server. | |
 | **Ban IP Addresses** | Also block the address they connect from. | |
 | **View All Server Members** | See everyone on the server, not only people in the same channels. | |
-| **View Channel Members** | See who is in a channel. | Yes |
+| **View Channel Members** | See who is in a channel, in the member list, the @ list and the Members window. Without it, people can't start a DM with someone new either. | Yes |
 | **Manage Display Names** | Change the names of people below them. | |
 | **Manage Badges** | Create badges and give them out. | |
 | **Manage Access** | Choose who can see a channel, and add or remove people in it. | Yes |
@@ -354,7 +364,6 @@ Bots count as members. Guests only see the channels picked for them in the guest
 | **Manage Sub-channels** | Add and remove sub-channels. | Yes |
 | **Delete Channels** | Delete channels and everything in them. | Yes |
 | **Manage Webhooks** | Let other services post in a channel. | |
-| **Read-Only Override** | Post in channels that are read-only for everyone else. | Yes |
 | **View Message History** | Read messages from before they joined. | Yes |
 | **Edit Own Messages** | Change their own messages after sending, where they can still write. | Yes |
 | **Delete Own Messages** | Delete their own messages. | Yes |
@@ -418,25 +427,49 @@ Export files from DiscordChatExporter (JSON) work here too.
 
 - Imported messages appear as the original Discord usernames, but they're all stored under the admin account. They're clearly marked as imported from Discord.
 - The import is **history only**: Discord roles, permissions, bots, and webhooks are not imported.
+- Everyone on your server is in the imported channels, with the old messages marked as read. A channel that @everyone couldn't see on Discord comes in as a private one that only you see, so you can decide who gets in. An export file doesn't say which channels those were, so its channels are open to everyone.
 - To keep chatting with people who stay on Discord, use [Ferry](#ferry-discord-bridge) to bridge channels between the two.
 
 ---
 
 ## Invite Links
 
-Invite links are the way into a server and its channels. Click **Invite** in the sidebar to make one: pick the channels it opens, how many people may use it, and when it stops working. Leave the channels empty and it opens the ones new members get.
+Invite links are the way into a server. Click **Invite** in the sidebar to make one: pick how many people may use it, when it stops working, and a role to give everyone who comes in with it. New people are in every channel they may see from the start, so the role is how a link opens more to them: let the role see a channel, and put the role on the link.
 
 The same window lists the links that exist, with who made each one, when, and how often it was used. A link can be switched off, changed or deleted at any time. You see your own links; the admin and anyone with **Manage Server** see everyone's.
 
 - Making links takes the **Invite Users** permission. On a new server everyone has it. Take it away under **Everyone** in the role settings if you'd rather decide who invites.
-- A link never opens a private channel. People are added to those one by one.
-- You can only put channels on a link that you can open yourself.
+- You can put a role on a link if you could give it to people yourself, so it takes **Give Roles**, and never with **Administrator** on it. Someone who couldn't give the role sees that the link exists, but not its code.
+- Someone who is on the server already gets the role by opening the link too, once. If it is taken from them later, the same link doesn't bring it back.
 - **Manage members** on a channel adds and removes people without a link. It takes **Manage Access** in that channel. In a channel that is open to everyone, **Manage Channel Settings** is enough to add people, and **Manage Server** to add and remove them.
-- While whoever made a link is banned, or may not invite people, the link is on hold. It works again once that is over.
+- While whoever made a link is banned or may not invite people, or whoever put its role on it may not give that role, the link is on hold. It works again once that is over.
+- Nobody can come in with a link that is on hold, switched off, expired or used up.
+- **Who can join**, under **Who can sign up** in the admin settings, says whether anyone can make an account or join as a guest, only people with an invite link, or nobody. With an invite link only, every link that works lets people in, so look at who has **Invite Users** when you turn it on. Someone who opens the server without a link can paste one into the sign-up form. Accounts from your own single sign-on have their own setting, so check that too.
+- With **Nobody**, the login page only has the login form, and the server refuses every new account, however it is asked for: with a link, as a guest or by single sign-on. Every invite link is paused, also for people who are on the server and would get a role from it. Whoever has an account logs in as before, and links work again once you change it back.
 
 ### Coming from channel codes
 
 Older versions gave every channel a code to type in. When you update, the code of each open channel becomes an invite link with that same code, and so do the server code and a custom link, so links you already shared keep working. They are listed as made from an old code, and can be switched off or deleted like any other. Channels whose code was hidden become private, and codes that changed by themselves are dropped.
+
+### Coming from the invite token
+
+There used to be a token to type in when signing up, and a setting to let links stand in for it. A link does all of that and more: it can end by itself, be limited to a number of people and be switched off without cutting off everyone else, and it shows who made it and how often it was used. When you update a server that asked for the token:
+
+- **Who can join** is set to only with an invite link.
+- The token becomes an invite link without an end or a limit, called "Old invite token", so a token you handed out still works: people paste it where the form asks for a link.
+- Links that were no way past the token are switched off. If links didn't count at all, Everyone also loses **Invite Users**, so that members don't start letting people in without you knowing.
+
+### Coming from the whitelist
+
+The whitelist named who could sign up. A link that works once does the same, without having to know someone's username first. When you update a server that had the whitelist on:
+
+- **Who can join** is set to only with an invite link.
+- Everyone on the list who hasn't signed up yet gets a link of their own that works once, with their name as its label. Send it to them.
+- All other links are switched off, and Everyone loses **Invite Users**, since links were no way past the whitelist.
+
+### Coming from default channels
+
+New members used to start in a list of default channels and could be kept out of other open ones that way. Now who sees a channel is only set in one place, the channel's own permissions, and whoever may see it is in it. If your list left channels out, they are opened to a new role called "Full member" when you update. Everyone on the server gets that role, so nothing changes for them. New people see those channels once you give it to them, or once they pick it from a role menu. An invite link that opened all of those channels gives the role by itself.
 
 ---
 
@@ -1611,7 +1644,7 @@ be handed to others through the role system, one permission at a time.
   channel header, then **Move to...** puts them in another channel, or under a
   message there as a thread. It takes the **Move Messages** permission where the
   messages are, and the right to post where they go: membership, no timeout, and
-  Read-Only Override for a read-only channel. Every message that would land there,
+  **Send Messages** there. Every message that would land there,
   thread replies included, has to suit it (no text where text is off, no files
   where uploads are off), or nothing moves
 - **Roles**: granular per-channel permissions, including a server-wide "see every
@@ -1647,8 +1680,8 @@ be handed to others through the role system, one permission at a time.
   Everyone who can read the channel sees every entry, notes included, so use a
   staff only channel. It replaces the old automod log channel
 - **Guests**: an optional "Join as Guest" button on the login page. Guests pick a
-  username, get a temporary account with no password, see only the channels you
-  whitelist, cannot DM, and are deleted when they disconnect
+  username, get a temporary account with no password, see and do what Everyone
+  may, cannot DM, and are deleted when they disconnect
 - **Welcome message**: posted in every channel you turned welcome messages on
   for when someone creates an account. `{user}` is their username, which links
   to their profile card while the account exists, and `{total}` is how many
@@ -2300,7 +2333,7 @@ socket.on('audit-log-unsubscribed', ({ reason }) => { /* the switch went off, or
 
 - Leave `actions` out to get every action. Subscribing again replaces the list, and `unsubscribe-audit-log` stops it.
 - An entry looks the same as a row from `get-audit-log`: `created_at` is UTC (`2026-11-24T10:00:00Z`) and `details` is JSON text. Entries arrive in `id` order, each `id` larger than the last.
-- The bot sees what the log would show it: channel codes are hidden unless it is the admin, and a note about the bot itself is left out.
+- The bot sees what the log would show it. Channels in `details` go by name (`#general`), or `a private channel` for one the bot can't open. Invite links go by their label, or by a number such as `#4`, never by their code, and a note about the bot itself is left out.
 - Entries are only sent while the bot is connected, so save the `id` of the last one handled. After a restart, subscribe first, then call `get-audit-log { afterId: <saved id> }`, which pages forward oldest first (up to 200 a page with `limit`), until you reach `lastId`. An entry can arrive both ways, so skip ids you already have.
 - `actor_username` and `target_name` (for a member) are the real username, kept with the id after the account is deleted. `actor_display` and `target_display` are the name to show: the display name while the account exists, else the username, and `*_deleted` is 1 once it is gone. `get-audit-log { userId }` gives everything one member did or had done to them.
 - The permission and the switch are checked at every entry. A bot that loses View Audit Log has its switch turned off at once and gets `audit-log-unsubscribed`; someone has to turn it on again once the bot has the permission back.

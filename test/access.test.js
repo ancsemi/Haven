@@ -115,10 +115,10 @@ test('what is set on the person decides, then roles and Everyone add up', async 
   join(GUEST, LOBBY);
   assert.equal(await may(ANN, 'use_voice'), true, 'Everyone');
   assert.equal(await may(BOT, 'use_voice'), true);
-  assert.equal(await may(GUEST, 'use_voice'), false, 'guests have their own settings');
+  assert.equal(await may(GUEST, 'use_voice'), true, 'a guest is no different');
   for (const user of [ANN, BOT, GUEST]) assert.equal(await may(user, 'delete_own_messages', LOBBY), false, 'nothing is allowed until it is given');
   db.exec("INSERT INTO everyone_permissions VALUES ('delete_own_messages')");
-  for (const user of [ANN, BOT, GUEST]) assert.equal(await may(user, 'delete_own_messages', LOBBY), true, 'a guest too, for what they wrote');
+  for (const user of [ANN, BOT, GUEST]) assert.equal(await may(user, 'delete_own_messages', LOBBY), true);
   assert.equal(await may(ANN, 'pin_message'), false);
   give(ANN, HELPER);
   assert.equal(await may(ANN, 'pin_message'), true, 'a role');
@@ -149,7 +149,7 @@ test('a channel answers before the server does: the person, then roles, then Eve
   assert.deepEqual([await may(ANN, 'use_voice', LOBBY), await may(ANN, 'use_voice', OTHER)], [false, false], 'what is set on the person beats what a channel gives Everyone');
   line(LOBBY, 'use_voice', 1, { user: ANN });
   assert.deepEqual([await may(ANN, 'use_voice', LOBBY), await may(ANN, 'use_voice', OTHER)], [true, false], 'and what is set on them in the channel beats that');
-  assert.equal(await may(GUEST, 'use_voice', LOBBY), false, 'what Everyone gets is not for guests');
+  assert.equal(await may(GUEST, 'use_voice', LOBBY), true, 'guests go by what Everyone gets');
   assert.deepEqual((await ask('getUserGlobalPermissions', ANN)).sort(), ['pin_message'], 'only this may be handed out');
   assert.equal(await ask('getUserEffectiveLevel', ANN), 2, 'and a channel gives no rank');
   assert.deepEqual([...await ask('channelDifferences', ANN)], [[LOBBY, { pin_message: false, use_voice: true }]],
@@ -193,14 +193,15 @@ test('someone let into a private channel is not let into one under it with its o
   assert.equal(await may(ANN, 'see_channel', SUB), false, 'and nothing set server-wide says otherwise');
 });
 
-test('reading only: a no to posting stays in its channel, and Read-Only Override answers only that one', async () => {
-  const { set, line, setApart, may } = open();
+test('reading only: a no to posting stays in its channel, and a role that may write there gets past it', async () => {
+  const { give, line, setApart, may } = open();
   line(LOBBY, 'send_messages', 0);
   const posts = async () => [await may(ANN, 'send_messages', LOBBY), await may(ANN, 'send_messages', SUB), await may(ANN, 'send_messages', OTHER)];
   assert.deepEqual(await posts(), [false, false, true]);
   setApart();
   assert.deepEqual(await posts(), [false, true, true]);
-  set(ANN, 'read_only_override', 1);
+  give(ANN, HELPER);
+  line(LOBBY, 'send_messages', 1, { role: HELPER });
   assert.equal(await may(ANN, 'send_messages', LOBBY), true);
   line(LOBBY, 'send_messages', 0, { user: ANN });
   assert.equal(await may(ANN, 'send_messages', LOBBY), false, 'not a no meant for the person');
@@ -280,7 +281,7 @@ test('opening a channel takes being in it and still being let in', async () => {
   assert.deepEqual([await both(ann, LOBBY), await both(guest, LOBBY)], [[null, null], [null, null]]);
   line(LOBBY, 'see_channel', 0);
   assert.deepEqual(await both(ann, LOBBY), Array(2).fill('You no longer have access to this channel'));
-  assert.deepEqual(await both(guest, LOBBY), [null, null], 'a guest goes by the channels they were put in');
+  assert.deepEqual(await both(guest, LOBBY), Array(2).fill('You no longer have access to this channel'));
   line(LOBBY, 'see_channel', 1, { role: HELPER });
   give(ANN, HELPER);
   assert.deepEqual(await both(ann, LOBBY), [null, null]);
@@ -309,7 +310,7 @@ test('nothing else reads the permission tables to decide for itself', () => {
   // These store, convert, copy or list permissions. If a new file has to be
   // added here, it should not be answering "may this person": ask access.js.
   const known = ['access.js', 'accessConversion.js', 'accessLists.js', 'administrators.js', 'channelMembership.js', 'database.js', 'db/postgres/001-schema.sql', 'db/postgres/001-seed.json',
-    'db/postgres/schema.js', 'everyone.js', 'kickConversion.js', 'permissionThresholds.js', 'roleDefaults.js', 'roleOrder.js', 'routes/backup.js', 'serverTemplate.js',
+    'db/postgres/schema.js', 'everyone.js', 'joinConversion.js', 'kickConversion.js', 'memberListConversion.js', 'permissionThresholds.js', 'readOnlyConversion.js', 'roleDefaults.js', 'roleGrant.js', 'roleOrder.js', 'routes/backup.js', 'serverTemplate.js',
     'socketHandlers/admin.js', 'socketHandlers/channelAccess.js', 'socketHandlers/channelList.js', 'socketHandlers/channelPermissions.js', 'socketHandlers/ferry.js', 'socketHandlers/permExceptions.js', 'socketHandlers/roleViews.js', 'socketHandlers/roles.js'];
   const root = path.join(__dirname, '..', 'src');
   const found = fs.readdirSync(root, { recursive: true }).map(f => f.replaceAll('\\', '/'))

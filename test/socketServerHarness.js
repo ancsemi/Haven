@@ -102,4 +102,9 @@ function createHarness(port, name, env = {}) {
   return { start, stop, register, connect, next, ask, channels, post, dataDir: DATA };
 }
 
-module.exports = { createHarness, wait };
+/** Whoever is not in this channel left it, for tests that start with someone
+ *  outside an open channel. */
+const leftByTheRest = (db, channelId) => db.prepare(`INSERT OR IGNORE INTO channel_left (channel_id, user_id)
+  SELECT ?, id FROM users WHERE id NOT IN (SELECT user_id FROM channel_members WHERE channel_id = ?)`).run(channelId, channelId);
+
+module.exports = { createHarness, wait, leftByTheRest };

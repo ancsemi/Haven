@@ -23,14 +23,13 @@ const { runSync, transactionSteps } = require('./db/transactionSteps');
 const CHANNEL_PERMS = [
   'see_channel', 'send_messages', 'post_in_threads', 'create_threads', 'manage_access',
   'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'create_channel', 'delete_channel',
-  'view_channel_members', 'read_only_override',
+  'view_channel_members',
   'view_history', 'edit_own_messages', 'delete_own_messages', 'upload_files', 'send_self_destruct', 'mention_everyone', 'highlight_messages', 'use_ferry', 'skip_slow_mode', 'skip_link_filter',
   'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'archive_messages', 'manage_tags',
   'use_voice', 'manage_music_queue', 'remove_from_voice',
 ];
 
-// What someone gets in a channel they made, unless the admin picked a role
-// for that (channel_creator_role).
+// What someone gets in a channel they made.
 const CREATOR_PERMS = [
   'manage_access', 'manage_channel_settings', 'rename_channel', 'rename_sub_channel', 'set_channel_topic', 'manage_sub_channels', 'remove_from_voice',
   'delete_message', 'delete_lower_messages', 'move_messages', 'pin_message', 'manage_music_queue', 'skip_slow_mode',
@@ -89,7 +88,6 @@ function* setReadOnly(db, channelId, on) {
   for (const perm of READ_ONLY) yield* setLine(db, channelId, EVERYONE, perm, on ? false : null);
 }
 
-const isGuest = (db, userId) => db.prepare('SELECT 1 AS yes FROM users WHERE id = ? AND is_guest = 1').get(userId);
 // The channel and what is in sync with it.
 const familyOf = (db, channelId) => db.prepare('SELECT id FROM channels WHERE id = ? OR (parent_channel_id = ? AND access_synced = 1)').all(channelId, channelId);
 
@@ -105,8 +103,7 @@ function* letIn(db, channelId, userId) {
 
 /** A line for whoever in the channel would lose sight of it now. Gives who that was. */
 function* keepMembers(db, channelId, only = () => true) {
-  const members = yield db.prepare(`SELECT cm.user_id FROM channel_members cm JOIN users u ON u.id = cm.user_id
-    WHERE cm.channel_id = ? AND COALESCE(u.is_guest, 0) = 0`).all(channelId);
+  const members = yield db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(channelId);
   const { sees } = yield* readRules(db);
   const room = yield roomOf(db, channelId);
   const passAll = new Set((yield db.prepare(administrators.ALL).all()).map(r => r.id));
@@ -154,12 +151,6 @@ function* setRequiredRoles(db, channelId, roleIds) {
 
 /** Lets someone into a channel, and with it into what is in sync with it. */
 function* addPerson(db, channelId, userId) {
-  if (yield isGuest(db, userId)) {
-    // Guests go by the channels they were put in, not by the lists.
-    const put = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
-    for (const { id } of yield familyOf(db, channelId)) yield put.run(id, userId);
-    return [];
-  }
   // Whatever kept them out of it by name.
   const room = yield roomOf(db, channelId);
   const no = yield db.prepare("SELECT 1 AS yes FROM channel_access WHERE channel_id = ? AND user_id = ? AND permission = 'see_channel' AND allowed = 0").get(room.list_id, userId);
@@ -179,7 +170,7 @@ function* removePerson(db, channelId, userId) {
   const room = yield roomOf(db, channelId);
   const given = yield db.prepare('SELECT permission FROM channel_access WHERE channel_id = ? AND user_id = ? AND allowed = 1').all(room.list_id, userId);
   for (const { permission } of given) yield* setLine(db, channelId, { userId }, permission, null);
-  if (!(yield isGuest(db, userId)) && (yield* letIn(db, channelId, userId))) yield* setLine(db, channelId, { userId }, 'see_channel', false);
+  if (yield* letIn(db, channelId, userId)) yield* setLine(db, channelId, { userId }, 'see_channel', false);
   const out = (yield familyOf(db, channelId)).map(r => r.id);
   for (const id of out) {
     yield db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(id, userId);
@@ -188,22 +179,12 @@ function* removePerson(db, channelId, userId) {
   return out;
 }
 
-/** Gives one person a role's channel permissions in one channel. */
-function* giveRoleIn(db, channelId, userId, roleId) {
-  const perms = yield db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1').all(roleId);
-  for (const { permission } of perms) {
-    if (CHANNEL_PERMS.includes(permission)) yield* setLine(db, channelId, { userId }, permission, true);
-  }
-}
-
 /**
  * A channel that was just made: private or not, read-only or not, and what its
  * creator may do there. A sub-channel starts in sync with its parent, where
  * its creator can do what they can do in the parent. A private one gets a list
  * of its own, without the people and roles its parent is open to. Whoever may
- * see it is in it from the start, and the guests of the channel it is under.
- * channel_creator_role is empty for the usual permissions, 'none', or the id
- * of a role whose permissions they get in it.
+ * see it is in it from the start.
  */
 function* setUpChannel(db, channelId, { isPrivate, readOnly = false, creatorId = null }) {
   const { parent_channel_id: parentId } = yield roomOf(db, channelId);
@@ -218,16 +199,10 @@ function* setUpChannel(db, channelId, { isPrivate, readOnly = false, creatorId =
   if (readOnly) yield* setReadOnly(db, channelId, true);
   const own = !parentId || isPrivate;
   if (creatorId && own && !(yield* accessRules(db).isAdministrator(creatorId))) {
-    const setting = (yield db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get())?.value?.trim() || 'default';
-    if (setting === 'default') for (const perm of CREATOR_PERMS) yield* setLine(db, channelId, { userId: creatorId }, perm, true);
-    else if (setting !== 'none') yield* giveRoleIn(db, channelId, creatorId, parseInt(setting, 10) || 0);
-    if (isPrivate) yield* setLine(db, channelId, { userId: creatorId }, 'manage_access', true);
+    for (const perm of CREATOR_PERMS) yield* setLine(db, channelId, { userId: creatorId }, perm, true);
+    if (readOnly) for (const perm of READ_ONLY) yield* setLine(db, channelId, { userId: creatorId }, perm, true);
   }
   if (creatorId && own && (isPrivate || !(yield* letIn(db, channelId, creatorId)))) yield* setLine(db, channelId, { userId: creatorId }, 'see_channel', true);
-  if (!isPrivate) {
-    yield db.prepare(`INSERT INTO channel_members (channel_id, user_id) SELECT ?, cm.user_id FROM channel_members cm JOIN users u ON u.id = cm.user_id
-      WHERE u.is_guest = 1 AND cm.channel_id = (SELECT parent_channel_id FROM channels WHERE id = ?) ON CONFLICT DO NOTHING`).run(channelId, channelId);
-  }
   return yield* syncSteps(db, { channelId });
 }
 

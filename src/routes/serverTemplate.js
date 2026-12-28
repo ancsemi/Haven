@@ -18,7 +18,7 @@ module.exports = function registerServerTemplate(deps) {
     const user = token ? verifyToken(token) : null;
     return user && verifyOwnerFromDb(user) ? user : (res.status(403).json({ error: 'Only the Owner can do this' }), null);
   };
-  const templateOptions = (body) => ({ mode: body.mode === 'replace' ? 'replace' : 'merge', posts: body.posts !== false, webhooks: body.webhooks !== false, joinMembers: body.joinMembers !== false });
+  const templateOptions = (body) => ({ mode: body.mode === 'replace' ? 'replace' : 'merge', posts: body.posts !== false, webhooks: body.webhooks !== false });
   const templateUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: serverTemplate.LIMITS.bytes, files: 1, fields: 4 } }).single('template');
   app.get('/api/admin/template/export', async (req, res) => {
     const user = templateAdmin(req, res);

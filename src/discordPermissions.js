@@ -114,7 +114,15 @@ function canReadHistory(ctx, channel) {
   return a.view && a.readHistory;
 }
 
+/** True when a channel is kept from @everyone, so only some roles or people see it there. */
+function closedToEveryone(guildId, channel) {
+  const list = Array.isArray(channel && channel.permission_overwrites) ? channel.permission_overwrites : [];
+  const everyone = list.find(o => o && String(o.id) === String(guildId));
+  return !!everyone && (bits(everyone.deny) & VIEW_CHANNEL) !== 0n;
+}
+
 module.exports = {
+  closedToEveryone,
   ADMINISTRATOR,
   VIEW_CHANNEL,
   READ_MESSAGE_HISTORY,

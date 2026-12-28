@@ -1,6 +1,6 @@
 'use strict';
 
-// A new account starts in the open channels, or in the ones the admin chose.
+// A new account starts in the open channels.
 // A sub-channel of a private channel is not open, whatever its own setting
 // says.
 
@@ -9,7 +9,7 @@ const test = require('node:test');
 const Database = require('better-sqlite3');
 const { start } = require('../src/channelMembership');
 
-function freshDb(defaults) {
+function freshDb() {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT, code TEXT, access_synced INTEGER DEFAULT 0, is_dm INTEGER DEFAULT 0, is_private INTEGER DEFAULT 0,
@@ -33,19 +33,12 @@ function freshDb(defaults) {
     UPDATE channels SET access_synced = 1 WHERE id IN (2, 4);
     INSERT INTO channel_access (channel_id, permission, allowed) SELECT id, 'see_channel', 0 FROM channels WHERE is_private = 1;
   `);
-  if (defaults) db.prepare("INSERT INTO server_settings (key, value) VALUES ('default_join_channels', ?)").run(JSON.stringify(defaults));
   return db;
 }
 const joined = (db) => db.prepare('SELECT channel_id FROM channel_members WHERE user_id = 9 ORDER BY channel_id').all().map(r => r.channel_id);
 
-test('with no default list, only open channels and the sub-channels of open channels are joined', () => {
+test('only open channels and the sub-channels of open channels are joined', () => {
   const db = freshDb();
   start(db, 9);
   assert.deepEqual(joined(db), [1, 2]);
-});
-
-test('a default list cannot name a sub-channel of a private channel', () => {
-  const db = freshDb([2, 4]);
-  start(db, 9);
-  assert.deepEqual(joined(db), [2]);
 });

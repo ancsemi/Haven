@@ -79,11 +79,8 @@ module.exports = function register(socket, ctx) {
     if (!userHasPermission(me, permission, channel.id)) return 'You can only change what you may do in this channel yourself';
     if (roleId) return roleRefusal(roleId);
     if (!userId) return null;
-    if (permission === 'see_channel') {
-      if (db.prepare('SELECT 1 FROM users WHERE id = ? AND is_guest = 1').get(userId)) return 'Guests only see the channels they were put in';
-      // Letting someone in takes no rank, as anywhere else.
-      if (allowed && userId !== me) return null;
-    }
+    // Letting someone in takes no rank, as anywhere else.
+    if (permission === 'see_channel' && allowed && userId !== me) return null;
     // Their own line may go along when the whole list does.
     return syncing && userId === me ? null : personRefusal(userId);
   }
@@ -126,6 +123,7 @@ module.exports = function register(socket, ctx) {
   }
 
   function saved(channel, members, details) {
+    ctx.memberView?.permissionsChanged();
     follow(members);
     broadcastChannelLists();
     for (const { code } of db.prepare('SELECT code FROM channels WHERE id = ? OR (parent_channel_id = ? AND access_synced = 1)').all(channel.id, channel.id)) emitOnlineUsers(code);

@@ -1,8 +1,7 @@
 // Server Admin controls in Settings: remove, mute, ban and delete-user
 // confirmations, bans, banned IPs, deleted users, the member list, cleanup,
 // backups and restore, server updates, sign-ups, auto-mod,
-// tunnel, the server invite code, registration token, default and guest
-// channels, invite links, and the voice connectivity test.
+// tunnel, guest channels, invite links, and the voice connectivity test.
 
 export default {
 
@@ -522,30 +521,10 @@ _bindAdminControls() {
     }
   });
 
-  // ── Whitelist controls (admin) ───────────────────────
-  // Whitelist toggle, saved via admin Save button
-
-  document.getElementById('whitelist-add-btn').addEventListener('click', () => {
-    const input = document.getElementById('whitelist-username-input');
-    const username = input.value.trim();
-    if (!username) return;
-    this.socket.emit('whitelist-add', { username });
-    input.value = '';
-  });
-
-  document.getElementById('whitelist-username-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') document.getElementById('whitelist-add-btn').click();
-  });
-
-  // Listen for whitelist list updates
-  this.socket.on('whitelist-list', (list) => {
-    this._renderWhitelist(list);
-  });
-
   // ── Auto-Mod panel (v3.42.0) ─────────────────────────────
   // Wired here alongside the other admin-settings controls. Its settings
-  // apply immediately rather than through the Save flow, matching how the
-  // whitelist and tunnel controls already behave.
+  // apply immediately rather than through the Save flow, as the tunnel
+  // controls do.
   if (typeof this._initAutomodPanel === 'function') {
     this._initAutomodPanel();
     this.socket.emit('get-automod-domains');
@@ -576,19 +555,6 @@ _bindAdminControls() {
     });
   }
 
-  // ── Registration token (#5344), independent of whitelist ──
-  document.getElementById('registration-token-enabled')?.addEventListener('change', (e) => {
-    this.socket.emit('update-server-setting', {
-      key: 'registration_token_enabled',
-      value: e.target.checked ? 'true' : 'false'
-    });
-  });
-  document.getElementById('invites-bypass-registration-token')?.addEventListener('change', (e) => {
-    this.socket.emit('update-server-setting', {
-      key: 'invites_bypass_registration_token',
-      value: e.target.checked ? 'true' : 'false'
-    });
-  });
   document.getElementById('automod-ai-enabled')?.addEventListener('change', (e) => {
     this.socket.emit('update-server-setting', {
       key: 'automod_ai_enabled',
@@ -598,211 +564,39 @@ _bindAdminControls() {
   document.getElementById('test-connectivity-btn')?.addEventListener('click', () => {
     this._runConnectivityTest();
   });
-  document.getElementById('generate-registration-token-btn')?.addEventListener('click', () => {
-    this.socket.emit('generate-registration-token');
-  });
-  document.getElementById('clear-registration-token-btn')?.addEventListener('click', async () => {
-    if (!await this._confirm(t('settings.admin.registration.clear_confirm'))) return;
-    this.socket.emit('clear-registration-token');
-  });
-  document.getElementById('copy-registration-token-btn')?.addEventListener('click', async () => {
-    const tok = document.getElementById('registration-token-value')?.textContent?.trim();
-    if (!tok || tok === '-') return;
-    const onCopied = () => this._showToast?.(t('settings.admin.registration.copied'), 'success');
-    // The old handler toasted "copied" from the rejection path too, so in the
-    // desktop app (clipboard write refused without a fresh user activation)
-    // the toast lied while the clipboard kept its previous contents.
-    try {
-      const res = await window.havenDesktop?.clipboardWriteText?.(tok);
-      if (res?.ok) return onCopied();
-    } catch { /* desktop bridge refused: try the browser clipboard next */ }
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('no clipboard api');
-      await navigator.clipboard.writeText(tok);
-      return onCopied();
-    } catch {
-      let ok = false;
-      this._copyTextFallback(tok, () => { ok = true; onCopied(); });
-      if (!ok) this._showToast?.(t('settings.admin.registration.copy_failed'), 'error');
-    }
-  });
 
-  // ── Default join channels (#5345) ──────────────────
-  const _renderDefaultJoinChannels = () => {
-    const host = document.getElementById('default-join-channels-list');
-    if (!host) return;
-    const all = (this.channels || []).filter(c =>
-      !c.is_dm && !c.parent_channel_id &&
-      !c.is_private
-    );
-    if (all.length === 0) {
-      host.innerHTML = `<p class="muted-text" style="margin:4px 0;font-size:0.85rem">${t('settings.admin.invite_links.no_public_channels')}</p>`;
-      return;
-    }
-    let selected = null; // null = "all"
-    try {
-      const raw = this.serverSettings?.default_join_channels;
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) selected = new Set(parsed.map(n => parseInt(n)));
-      }
-    } catch { /* fall back to all */ }
-    host.innerHTML = all.map(ch => {
-      const checked = (selected === null) || selected.has(ch.id);
-      return `<label style="display:flex;align-items:center;gap:6px;padding:3px 4px;font-size:0.85rem">
-        <input type="checkbox" class="default-join-channel-cb" data-cid="${ch.id}" ${checked ? 'checked' : ''}>
-        <span>#${this._escapeHtml(ch.name || '')}</span>
-      </label>`;
-    }).join('');
-  };
-  this._renderDefaultJoinChannels = _renderDefaultJoinChannels;
-  document.getElementById('default-join-channels-all-btn')?.addEventListener('click', () => {
-    document.querySelectorAll('.default-join-channel-cb').forEach(cb => { cb.checked = true; });
-  });
-  document.getElementById('default-join-channels-none-btn')?.addEventListener('click', () => {
-    document.querySelectorAll('.default-join-channel-cb').forEach(cb => { cb.checked = false; });
-  });
-  document.getElementById('default-join-channels-save-btn')?.addEventListener('click', () => {
-    const cbs = Array.from(document.querySelectorAll('.default-join-channel-cb'));
-    const total = cbs.length;
-    const picked = cbs.filter(cb => cb.checked).map(cb => parseInt(cb.dataset.cid)).filter(Number.isFinite);
-    // "All checked" → store empty string so the default ("all public") logic kicks in
-    const value = (picked.length === total) ? '' : JSON.stringify(picked);
-    this.socket.emit('update-server-setting', { key: 'default_join_channels', value });
-    this._showToast?.(picked.length === total
-      ? t('settings.admin.default_join.all')
-      : t(picked.length === 1 ? 'settings.admin.default_join.one' : 'settings.admin.default_join.other', { count: picked.length }),
-      'success');
-  });
-
-  // ── Guest channel whitelist (#5381) ────────────────
-  const _renderGuestChannels = () => {
-    const host = document.getElementById('guest-channels-list');
-    if (!host) return;
-    const chans = (this.channels || []).filter(c => !c.is_dm);
-    if (chans.length === 0) {
-      host.innerHTML = `<p class="muted-text" style="margin:4px 0;font-size:0.85rem">${t('settings.admin.invite_links.no_channels')}</p>`;
-      return;
-    }
-    // CSV of channel ids. Empty string = no channels (guests can log in but have nowhere to go).
-    // (#5401) Sub-channels and voice rooms are listed individually so admins
-    // grant guests exactly the channels they intend, no implicit cascade.
-    const raw = this.serverSettings?.guest_channels || '';
-    const selected = new Set(
-      raw.split(',').map(s => s.trim()).filter(Boolean).map(s => parseInt(s)).filter(Number.isFinite)
-    );
-
-    const parents = chans.filter(c => !c.parent_channel_id)
-      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || String(a.name || '').localeCompare(String(b.name || '')));
-    const subsByParent = new Map();
-    chans.filter(c => c.parent_channel_id).forEach(c => {
-      if (!subsByParent.has(c.parent_channel_id)) subsByParent.set(c.parent_channel_id, []);
-      subsByParent.get(c.parent_channel_id).push(c);
-    });
-    for (const list of subsByParent.values()) {
-      list.sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || String(a.name || '').localeCompare(String(b.name || '')));
-    }
-
-    const tagsFor = (ch) => {
-      const tags = [];
-      if (ch.is_private) tags.push(t('settings.admin.guest_access.private'));
-      if (ch.text_enabled === 0 && ch.voice_enabled) tags.push(t('settings.admin.guest_access.voice'));
-      return tags.length
-        ? ` <small style="color:var(--text-muted)">(${tags.join(', ')})</small>` : '';
-    };
-    const row = (ch, isSub) => {
-      const checked = selected.has(ch.id);
-      const prefix = isSub ? '↳ ' : '#';
-      const parentAttr = isSub ? ` data-parent="${ch.parent_channel_id}"` : '';
-      return `<label style="display:flex;align-items:center;gap:6px;padding:3px 4px;font-size:0.85rem${isSub ? ';margin-left:18px' : ''}">
-        <input type="checkbox" class="guest-channel-cb" data-cid="${ch.id}"${parentAttr} ${checked ? 'checked' : ''}>
-        <span>${prefix}${this._escapeHtml(ch.name || '')}${tagsFor(ch)}</span>
-      </label>`;
-    };
-
-    let html = '';
-    for (const p of parents) {
-      html += row(p, false);
-      for (const sub of (subsByParent.get(p.id) || [])) html += row(sub, true);
-    }
-    host.innerHTML = html;
-    const toggle = document.getElementById('guests-enabled');
-    if (toggle) toggle.checked = (this.serverSettings?.guests_enabled === 'true');
-    const voiceToggle = document.getElementById('guests-allow-voice');
-    if (voiceToggle) voiceToggle.checked = (this.serverSettings?.guests_allow_voice !== 'false');
-  };
-  this._renderGuestChannels = _renderGuestChannels;
+  // ── Join as Guest (#5381) ──────────────────────────
   document.getElementById('guests-enabled')?.addEventListener('change', (e) => {
     this.socket.emit('update-server-setting', { key: 'guests_enabled', value: e.target.checked ? 'true' : 'false' });
     this._showToast?.(t(e.target.checked ? 'settings.admin.guest_access.enabled' : 'settings.admin.guest_access.disabled'), 'success');
   });
-  document.getElementById('guests-allow-voice')?.addEventListener('change', (e) => {
-    this.socket.emit('update-server-setting', { key: 'guests_allow_voice', value: e.target.checked ? 'true' : 'false' });
-    this._showToast?.(t(e.target.checked ? 'settings.admin.guest_access.voice_on' : 'settings.admin.guest_access.voice_off'), 'success');
-  });
-  document.getElementById('guest-channels-all-btn')?.addEventListener('click', () => {
-    document.querySelectorAll('.guest-channel-cb').forEach(cb => { cb.checked = true; });
-  });
-  document.getElementById('guest-channels-none-btn')?.addEventListener('click', () => {
-    document.querySelectorAll('.guest-channel-cb').forEach(cb => { cb.checked = false; });
-  });
-  // A sub-channel only appears in the sidebar nested under its parent, so a
-  // guest needs the parent too. Keep the checkboxes consistent: ticking a sub
-  // ticks its parent; unticking a parent unticks its sub-channels. (#5401)
-  document.getElementById('guest-channels-list')?.addEventListener('change', (e) => {
-    const cb = e.target.closest?.('.guest-channel-cb');
-    if (!cb) return;
-    if (cb.checked && cb.dataset.parent) {
-      const parent = document.querySelector(`.guest-channel-cb[data-cid="${cb.dataset.parent}"]`);
-      if (parent) parent.checked = true;
-    }
-    if (!cb.checked && !cb.dataset.parent) {
-      document.querySelectorAll(`.guest-channel-cb[data-parent="${cb.dataset.cid}"]`)
-        .forEach(sub => { sub.checked = false; });
-    }
-  });
-  document.getElementById('guest-channels-save-btn')?.addEventListener('click', () => {
-    const cbs = Array.from(document.querySelectorAll('.guest-channel-cb'));
-    const picked = cbs.filter(cb => cb.checked).map(cb => parseInt(cb.dataset.cid)).filter(Number.isFinite);
-    const value = picked.join(',');
-    this.socket.emit('update-server-setting', { key: 'guest_channels', value });
-    this._showToast?.(picked.length === 0
-      ? t('settings.admin.guest_access.zero')
-      : t(picked.length === 1 ? 'settings.admin.guest_access.one' : 'settings.admin.guest_access.other', { count: picked.length }),
-      'success');
-  });
 
   // ── Managed invite links (multi-code menu) ─────────
-  const _invitePublicChannels = () => (this.channels || []).filter(c =>
-    !c.is_dm && !c.parent_channel_id && !c.is_private);
-
-  // Build a list of public-channel checkboxes. selectedSet === null → all checked
-  // ("grant all public"); otherwise only the ids in the set are checked.
-  const _inviteChannelChecks = (cls, selectedSet) => {
-    const all = _invitePublicChannels();
-    if (!all.length) return `<p class="muted-text" style="margin:4px 0;font-size:0.85rem">${t('settings.admin.invite_links.no_public_channels')}</p>`;
-    return all.map(ch => {
-      const checked = (selectedSet === null) || selectedSet.has(ch.id);
-      return `<label style="display:flex;align-items:center;gap:6px;padding:3px 4px;font-size:0.85rem">
-        <input type="checkbox" class="${cls}" data-cid="${ch.id}" ${checked ? 'checked' : ''}>
-        <span>#${this._escapeHtml(ch.name || '')}</span></label>`;
-    }).join('');
+  // The roles they may put on a link, asked for when the window opens.
+  let inviteRoles = [];
+  // A role that is on the link already stays in its list, whoever put it there.
+  const _inviteRoleOptions = (current = null) => {
+    const roles = current && !inviteRoles.some(r => r.id === current.id) ? [current, ...inviteRoles] : inviteRoles;
+    return `<option value="">${t('settings.admin.invite_links.no_role')}</option>`
+      + roles.map(r => `<option value="${r.id}" ${r.id === current?.id ? 'selected' : ''}>${this._escapeHtml(r.name)}</option>`).join('');
   };
-
-  const _renderInviteCreateChannels = (force) => {
-    const host = document.getElementById('invite-new-channels');
-    if (!host) return;
-    // Don't clobber an in-progress selection on routine settings refreshes.
-    if (!force && host.querySelector('.invite-new-channel-cb')) return;
-    host.innerHTML = _inviteChannelChecks('invite-new-channel-cb', null);
-  };
-  this._renderInviteCreateChannels = _renderInviteCreateChannels;
+  this._loadInviteRoles = () => this.socket.emit('get-invite-roles', {}, (res) => {
+    inviteRoles = res?.roles || [];
+    const row = document.getElementById('invite-new-role-row');
+    row.style.display = inviteRoles.length ? '' : 'none';
+    const pick = document.getElementById('invite-new-role'), was = pick.value;
+    pick.innerHTML = _inviteRoleOptions();
+    if (inviteRoles.some(r => String(r.id) === was)) pick.value = was;
+    _renderInviteCodes(this._inviteCodes);
+  });
 
   const _renderInviteCodes = (list) => {
     this._inviteCodes = Array.isArray(list) ? list : [];
+    // Every link waits while nobody can join.
+    const paused = this.serverSettings?.who_can_join === 'nobody';
     const countEl = document.getElementById('invite-links-count');
     if (countEl) {
-      const active = this._inviteCodes.filter(c => c.enabled && !c.is_expired).length;
+      const active = paused ? 0 : this._inviteCodes.filter(c => c.enabled && !c.is_expired).length;
       countEl.textContent = this._inviteCodes.length ? t('settings.admin.invite_links.count', { active, total: this._inviteCodes.length }) : '';
     }
     const host = document.getElementById('invite-codes-list');
@@ -829,21 +623,19 @@ _bindAdminControls() {
       /^https?:\/\/(localhost|127\.0\.0\.1|\[?::1\]?)(:|$)/i.test(origin);
     host.innerHTML = (localOnly
       ? `<p class="settings-hint invite-local-hint" style="margin:0 0 8px">${t('settings.admin.invite_links.local_address_hint')}</p>`
-      : '') + this._inviteCodes.map(ic => {
+      : '') + (paused ? `<p class="settings-hint" style="margin:0 0 8px">⏸️ ${t('settings.admin.invite_links.paused_hint')}</p>` : '') + this._inviteCodes.map(ic => {
       const status = !ic.enabled
         ? `<span style="color:var(--text-muted)">● ${t('settings.admin.invite_links.disabled')}</span>`
         : ic.max_uses > 0 && ic.use_count >= ic.max_uses
           ? `<span style="color:var(--text-secondary,#9498b3)">● ${t('settings.admin.invite_links.used')}</span>`
           : ic.is_expired
             ? `<span style="color:var(--danger,#e84a4a)">● ${t('settings.admin.invite_links.expired')}</span>`
+            : paused
+              ? `<span style="color:var(--text-secondary,#9498b3)" title="${t('settings.admin.invite_links.paused_hint')}">● ${t('settings.admin.invite_links.paused')}</span>`
             : ic.waiting
               ? `<span style="color:var(--text-secondary,#9498b3)" title="${t('settings.admin.invite_links.on_hold_hint')}">● ${t('settings.admin.invite_links.on_hold')}</span>`
               : `<span style="color:var(--green,#43b581)">● ${t('settings.admin.invite_links.active')}</span>`;
       const link = `${origin}/?invite=${encodeURIComponent(ic.code)}`;
-      const chCount = !ic.channels ? t('settings.admin.invite_links.channel_all') : t(ic.channels.length === 1
-          ? 'settings.admin.invite_links.channel_one'
-          : 'settings.admin.invite_links.channel_other', { count: ic.channels.length }
-      );
       const madeOn = ic.created_at ? this._fmtDateTime(ic.created_at) : '';
       const madeBy = ic.old_code ? t('settings.admin.invite_links.from_old_code')
         : ic.created_by_name ? t('settings.admin.invite_links.made_by', { name: ic.created_by_name, date: madeOn })
@@ -851,33 +643,27 @@ _bindAdminControls() {
       const uses = ic.max_uses > 0 ? `${ic.use_count} / ${ic.max_uses}` : `${ic.use_count}`;
       const expiry = ic.expires_at ? this._fmtDateTime(ic.expires_at) : t('settings.admin.invite_links.never');
       const label = ic.label ? this._escapeHtml(ic.label) : `<em style="opacity:.6">${t('settings.admin.invite_links.no_label')}</em>`;
-      const editorChannels = _inviteChannelChecks('invite-edit-channel-cb', ic.channels ? new Set(ic.channels) : null);
       return `<div class="invite-code-card" data-id="${ic.id}" style="border:1px solid var(--border);border-radius:8px;padding:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-          <div style="font-weight:600">${label} &nbsp;<code style="font-size:.85rem">${this._escapeHtml(ic.code)}</code></div>
+          <div style="font-weight:600">${label} ${ic.code ? `&nbsp;<code style="font-size:.85rem">${this._escapeHtml(ic.code)}</code>` : ''}</div>
           <div style="font-size:.8rem">${status}</div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;margin-top:6px">
+        ${ic.code ? `<div style="display:flex;align-items:center;gap:6px;margin-top:6px">
           <input type="text" readonly value="${this._escapeHtml(link)}" class="settings-text-input" style="flex:1;min-width:0;font-size:.8rem" data-role="invite-link">
           <button class="btn-sm" data-act="copy" title="${t('settings.admin.invite_links.copy_link')}">📋</button>
-        </div>
+        </div>` : `<p class="settings-hint" style="margin:6px 0 0">🔒 ${t('settings.admin.invite_links.code_hidden')}</p>`}
         <div style="font-size:.8rem;opacity:.8;margin-top:6px;display:flex;gap:12px;flex-wrap:wrap">
-          <span>${t('settings.admin.invite_links.grants')} ${chCount}</span><span>${t('settings.admin.invite_links.uses')} ${uses}</span><span>${t('settings.admin.invite_links.expires')} ${this._escapeHtml(expiry)}</span>
+          <span>${t('settings.admin.invite_links.gives')} ${ic.role ? this._escapeHtml(ic.role.name) : t('settings.admin.invite_links.no_role')}</span><span>${t('settings.admin.invite_links.uses')} ${uses}</span><span>${t('settings.admin.invite_links.expires')} ${this._escapeHtml(expiry)}</span>
         </div>
         <div style="font-size:.8rem;opacity:.8;margin-top:4px">${this._escapeHtml(madeBy)}</div>
         <div style="display:flex;gap:4px;margin-top:8px;flex-wrap:wrap">
           <button class="btn-sm" data-act="toggle">${t(ic.enabled ? 'settings.admin.invite_links.disable' : 'settings.admin.invite_links.enable')}</button>
           <button class="btn-sm" data-act="edit">${t('msg_toolbar.edit')}</button>
           <button class="btn-sm" data-act="delete">${t('msg_toolbar.delete')}</button>
-          <button class="btn-sm" data-act="copy_card" title="${t('settings.admin.invite_links.copy_email_card')}" style="margin-left:auto">✉️</button>
+          ${ic.code ? `<button class="btn-sm" data-act="copy_card" title="${t('settings.admin.invite_links.copy_email_card')}" style="margin-left:auto">✉️</button>` : ''}
         </div>
         <div class="invite-code-editor" style="display:none;margin-top:10px;padding-top:8px;border-top:1px dashed var(--border)">
-          <h6 style="margin:0 0 4px;font-size:.8rem;font-weight:600">${t('settings.admin.invite_links.channels_granted')}</h6>
-          <div class="invite-edit-channels" style="max-height:160px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:6px">${editorChannels}</div>
-          <div style="display:flex;gap:4px;margin-top:4px">
-            <button class="btn-sm" data-act="edit-all">${t('settings.admin.invite_links.select_all')}</button>
-            <button class="btn-sm" data-act="edit-none">${t('settings.admin.invite_links.select_none')}</button>
-          </div>
+          ${inviteRoles.length || ic.role ? `<label class="select-row"><span>${t('settings.admin.invite_links.role')}</span><select class="settings-number-input" style="width:auto;max-width:200px" data-role="edit-role">${_inviteRoleOptions(ic.role)}</select></label>` : ''}
           <label class="select-row" style="margin-top:8px"><span>${t('settings.admin.invite_links.max_uses')}</span><input type="number" min="${minUsesInput}" max="${maxUsesInput}" value="${ic.max_uses || 0}" class="settings-number-input" data-role="edit-maxuses"></label>
           <label class="select-row" style="margin-top:4px"><span>${t('settings.admin.invite_links.reset_expiry')}</span>
             <select class="settings-number-input" data-role="edit-expiry" style="width: 6.5rem;">
@@ -901,20 +687,9 @@ _bindAdminControls() {
 
   this.socket.on('invite-codes-list', (list) => { _renderInviteCodes(list); });
 
-  // Create form: select all / none + create
-  document.getElementById('invite-new-channels-all')?.addEventListener('click', () => {
-    document.querySelectorAll('.invite-new-channel-cb').forEach(cb => { cb.checked = true; });
-  });
-  document.getElementById('invite-new-channels-none')?.addEventListener('click', () => {
-    document.querySelectorAll('.invite-new-channel-cb').forEach(cb => { cb.checked = false; });
-  });
   document.getElementById('invite-create-btn')?.addEventListener('click', () => {
     const label = document.getElementById('invite-new-label')?.value.trim() || '';
-    const cbs = Array.from(document.querySelectorAll('.invite-new-channel-cb'));
-    const total = cbs.length;
-    const picked = cbs.filter(cb => cb.checked).map(cb => parseInt(cb.dataset.cid)).filter(Number.isFinite);
-    // All checked → [] = "grant all public" (future-proof as new channels appear).
-    const channels = picked;
+    const roleId = parseInt(document.getElementById('invite-new-role')?.value) || null;
 
     const maxUsesValue = document.getElementById('invite-new-maxuses')?.value;
     const maxUses = maxUsesValue === '' ? 1 : parseInt(maxUsesValue);
@@ -923,10 +698,11 @@ _bindAdminControls() {
     const expiresInHours = expiryValue === '' ? 720 : parseInt(expiryValue);
 
     const slug = document.getElementById('invite-new-slug')?.value.trim() || '';
-    const payload = { label, channels, maxUses, expiresInHours };
+    const payload = { label, roleId, maxUses, expiresInHours };
     if (slug) payload.code = slug;
     this.socket.emit('create-invite-code', payload);
-    // Reset the form fields (channel checks reset on the next list render).
+    // Reset the form fields.
+    document.getElementById('invite-new-role').value = '';
     const lblEl = document.getElementById('invite-new-label'); if (lblEl) lblEl.value = '';
     const slugEl = document.getElementById('invite-new-slug'); if (slugEl) slugEl.value = '';
     const muEl = document.getElementById('invite-new-maxuses'); if (muEl) muEl.value = '1';
@@ -969,7 +745,7 @@ _bindAdminControls() {
     } else if (act === 'toggle') {
       this.socket.emit('update-invite-code', { id, enabled: ic ? !ic.enabled : true });
     } else if (act === 'delete') {
-      if (await this._confirm(t('settings.admin.invite_links.delete_confirm', { code: ic?.code || id }), { danger: true })) {
+      if (await this._confirm(t('settings.admin.invite_links.delete_confirm', { code: ic?.code || ic?.label || id }), { danger: true })) {
         this.socket.emit('delete-invite-code', { id });
       }
     } else if (act === 'edit') {
@@ -978,25 +754,22 @@ _bindAdminControls() {
     } else if (act === 'cancel') {
       const ed = card.querySelector('.invite-code-editor');
       if (ed) ed.style.display = 'none';
-    } else if (act === 'edit-all') {
-      card.querySelectorAll('.invite-edit-channel-cb').forEach(cb => { cb.checked = true; });
-    } else if (act === 'edit-none') {
-      card.querySelectorAll('.invite-edit-channel-cb').forEach(cb => { cb.checked = false; });
     } else if (act === 'save') {
-      const cbs = Array.from(card.querySelectorAll('.invite-edit-channel-cb'));
-      const total = cbs.length;
-      const picked = cbs.filter(cb => cb.checked).map(cb => parseInt(cb.dataset.cid)).filter(Number.isFinite);
-      const channels = picked;
+      // Only what changed: more uses for a link whose role isn't theirs to
+      // give is refused. A link that waits for whoever gave its role is theirs
+      // once they save it.
+      const payload = { id }, had = ic?.role?.id || null;
       const maxUses = parseInt(card.querySelector('[data-role="edit-maxuses"]')?.value) || 0;
-      const payload = { id, channels, maxUses };
+      if (maxUses !== (ic?.max_uses || 0)) payload.maxUses = maxUses;
+      const pick = card.querySelector('[data-role="edit-role"]'), roleId = pick ? parseInt(pick.value) || null : had;
+      if (roleId !== had || (had && ic.waiting && ic.may_give)) payload.roleId = roleId;
       const exp = parseInt(card.querySelector('[data-role="edit-expiry"]')?.value);
       if (Number.isFinite(exp) && exp >= 0) payload.expiresInHours = exp;
+      if (Object.keys(payload).length === 1) { card.querySelector('.invite-code-editor').style.display = 'none'; return; }
       this.socket.emit('update-invite-code', payload);
     }
   });
 
-  // Invite Links popout: open/close. Refresh the list and create-form channels
-  // on open so the modal always reflects current state.
   // Active sessions. Refreshed whenever the Account settings pane is opened
   // rather than polled, since the list is only interesting while you look at it.
   document.getElementById('revoke-sessions-btn')?.addEventListener('click', async () => {
@@ -1267,10 +1040,7 @@ _openInviteLinksModal() {
   const modal = document.getElementById('invite-links-modal');
   if (!modal) return;
   if (!this.user.isAdmin && !this._hasGlobalPerm('manage_server') && !this._hasGlobalPerm('invite_users')) return this._showToast(t('settings.admin.invite_links_no_permission'), 'error');
-  if (typeof this._renderInviteCreateChannels === 'function') {
-    try { this._renderInviteCreateChannels(true); } catch (err) { console.warn('[Admin] _renderInviteCreateChannels failed', err); }
-  }
-  if (this.socket?.connected) { try { this.socket.emit('get-invite-codes'); } catch (err) { console.warn('[Admin] could not request invite codes', err); } }
+  if (this.socket?.connected) { try { this.socket.emit('get-invite-codes'); this._loadInviteRoles(); } catch (err) { console.warn('[Admin] could not request invite codes', err); } }
   modal.style.display = 'flex';
 
   // Setup max invite uses input limits.

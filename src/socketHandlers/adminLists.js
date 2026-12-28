@@ -4,6 +4,7 @@
 //
 //   get-audit-log        (filters, callback)
 //   get-invite-codes     answered with invite-codes-list
+//   get-invite-roles     (_, callback), the roles they may put on a link
 //   get-media-cache-stats, get-automod-domains, get-automod-log { limit? }
 //   get-link-policy      (_, callback?), which everyone may read
 //
@@ -13,7 +14,7 @@
 const { canReach } = require('./channelAccess');
 const createPermissions = require('./asyncPermissions');
 const { runSync, runAsync } = require('../db/transactionSteps');
-const { inviteCodes, automodDomains, automodInfractions, blockedHosts } = require('../db/adminLists');
+const { inviteCodes, inviteRoles, automodDomains, automodInfractions, blockedHosts } = require('../db/adminLists');
 const readAuditLog = require('../db/auditLog');
 
 const LINKS_NOT_FILTERED = { enabled: false, mode: 'off', allow: [], deny: [], scanDms: false };
@@ -35,7 +36,8 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       if (!socket.user.isAdmin && !await perms.userHasPermission(socket.user.id, 'view_audit_log')) {
         return cb({ error: 'Permission denied' });
       }
-      cb(await readAuditLog(db.async || db, opts, socket.user));
+      cb(await readAuditLog(db.async || db, opts, socket.user,
+        ch => socket.user.isAdmin || perms.userHasPermission(socket.user.id, 'see_channel', ch.id)));
     } catch (err) {
       console.error('get-audit-log error:', err);
       cb({ error: 'Failed to load audit log' });
@@ -47,9 +49,16 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const { id } = socket.user;
     const all = yield* isManager();
     if (!all && !(yield perms.userHasPermission(id, 'invite_users'))) return;
-    socket.emit('invite-codes-list', yield* inviteCodes(db, all ? null : id));
+    socket.emit('invite-codes-list', yield* inviteCodes(db, id, all ? null : id));
   }());
   on('get-invite-codes', sendInviteCodes);
+
+  // For the role picker of a link.
+  on('get-invite-roles', (_data, callback) => run(function* () {
+    if (typeof callback !== 'function') return;
+    const may = (yield* isManager()) || (yield perms.userHasPermission(socket.user.id, 'invite_users'));
+    callback({ roles: may ? yield* inviteRoles(db, socket.user.id) : [] });
+  }()));
 
   // Media cache size, so an admin can see what proxying costs them on disk
   // before deciding whether to leave it on. (v3.43.0)

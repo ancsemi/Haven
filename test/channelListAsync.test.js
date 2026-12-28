@@ -26,7 +26,8 @@ const createPermissions = require('../src/socketHandlers/permissions');
 const createChannelLists = require('../src/socketHandlers/channelList');
 const registerChannels = require('../src/socketHandlers/channels');
 const accessLists = require('../src/accessLists');
-const { sync, keepOut } = require('../src/channelMembership');
+const { sync } = require('../src/channelMembership');
+const { leftByTheRest } = require('./socketServerHarness');
 const db = database.initDatabase();
 const sqliteAsync = db.async;
 require('../src/forumUnread').ensureTable(db);
@@ -82,11 +83,10 @@ db.prepare('INSERT INTO dm_group_invites (channel_id, user_id, invited_by) VALUE
 const line = db.prepare('INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, ?, ?)');
 for (const perm of ['see_channel', 'manage_channel_settings', 'manage_access']) line.run(privateRoom, users.alice, perm, 1);
 line.run(privateRoom, users.alice, 'manage_sub_channels', 0);
-line.run(readOnly, users.alice, 'read_only_override', 1);
+line.run(readOnly, users.alice, 'send_messages', 1);
 // Whoever is not in an open channel yet stays out of it, and the rest follows.
-for (const id of [general, readOnly, forum]) keepOut(db, id);
+for (const id of [general, readOnly, forum]) leftByTheRest(db, id);
 sync(db);
-db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('default_join_channels', ?)").run(JSON.stringify([general]));
 const post = db.prepare('INSERT INTO messages (channel_id, user_id, content, type, thread_id, created_at) VALUES (?, ?, ?, ?, ?, ?)');
 const first = post.run(general, users.bob, 'read', 'user', null, '2026-01-03 00:00:00').lastInsertRowid;
 post.run(general, null, 'imported', 'user', null, '2026-01-03 00:01:00');
@@ -230,9 +230,9 @@ for (const backend of ['sqlite', 'postgres']) {
       await driver.prepare('DELETE FROM channel_members WHERE user_id = ?').run(users.healer);
       const repaired = await Promise.all(Array.from({ length: 4 }, () => lists.getEnrichedChannelsAsync(users.healer, false)));
       assert.ok(repaired.every(chans => chans.some(ch => ch.id === general)));
-      const memberships = await driver.prepare('SELECT channel_id FROM channel_members WHERE user_id = ?').all(users.healer);
+      const memberships = await driver.prepare('SELECT channel_id FROM channel_members WHERE user_id = ? ORDER BY channel_id').all(users.healer);
       assert.equal(new Set(memberships.map(row => row.channel_id)).size, memberships.length);
-      assert.deepEqual(memberships, [{ channel_id: general }]);
+      assert.deepEqual(memberships.map(row => row.channel_id), [general, readOnly, forum], 'every open channel');
     });
 
     if (fixture) {

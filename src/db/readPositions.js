@@ -63,6 +63,17 @@ function seedJoinBaseline(driver, userId) {
   return forums();
 }
 
+// The other way around: a channel that comes with a history, for someone who
+// is here already. SQLite only, as importing is.
+function seedChannelBaseline(db, userId, channelId) {
+  db.prepare(`INSERT INTO read_positions (user_id, channel_id, last_read_message_id)
+    SELECT ?, c.id, COALESCE(${latestTopSql('c.id')}, 0) FROM channels c WHERE c.id = ? ON CONFLICT (user_id, channel_id) DO NOTHING`).run(userId, channelId);
+  db.prepare(`INSERT INTO thread_reads (user_id, thread_id, last_read_reply_id)
+    SELECT ?, m.id, COALESCE((SELECT MAX(r.id) FROM messages r WHERE r.thread_id = m.id), 0)
+    FROM messages m JOIN channels c ON c.id = m.channel_id
+    WHERE m.channel_id = ? AND m.thread_id IS NULL AND c.is_forum != 0 ON CONFLICT (user_id, thread_id) DO NOTHING`).run(userId, channelId);
+}
+
 module.exports = function createReadPositions(db) {
   function upsert(driver) {
     const maximum = driver.kind === 'postgres'
@@ -220,6 +231,7 @@ module.exports = function createReadPositions(db) {
 
 module.exports.advanceThreadRead = advanceThreadRead;
 module.exports.seedJoinBaseline = seedJoinBaseline;
+module.exports.seedChannelBaseline = seedChannelBaseline;
 module.exports.openThreadRead = openThreadRead;
 module.exports.latestTopSql = latestTopSql;
 module.exports.latestByChannelSql = latestByChannelSql;

@@ -44,10 +44,8 @@ test('the click joins only for someone allowed to use voice', () => {
   assert.equal(app([], { isAdmin: false }, ['use_voice'])._canUseVoice(), true);
   assert.equal(app([], { isAdmin: false }, [])._canUseVoice(), false);
   assert.equal(app([], { isAdmin: true }, [])._canUseVoice(), true);
-  const guest = app([], { isGuest: true }, []);
-  assert.equal(guest._canUseVoice(), true);
-  guest.serverSettings = { guests_allow_voice: 'false' };
-  assert.equal(guest._canUseVoice(), false);
+  assert.equal(app([], { isGuest: true }, ['use_voice'])._canUseVoice(), true, 'a guest goes by the same permission');
+  assert.equal(app([], { isGuest: true }, [])._canUseVoice(), false);
 });
 
 test('the channel click joins a voice-only channel unless already in its voice', () => {

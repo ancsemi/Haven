@@ -1042,17 +1042,15 @@ _showAdminResetPwReveal(username, tempPassword) {
   });
 },
 
-// Handing the server over lives in Settings > Members, admin only. It used to
+// Handing the server over lives in Settings > Server, Owner only. It used to
 // sit in every member's right-click menu next to Kick and Ban, one slip of a
 // finger away on a phone. The member is picked by name here, and the same
 // password-confirmed window follows.
 _setupTransferAdminRow() {
-  const row = document.getElementById('transfer-admin-row');
   const input = document.getElementById('transfer-admin-member');
   const btn = document.getElementById('transfer-admin-btn');
   const list = document.getElementById('transfer-admin-members');
-  if (!row || !input || !btn || !list) return;
-  row.style.display = this.user?.isOwner ? '' : 'none';
+  if (!input || !btn || !list) return;
   let members = [];
   const load = () => {
     if (members.length || !this.user?.isOwner) return;

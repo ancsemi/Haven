@@ -2,6 +2,7 @@
 
 const bcrypt = require('bcryptjs');
 const { nsfwAllowed } = require('../messageNsfw');
+const access = require('../access');
 const { pollVotesView } = require('../polls');
 const { deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
@@ -39,7 +40,7 @@ const { parseSlash } = require('../slashParse');
 const { tagAccess } = require('../uploadTagRoles');
 const { moveToChannel } = require('../moveMessages');
 const storage = require('../storage');
-const { since, sinceJoining, isHidden, BEFORE_THEM } = require('../messageHistory');
+const { since, sinceEach, isHidden, BEFORE_THEM } = require('../messageHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
 const { advanceThreadRead, openThreadRead } = createReadPositions;
@@ -700,7 +701,7 @@ module.exports = function register(socket, ctx) {
     }
 
     // ── Access scope: non-DM channels the user belongs to ──
-    const limited = [];
+    const limited = new Map();
     if (filters.in) {
       // #code resolves by unique code (unambiguous); a bare name resolves by
       // name, which is not unique so it takes the first match.
@@ -711,7 +712,8 @@ module.exports = function register(socket, ctx) {
       if (!hasChannelAccess(target.id)) return socket.emit('search-results', empty);
       conditions.push('m.channel_id = ?');
       params.push(target.id);
-      if (ctx.historyStart(socket.user.id, target.id)) limited.push(target.id);
+      const start = ctx.historyStart(socket.user.id, target.id);
+      if (start) limited.set(target.id, start);
     } else {
       const reachable = db.prepare(`
         SELECT c.id, c.role_gate FROM channel_members cm
@@ -724,10 +726,10 @@ module.exports = function register(socket, ctx) {
       conditions.push(`m.channel_id IN (${reachable.map(() => '?').join(',')})`);
       params.push(...reachable);
       const starts = ctx.historyStarts(socket.user.id);
-      limited.push(...reachable.filter(id => starts.has(id)));
+      for (const id of reachable) if (starts.has(id)) limited.set(id, starts.get(id));
     }
     // What was posted before them, where they can't view message history.
-    const readable = sinceJoining(socket.user.id, limited);
+    const readable = sinceEach(limited);
     if (readable) { conditions.push(readable.sql); params.push(...readable.params); }
 
     // ── from:username filter ──
@@ -1196,17 +1198,18 @@ module.exports = function register(socket, ctx) {
   };
 
   // ── Delete every message you wrote (#5686) ────────────────
-  // For someone leaving a server for good. Off unless an admin turned on
-  // "Members can delete all their own messages" under Members; that switch is
-  // the permission, so the per-role delete-own-messages rule does not apply.
-  // Messages a moderator protected stay, the same as the account deletion's
+  // For someone leaving a server for good, wherever Delete Own Messages lets
+  // them. Messages a moderator protected stay, the same as the account deletion's
   // scrub. Deleting a message takes its thread along, as a single delete does.
   socket.on('self-purge-messages', async (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
     const uid = socket.user.id;
-    const allowRow = db.prepare("SELECT value FROM server_settings WHERE key = 'allow_self_purge'").get();
-    if (!allowRow || allowRow.value !== 'true') return cb({ error: 'This server does not allow deleting all your messages at once' });
+    // As when deleting them one by one: where a channel doesn't allow it they
+    // stay. Whether they still see the channel doesn't matter.
+    const anywhere = userHasPermission(uid, 'delete_own_messages'), here = access.sync(db).channelDifferences(uid);
+    const mayDelete = (channelId) => here.get(channelId)?.delete_own_messages ?? anywhere;
+    if (!anywhere && ![...here.values()].some(room => room.delete_own_messages)) return cb({ error: 'You do not have permission to delete your own messages' });
     if (socket.user.isGuest) return cb({ error: 'Guest accounts cannot do this' });
 
     const password = typeof data.password === 'string' ? data.password : '';
@@ -1225,11 +1228,11 @@ module.exports = function register(socket, ctx) {
     state.selfPurgeInFlight.add(uid);
     try {
       const rows = db.prepare(`
-        SELECT m.id, m.content, c.code, c.is_dm
+        SELECT m.id, m.content, c.code, c.is_dm, c.id AS channel_id
         FROM messages m JOIN channels c ON c.id = m.channel_id
         WHERE m.user_id = ? AND ${protectedMessages.deletableSql('m')}
-      `).all(uid);
-      const kept = db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE m.user_id = ? AND ${protectedMessages.keptSql('m')}`).get(uid).n;
+      `).all(uid).filter(r => mayDelete(r.channel_id));
+      const kept = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get(uid).n - rows.length;
       if (!rows.length) return cb({ success: true, deleted: 0, kept });
 
       // Reactions, votes, tags and thread replies follow through the foreign
@@ -1263,7 +1266,7 @@ module.exports = function register(socket, ctx) {
       logAudit({ actor: socket.user, action: 'self_purge_messages',
         target_type: 'user', target_id: uid, target_name: userRow.username,
         details: { deleted: rows.length, kept, channels: codes.size } });
-      console.log(`🗑️  ${userRow.username} (id: ${uid}) deleted all their messages: ${rows.length} removed, ${kept} protected kept`);
+      console.log(`🗑️  ${userRow.username} (id: ${uid}) deleted all their messages: ${rows.length} removed, ${kept} kept`);
       cb({ success: true, deleted: rows.length, kept });
     } catch (err) {
       console.error('Self-purge error:', err);

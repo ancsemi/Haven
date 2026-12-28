@@ -106,6 +106,23 @@ onBothServers('viewing the server as a role', async (t, { db, account, connect, 
   assert.ok(await emit(viewer, 'send-message', 'error-msg', { code: shown.code, content: 'as the role' }));
   assert.ok(await emit(viewer, 'set-slow-mode', 'error-msg', { code: shown.code, interval: 5 }));
 
+  // Without View Message History it starts empty, however long they have been there.
+  await db.prepare("INSERT INTO messages (channel_id, user_id, content, created_at) VALUES (?, ?, 'from before', '2025-05-01 10:00:00')").run(shown.id, member.id);
+  await db.prepare("UPDATE channel_members SET joined_at = '2025-01-01 00:00:00' WHERE user_id = ?").run(boss.id);
+  const read = async socket => (await emit(socket, 'get-messages', 'message-history', { code: shown.code })).messages.map(m => m.content);
+  assert.deepEqual(await read(viewer), ['from before'], 'Everyone has it');
+  await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'view_history'").run();
+  assert.deepEqual(await read(viewer), []);
+  await emit(other, 'enter-channel', 'online-users', { code: shown.code });
+  await emit(other, 'send-message', 'new-message', { code: shown.code, content: 'from after' });
+  assert.deepEqual(await read(viewer), ['from after']);
+  assert.deepEqual(await read(other), ['from before', 'from after']);
+  if (db.kind !== 'postgres') {
+    const find = async socket => (await emit(socket, 'search-messages', 'search-results', { code: shown.code, query: 'from' })).results.map(m => m.content).sort();
+    assert.deepEqual(await find(viewer), ['from after']);
+    assert.deepEqual(await find(other), ['from after', 'from before']);
+  }
+
   let heard = false;
   viewer.on('new-message', message => { heard = heard || message.channelCode === hidden.code; });
   await emit(other, 'enter-channel', 'online-users', { code: hidden.code });

@@ -2,8 +2,9 @@
 
 // View server as role: someone uses the server as if they had only the roles
 // they picked, to find out what those can do. It belongs to one connection
-// (socket.viewAs, the role ids), so their other windows and everyone else are
-// not part of it. Started and stopped in socketHandlers/viewAs.js.
+// (socket.viewAs, the role ids, and socket.viewAsSince, when it began), so
+// their other windows and everyone else are not part of it. Started and
+// stopped in socketHandlers/viewAs.js.
 //
 // src/access.js asks rolesOf() for every answer, and says yes only when both
 // the person and the picked roles may, so this never opens anything. For that
@@ -19,6 +20,10 @@ function rolesOf(userId) {
   const socket = asking.getStore();
   return socket?.viewAs && socket.user?.id === userId ? socket.viewAs : null;
 }
+
+/** When they started looking through those roles. For what goes by when someone
+ *  got in, they are as new as that. */
+const sinceOf = (userId) => (rolesOf(userId) ? asking.getStore().viewAsSince || null : null);
 
 /** Runs fn with every answer in it meant for this connection. */
 const through = (socket, fn) => (socket.viewAs || asking.getStore() ? asking.run(socket, fn) : fn());
@@ -52,4 +57,4 @@ function forRequests(getIo, userIdOf) {
  *  an upload. */
 const keep = (fn) => AsyncLocalStorage.bind(fn);
 
-module.exports = { rolesOf, through, asThemselves, leaveUnseen, forRequests, keep };
+module.exports = { rolesOf, sinceOf, through, asThemselves, leaveUnseen, forRequests, keep };

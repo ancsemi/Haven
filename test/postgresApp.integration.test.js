@@ -185,7 +185,6 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const settings = await emit(socket, 'get-server-settings', 'server-settings');
     assert.equal(settings.turnstile_secret_key, undefined);
     assert.equal(settings.ferry_bot_token, undefined);
-    assert.equal(settings.registration_token, undefined);
     assert.deepEqual(await emit(socket, 'get-preferences', 'preferences'), {});
     assert.deepEqual(await emit(socket, 'set-preference', 'preference-saved', { key: 'time_format', value: '24h' }), { key: 'time_format', value: '24h' });
     socket.emit('enter-channel', { code: room.code });
@@ -256,6 +255,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       // (#6013). A reply after that leaves the outsider behind, so a mark
       // that got through would move their read position.
       peerAccount = (await signup('ReceiptOutsider')).body;
+      await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(forum.id, peerAccount.user.id);
       await db.prepare("INSERT INTO messages (channel_id, user_id, content, thread_id) VALUES (?, ?, 'later reply', ?)").run(forum.id, alice.user.id, parent.id);
       const outsiderReads = () => db.prepare('SELECT thread_id, last_read_reply_id FROM thread_reads WHERE user_id = ? ORDER BY thread_id').all(peerAccount.user.id);
       const baseline = await outsiderReads();
@@ -1052,9 +1052,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     await db.prepare('DELETE FROM roles WHERE id = ?').run(role.id);
   });
   await t.test('single-use invites cannot be consumed twice across concurrent registrations', async () => {
-    await setting('registration_token_enabled', 'true');
-    await setting('invites_bypass_registration_token', 'true');
-    await setting('registration_token', 'private-token');
+    await setting('who_can_join', 'link');
     await db.prepare("INSERT INTO invite_codes (code, max_uses, enabled) VALUES ('single-use', 1, 1)").run();
     const results = await Promise.all([signup('inviteone', { inviteCode: 'single-use' }), signup('invitetwo', { inviteCode: 'single-use' })]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
@@ -1062,10 +1060,14 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.equal(invite.spent, 1);
     assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM invite_code_uses WHERE invite_code_id = ?').get(invite.id)).n, 1);
     assert.equal((await signup('needsinvite')).status, 403);
-    await setting('registration_token_enabled', 'false');
+    await db.prepare("INSERT INTO invite_codes (code) VALUES ('open-link')").run();
+    await setting('who_can_join', 'nobody');
+    for (const inviteCode of [undefined, 'open-link']) assert.match((await signup('outsider', { inviteCode })).body.error, /not taking new people/);
+    assert.equal(await db.prepare("SELECT id FROM users WHERE username = 'outsider'").get(), undefined);
+    await setting('who_can_join', 'anyone');
   });
   await t.test('a late signup failure rolls back the identity, invite use and EULA together', async () => {
-    await setting('registration_token_enabled', 'true');
+    await setting('who_can_join', 'link');
     await db.prepare("INSERT INTO invite_codes (code, max_uses) VALUES ('rollback-invite', 1)").run();
     await db.exec(`CREATE FUNCTION refuse_test_eula() RETURNS TRIGGER LANGUAGE plpgsql AS $$
       BEGIN
@@ -1082,15 +1084,10 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       assert.equal((await db.prepare("SELECT spent FROM invite_codes WHERE code = 'rollback-invite'").get()).spent, 0);
     } finally {
       await db.exec('DROP TRIGGER refuse_test_eula ON eula_acceptances; DROP FUNCTION refuse_test_eula()');
-      await setting('registration_token_enabled', 'false');
+      await setting('who_can_join', 'anyone');
     }
   });
-  await t.test('whitelist and CAPTCHA gates stay enforced', async () => {
-    await setting('whitelist_enabled', 'true');
-    assert.equal((await signup('blocked')).status, 403);
-    await db.prepare("INSERT INTO whitelist (username) VALUES ('aLLoWeD')").run();
-    assert.equal((await signup('allowed')).status, 200);
-    await setting('whitelist_enabled', 'false');
+  await t.test('the CAPTCHA gate stays enforced', async () => {
     await setting('registration_captcha_enabled', 'true');
     assert.equal((await signup('nocaptcha')).status, 400);
     await setting('registration_captcha_enabled', 'false');
@@ -1708,10 +1705,19 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.deepEqual(await audit(viewer, {}), { error: 'Permission denied' });
     const renameFilter = { action: 'channel_rename', actorUsername: 'ROOMSETTINGSEDITOR' };
     const adminRows = await audit(admin, renameFilter);
-    assert.deepEqual(JSON.parse(adminRows.rows[0].details), { code: first.code, oldName: first.name, newName: name });
+    assert.deepEqual(JSON.parse(adminRows.rows[0].details), { oldName: first.name, newName: name });
+    assert.equal(adminRows.rows[0].target_display, '#' + name);
     const modRows = await audit(moderator, renameFilter);
     assert.equal(modRows.rows[0].target_name, 'Renamed (code hidden)');
-    assert.equal(JSON.parse(modRows.rows[0].details).code, '(code hidden)');
+    assert.equal(JSON.parse(modRows.rows[0].details).code, undefined);
+    // Channels have their names, except one the reader can't open.
+    for (const code of [first.code, hidden.code]) {
+      await db.prepare("INSERT INTO audit_log (action, target_type, target_name, details) VALUES ('server_setting_update', 'setting', 'audit_events_channel', ?)")
+        .run(JSON.stringify({ key: 'audit_events_channel', from: '', value: code }));
+    }
+    const chosen = async client => (await audit(client, { action: 'server_setting_update', limit: 2 })).rows.map(row => JSON.parse(row.details).value);
+    assert.deepEqual(await chosen(admin), ['#' + hidden.name, '#Renamed ' + first.code]);
+    assert.deepEqual(await chosen(moderator), ['a private channel', '#Renamed (code hidden)']);
     assert.ok(modRows.actions.includes('channel_setting_update'));
     const filter = { action: 'channel_setting_update', actorUsername: editor.username, limit: 1 };
     const page = await audit(moderator, filter);
@@ -1891,15 +1897,10 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     });
     const addRole = db.prepare('INSERT INTO roles (name, scope) VALUES (?, ?) RETURNING id');
     const inviter = await addRole.get('Structure builder', 'server');
-    const manager = await addRole.get('Structure manager', 'channel');
     const grant = db.prepare('INSERT INTO role_permissions (role_id, permission) VALUES (?, ?)');
     for (const perm of ['create_channel', 'invite_users']) await grant.run(inviter.id, perm);
-    for (const perm of ['manage_sub_channels', 'manage_channel_settings']) await grant.run(manager.id, perm);
     const assign = db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)');
     await assign.run(creator.id, inviter.id);
-    const was = await db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get();
-    await setting('channel_creator_role', String(manager.id));
-    st.after(() => was ? setting('channel_creator_role', was.value) : db.prepare("DELETE FROM server_settings WHERE key = 'channel_creator_role'").run());
     const create = (sock, name, opts) => emit(sock, 'create-channel', 'channel-created', { name, ...opts });
     async function act(sock, event, data) {
       const errors = [];
@@ -1922,8 +1923,9 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.deepEqual(await db.prepare('SELECT topic, read_only, notification_type, media_enabled, voice_enabled, slow_mode_interval FROM channels WHERE id = ?').get(root.id),
       { topic: 'House rules', read_only: 1, notification_type: 'announcement', media_enabled: 0, voice_enabled: 0, slow_mode_interval: 3600 });
     assert.ok((await members(root.id)).includes(other.id));
+    const { CREATOR_PERMS } = require('../src/accessLists');
     assert.deepEqual((await db.prepare('SELECT permission, allowed FROM channel_access WHERE channel_id = ? AND user_id = ? ORDER BY permission').all(root.id, creator.id)),
-      [{ permission: 'manage_channel_settings', allowed: 1 }, { permission: 'manage_sub_channels', allowed: 1 }]);
+      [...new Set([...CREATOR_PERMS, ...require('../src/permissionRules').READ_ONLY])].sort().map(permission => ({ permission, allowed: 1 })));
     const words = await db.prepare("SELECT value FROM server_settings WHERE key = 'automod_words'").get();
     try {
       await setting('automod_words', JSON.stringify([{ name: 'channel filter', words: ['structurefilter'], strikes: 1 }]));
@@ -1991,9 +1993,9 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.equal(categories.length, 2);
     assert.equal(categories[0].category, categories[1].category);
 
-    await db.exec(`CREATE FUNCTION reject_creator_role() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN RAISE EXCEPTION 'test creator role failure'; END $$;
-      CREATE TRIGGER reject_creator_role BEFORE INSERT ON channel_access FOR EACH ROW EXECUTE FUNCTION reject_creator_role()`);
+    await db.exec(`CREATE FUNCTION reject_creator_lines() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'test creator lines failure'; END $$;
+      CREATE TRIGGER reject_creator_lines BEFORE INSERT ON channel_access FOR EACH ROW EXECUTE FUNCTION reject_creator_lines()`);
     try {
       let created = false;
       const seen = () => { created = true; };
@@ -2005,7 +2007,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'Rolled back structure'").get(), undefined);
       assert.equal(await db.prepare("SELECT id FROM audit_log WHERE target_name = 'Rolled back structure'").get(), undefined);
     } finally {
-      await db.exec('DROP TRIGGER reject_creator_role ON channel_access; DROP FUNCTION reject_creator_role()');
+      await db.exec('DROP TRIGGER reject_creator_lines ON channel_access; DROP FUNCTION reject_creator_lines()');
     }
   });
   await t.test('channel deletion, expiry and forum settings use the PostgreSQL server', async st => {
@@ -2119,7 +2121,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     for (const name of files.slice(1)) assert.equal(fs.existsSync(path.join(data, 'uploads', name)), true);
     const audits = await db.prepare("SELECT target_id, details FROM audit_log WHERE action = 'channel_delete' AND target_id IN (?, ?, ?) ORDER BY id").all(child.id, parent.id, nested.id);
     assert.deepEqual(audits.map(x => x.target_id), [child.id, parent.id, nested.id]);
-    assert.equal(JSON.parse(audits[2].details).deleted_with_parent, parent.code);
+    assert.equal(JSON.parse(audits[2].details).deleted_with_parent, parent.name);
 
     const recurring = await create('recurring');
     const permanent = await create('protected');

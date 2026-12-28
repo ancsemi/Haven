@@ -113,7 +113,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
       target_id: ch.id, target_name: ch.name, details: { code: ch.code, ...details } });
     const entries = [audit(channel, subOnly ? { sub_channel: true } : {
       parent_channel_id: channel.parent_channel_id || null, sub_channels: children.map(({ code, name }) => ({ code, name })),
-    }), ...children.map(ch => audit(ch, { parent_channel_id: channel.id, deleted_with_parent: channel.code }))];
+    }), ...children.map(ch => audit(ch, { parent_channel_id: channel.id, deleted_with_parent: channel.name }))];
     if (pg) for (const entry of entries) yield writeAudit(tx, entry, { inTransaction: true });
 
     return async () => {

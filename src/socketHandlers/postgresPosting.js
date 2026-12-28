@@ -11,6 +11,7 @@ const { parseSlash } = require('../slashParse');
 const { sanitizeText, stripRoleMentions, toReplyContext, utcStamp, NEW_DMS_PER_HOUR } = require('./helpers');
 const { waitMessage } = require('./postingWait');
 const createPermissions = require('./asyncPermissions');
+const { seesMember } = require('../memberView');
 const { REPLY_CONTEXT_SELECT, getActiveMute, muteNotice, insertMessage } = require('../db/messagePosting');
 const { runAsync } = require('../db/transactionSteps');
 const directMessages = require('../db/directMessages');
@@ -171,6 +172,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
           const exempt = await createPermissions(tx).userHasPermission(user.id, 'skip_link_filter');
           if (refuseYoungAccount(socket, saved, exempt)) return null;
         }
+        if (!await runAsync(seesMember(tx, createPermissions(tx), user, targetId))) throw new Error('You cannot message this person yet.');
         const count = await directMessages.recentCount(tx, user.id);
         if (count.n >= NEW_DMS_PER_HOUR) {
           throw new Error('You have started a lot of new conversations in the last hour. Try again later.');

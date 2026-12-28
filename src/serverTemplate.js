@@ -13,7 +13,8 @@ const { rankedIds, setRoleOrder } = require('./roleOrder');
 const { everyonePerms, setEveryonePerms } = require('./everyone');
 const { renamed } = require('./kickConversion');
 const { CHANNEL_PERMS, EVERYONE, setLine, setReadOnly, setUpChannel, setPrivate, setRequiredRoles, openedByRoles } = require('./accessLists');
-const { keepOut, sync: syncMembers } = require('./channelMembership');
+const { sync: syncMembers } = require('./channelMembership');
+const { READ_ONLY } = require('./permissionRules');
 const { runSync } = require('./db/transactionSteps');
 const { normalizeHost } = require('../public/js/automod-rules.js');
 const { BUILTIN_THEMES, isThemeFilename, parseThemeMetadata } = require('./themeMetadata');
@@ -67,7 +68,10 @@ const label = (v, max) => typeof v === 'string' && v.trim().length >= 1 && v.tri
 const jsonOf = (fn) => (v) => { try { const o = JSON.parse(v); return fn(o) ? JSON.stringify(o) : null; } catch { return null; } };
 // Handing over the server was a permission once. Older templates may name it.
 const LEFT_OUT = [...POWER_PERMS, 'transfer_admin'];
-const isKnownPerm = (p) => VALID_ROLE_PERMS.includes(renamed(p)) || LEFT_OUT.includes(p);
+// It let a role write in every read-only channel. Now each one names the
+// roles that may (writers), which is what it turns into (overridesToWriters).
+const OLD_OVERRIDE = 'read_only_override';
+const isKnownPerm = (p) => VALID_ROLE_PERMS.includes(renamed(p)) || LEFT_OUT.includes(p) || p === OLD_OVERRIDE;
 const adminOnlyKeys = (o) => Object.keys(o).filter((k) => LEFT_OUT.includes(k));
 // A threshold hands its permission to everyone at or above a level, so a
 // template never carries one for a permission only the admin may hand out.
@@ -78,7 +82,7 @@ const thresholdsOf = (v) => {
 const B = { t: 'bool' }, N = (lo, hi) => ({ t: 'int', lo, hi }), E = (...v) => ({ t: 'enum', v }), T = (max) => ({ t: 'text', max }), F = (fn) => ({ t: 'fn', fn });
 const SETTINGS = {
   server_name: T(32), server_title: T(40), welcome_message: T(500), welcome_attach_avatar: B, custom_tos: T(50000), default_locale: E('', 'en', 'fr', 'de', 'es', 'pl', 'ru', 'uk', 'zh', 'pt', 'fa', 'ja', 'ko'),
-  member_visibility: E('all', 'online', 'none'), allow_self_purge: B, hide_disabled_channel_badges: B, guests_enabled: B, guests_allow_voice: B,
+  member_visibility: E('all', 'online'), hide_disabled_channel_badges: B, guests_enabled: B,
   media_group_layout: E(...MEDIA_GROUP_LAYOUTS),
   max_upload_mb: N(1, 102400), max_attachments: N(1, 50), max_poll_options: N(2, 25), max_message_chars: N(200, 100000), max_tags_per_attachment: N(1, 20),
   max_tag_len: N(1, 50), max_sound_kb: N(256, 10240), max_avatar_mb: N(1, 10), max_banner_mb: N(1, 20), max_emoji_kb: N(64, 1024), max_sticker_kb: N(256, 10240),
@@ -222,6 +226,8 @@ async function exportTemplate(db, opts = {}) {
     // The roles that open a private channel. Lines for single people never travel.
     const gateRoles = openedByRoles(db, r.id).map((id) => roleRef.get(id)).filter(Boolean);
     if (gateRoles.length) o.roleGate = { mode: 'any', roles: gateRoles.slice(0, 50) };
+    const writers = o.readOnly && !o.synced ? db.prepare("SELECT role_id FROM channel_access WHERE channel_id = ? AND permission = 'send_messages' AND allowed = 1 AND role_id IS NOT NULL").all(r.id).map((l) => roleRef.get(l.role_id)).filter(Boolean) : [];
+    if (writers.length) o.writers = writers.slice(0, 50);
     const afk = r.afk_sub_code && byCode.get(r.afk_sub_code);
     if (afk && afk.parent_channel_id === r.id) o.afkChannel = chRef.get(afk.id);
     // "Disconnect from voice" instead of moving idle people (#5801).
@@ -277,13 +283,9 @@ async function exportTemplate(db, opts = {}) {
   const stickers = (await mapInOrder(cap(db.prepare("SELECT name, pack_name, filename FROM stickers WHERE NOT (uploaded_by IS NULL AND filename LIKE 'starter-%') ORDER BY pack_name, name").all().filter((s) => libraryName(s.name, 40)), LIMITS.stickers, 'stickers'),
     async (s) => ({ name: libraryName(s.name, 40), pack: tidy(s.pack_name, 40, 'General'), asset: await addAsset(`/uploads/stickers/${s.filename}`, 'sticker') }))).filter((s) => s.asset);
   const ids = (list) => (Array.isArray(list) ? list.map((id) => chRef.get(Number(id))).filter(Boolean) : null);
-  const creator = rows.get('channel_creator_role');
   const server = {
     settings, icon: rows.get('server_icon') ? await addAsset(rows.get('server_icon')) : null, banner: rows.get('server_banner') ? await addAsset(rows.get('server_banner')) : null,
-    defaultJoinChannels: rows.get('default_join_channels') ? ids(parse(rows.get('default_join_channels'))) : null,
-    guestChannels: rows.has('guest_channels') ? ids(String(rows.get('guest_channels')).split(',').filter(Boolean)) : null,
     auditEventsChannel: rows.get('audit_events_channel') && byCode.has(rows.get('audit_events_channel')) ? chRef.get(byCode.get(rows.get('audit_events_channel')).id) : null,
-    channelCreatorRole: /^\d+$/.test(creator || '') ? roleRef.get(Number(creator)) || null : ['default', 'none'].includes(creator) ? creator : null,
   };
   const themeNames = [...new Set([...(settings.default_theme || '').startsWith('file:') ? [settings.default_theme.slice(5)] : [], ...(settings.published_themes ? JSON.parse(settings.published_themes) : [])])];
   for (const file of themeNames) {
@@ -377,6 +379,7 @@ function validateTemplate(input) {
       topic: c.text(ch.topic, 256, `${at}.topic`), afkChannel: c.opt(ch.afkChannel, (v) => c.ref(v, `${at}.afkChannel`)), afkDisconnect: ch.afkDisconnect === true, synced: ch.synced === true && !!ch.parent, defaultRole: c.opt(ch.defaultRole, (v) => c.ref(v, `${at}.defaultRole`)),
       autoDeleteHours: c.int(ch.autoDeleteHours, 1, 720, `${at}.autoDeleteHours`, null),
       roleGate: c.opt(ch.roleGate, (g) => (isObj(g) ? { mode: c.pick(g.mode, ['any', 'all'], `${at}.roleGate.mode`, 'any'), roles: c.list(g.roles, 50, `${at}.roleGate.roles`).map((x) => c.ref(x, `${at}.roleGate.roles`)) } : c.fail(`${at}.roleGate`, 'expected an object'))),
+      writers: c.opt(ch.writers, (list) => c.list(list, 50, `${at}.writers`).map((x) => c.ref(x, `${at}.writers`))) || [],
       forumTags: c.opt(ch.forumTags, (tags) => {
         const seen = new Set();
         return c.list(tags, 40, `${at}.forumTags`).map((t) => (isObj(t) && c.name(t.name, 30, `${at}.forumTags`) ? { name: t.name.trim(), ...(t.emoji ? { emoji: c.opt(t.emoji, (e) => (typeof e === 'string' && e.length <= 16 && LABEL_RE.test(e) ? e : c.fail(`${at}.forumTags`, 'bad emoji'))) } : {}) } : null))
@@ -408,6 +411,7 @@ function validateTemplate(input) {
     siblings.has(key) ? c.fail(`${at}.name`, `${ch.name} is used twice at the same level`) : siblings.add(key);
     if (ch.afkChannel && (!chByRef.has(ch.afkChannel) || chByRef.get(ch.afkChannel).parent !== ch.ref)) c.fail(`${at}.afkChannel`, 'must be a sub-channel of this channel');
     if (ch.roleGate) ch.roleGate.roles.forEach((r) => roleRef(r, `${at}.roleGate.roles`));
+    ch.writers.forEach((r) => roleRef(r, `${at}.writers`));
     if (ch.defaultRole) roleRef(ch.defaultRole, `${at}.defaultRole`);
   });
   out.roleChannelAccess = c.list(input.roleChannelAccess, LIMITS.access, 'roleChannelAccess').map((a, i) => (isObj(a) ? {
@@ -462,11 +466,12 @@ function validateTemplate(input) {
     const dropped = key === 'permission_thresholds' && v !== null ? adminOnlyKeys(JSON.parse(value)) : [];
     if (dropped.length) warnings.push(`Left out the level thresholds for ${dropped.join(', ')}: a template cannot hand those out`);
   }
-  const refs = (v, at) => c.opt(v, (x) => c.list(x, LIMITS.channels, at).map((r) => chRef(r, at)).filter(Boolean));
+  if (Array.isArray(srv.defaultJoinChannels)) warnings.push('Left out the default channels for new members: everyone is in the channels they may see');
+  if (Array.isArray(srv.guestChannels)) warnings.push('Left out the channels for guests: a guest sees what Everyone may see');
+  if (srv.channelCreatorRole) warnings.push('Left out the role for whoever makes a channel: they get the usual permissions in it');
   out.server = {
-    settings, icon: asset(srv.icon, 'server.icon'), banner: asset(srv.banner, 'server.banner'), defaultJoinChannels: refs(srv.defaultJoinChannels, 'server.defaultJoinChannels'), guestChannels: refs(srv.guestChannels, 'server.guestChannels'),
+    settings, icon: asset(srv.icon, 'server.icon'), banner: asset(srv.banner, 'server.banner'),
     auditEventsChannel: c.opt(srv.auditEventsChannel, (v) => chRef(v, 'server.auditEventsChannel')),
-    channelCreatorRole: c.opt(srv.channelCreatorRole, (v) => (['default', 'none'].includes(v) ? v : roleRef(v, 'server.channelCreatorRole'))),
   };
   return c.errors.length ? { errors: c.errors, warnings } : { template: out, warnings };
 }
@@ -498,9 +503,16 @@ function thresholdsToTicks(tpl) {
   }
 }
 
+function overridesToWriters(tpl) {
+  const refs = tpl.roles.filter((role) => role.permissions.includes(OLD_OVERRIDE)).map((role) => role.ref);
+  for (const role of tpl.roles) role.permissions = role.permissions.filter((p) => p !== OLD_OVERRIDE);
+  for (const ch of tpl.channels) if (ch.readOnly) ch.writers = [...new Set([...ch.writers, ...refs])];
+}
+
 async function applyTemplate(db, tpl, opts = {}) {
   thresholdsToTicks(tpl);
-  const { mode = 'merge', actorId = null, uploadsDir = null, themesDir = null, dryRun = false, posts: withPosts = true, webhooks: withWebhooks = true, joinMembers = true, onMembers = null, installThemes = false, hasRoom = diskGuard.hasHeadroom } = opts;
+  overridesToWriters(tpl);
+  const { mode = 'merge', actorId = null, uploadsDir = null, themesDir = null, dryRun = false, posts: withPosts = true, webhooks: withWebhooks = true, onMembers = null, installThemes = false, hasRoom = diskGuard.hasHeadroom } = opts;
   const replace = mode === 'replace';
   const r = {
     mode: replace ? 'replace' : 'merge', dryRun,
@@ -659,6 +671,7 @@ async function applyTemplate(db, tpl, opts = {}) {
       const synced = !!ch.synced && !!db.prepare('SELECT access_synced FROM channels WHERE id = ?').get(id).access_synced;
       if (found && ch.synced && !synced) warn(`#${ch.name} keeps permissions of its own, apart from its parent channel's`);
       if (!synced) runSync(setReadOnly(db, id, !!ch.readOnly));
+      if (!synced && ch.readOnly) for (const x of ch.writers) READ_ONLY.forEach((perm) => line({ roleId: roleId.get(x) }, perm, true));
       if (synced) {
         // Whatever the template said about the parent holds here.
       } else if (found) {
@@ -668,7 +681,6 @@ async function applyTemplate(db, tpl, opts = {}) {
       } else {
         gate.forEach((x) => line({ roleId: x }, 'see_channel', true));
         if (actorId && shut) line({ userId: actorId }, 'see_channel', true);
-        if (!shut && !joinMembers) keepOut(db, id);
       }
       // What everyone in the channel used to get by a role of its own.
       if (ch.defaultRole && !powerfulRole(roleId.get(ch.defaultRole))) {
@@ -722,10 +734,7 @@ async function applyTemplate(db, tpl, opts = {}) {
     for (const [key, value] of Object.entries(s)) set(key, value);
     set('server_icon', url(tpl.server.icon));
     set('server_banner', url(tpl.server.banner));
-    if (tpl.server.defaultJoinChannels) set('default_join_channels', JSON.stringify(tpl.server.defaultJoinChannels.map((x) => chId.get(x))));
-    if (tpl.server.guestChannels) set('guest_channels', tpl.server.guestChannels.map((x) => chId.get(x)).join(','));
     if (tpl.server.auditEventsChannel) set('audit_events_channel', db.prepare('SELECT code FROM channels WHERE id = ?').get(chId.get(tpl.server.auditEventsChannel)).code);
-    if (tpl.server.channelCreatorRole) set('channel_creator_role', ['default', 'none'].includes(tpl.server.channelCreatorRole) ? tpl.server.channelCreatorRole : String(roleId.get(tpl.server.channelCreatorRole)));
     const withAsset = (text) => text.replace(ASSET_TOKEN_RE, (_, name) => url(name) || '');
     if (withPosts) {
       const has = db.prepare('SELECT 1 FROM messages WHERE channel_id = ? AND content = ? LIMIT 1');

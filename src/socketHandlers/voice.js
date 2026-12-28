@@ -121,26 +121,17 @@ module.exports = function register(socket, ctx) {
   }
 
   // ── Voice join ──────────────────────────────────────────
-  // (#5687) On unless an admin switched it off under Guest Access.
-  function guestsMayUseVoice() {
-    try {
-      const row = db.prepare("SELECT value FROM server_settings WHERE key = 'guests_allow_voice'").get();
-      return !(row && row.value === 'false');
-    } catch { return true; }
-  }
-
   // Rejoining after a reconnect and the server's own heal put someone back in
   // a voice room without going through voice-join, so they make the same
   // checks it makes. They used to check only membership, so someone refused
-  // voice (no use_voice, missing the channel's required roles, a guest on a
-  // text-only server) could get in that way, and past a full room.
+  // voice (no use_voice, no access to the channel) could get in that way, and
+  // past a full room.
   function voiceEntryRefusal(code, channelId) {
     const refusal = ctx.memberRefusal(socket.user, channelId);
     if (refusal) return refusal;
-    if (!socket.user.isAdmin && !socket.user.isGuest && !userHasPermission(socket.user.id, 'use_voice', channelId)) {
+    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'use_voice', channelId)) {
       return 'You don\'t have permission to use voice chat';
     }
-    if (socket.user.isGuest && !guestsMayUseVoice()) return 'Guests cannot join voice on this server';
     const lim = db.prepare('SELECT voice_user_limit FROM channels WHERE id = ?').get(channelId);
     const room = voiceUsers.get(code);
     if (lim && lim.voice_user_limit > 0 && !(room && room.has(socket.user.id)) && (room ? room.size : 0) >= lim.voice_user_limit) {
@@ -172,13 +163,8 @@ module.exports = function register(socket, ctx) {
       socket.emit('voice-channel-gone', { code });
       return;
     }
-    if (!socket.user.isAdmin && !socket.user.isGuest && !userHasPermission(socket.user.id, 'use_voice', vch.id)) {
+    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'use_voice', vch.id)) {
       return socket.emit('error-msg', 'You don\'t have permission to use voice chat');
-    }
-    // Guests skip the role permission above, since they hold no roles. An
-    // admin can keep them to text with one switch instead (#5687).
-    if (socket.user.isGuest && !guestsMayUseVoice()) {
-      return socket.emit('error-msg', 'Guests cannot join voice on this server');
     }
     if (vchSettings && vchSettings.voice_user_limit > 0) {
       const currentCount = voiceUsers.has(code) ? voiceUsers.get(code).size : 0;

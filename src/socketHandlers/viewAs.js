@@ -29,15 +29,24 @@ function recheck(db, socket) {
   if (socket.viewAs) socket.viewAs = viewAs.asThemselves(() => runSync(pickable(db, socket.user, socket.viewAs)));
 }
 
+// When it began: now, or what the app says after it lost its connection. That
+// only sets how much of what they may read themselves is shown.
+function beganAt(since) {
+  const at = typeof since === 'string' ? Date.parse(since) : NaN;
+  return new Date(Math.min(Number.isFinite(at) ? at : Infinity, Date.now())).toISOString();
+}
+
 /**
- * data: { roleIds }, empty for what everyone may do, null to stop.
- * show(socket) sends that connection what it sees now.
+ * data: { roleIds, since? }, with roleIds empty for what everyone may do and
+ * null to stop. show(socket) sends that connection what it sees now.
  */
 function registerViewAs(socket, { db, show }, on = socket.on.bind(socket)) {
-  function* change(ids) {
+  function* change(ids, since) {
     const picked = ids && (yield* pickable(db, socket.user, ids));
     if (ids && !picked) return { error: 'You lack permission to view the server as a role' };
     if (ids && picked.length !== new Set(ids).size) return { error: 'You can only view the server as roles below your own' };
+    // Changing the roles goes on from the same start.
+    socket.viewAsSince = picked && ((socket.viewAs && socket.viewAsSince) || beganAt(since));
     socket.viewAs = picked;
     // Those were filled with the answers from before.
     socket.memberView?.clear();
@@ -50,9 +59,9 @@ function registerViewAs(socket, { db, show }, on = socket.on.bind(socket)) {
     const reply = typeof callback === 'function' ? callback : () => {};
     const ids = data ? data.roleIds : undefined;
     if (ids !== null && !(Array.isArray(ids) && ids.length <= MAX_ROLES && ids.every(isInt))) return reply({ error: 'Invalid request' });
-    if (db.kind === 'postgres') return viewAs.asThemselves(() => runAsync(change(ids))).then(reply);
+    if (db.kind === 'postgres') return viewAs.asThemselves(() => runAsync(change(ids, data.since))).then(reply);
     try {
-      reply(viewAs.asThemselves(() => runSync(change(ids))));
+      reply(viewAs.asThemselves(() => runSync(change(ids, data.since))));
     } catch (err) {
       console.error('view-as error:', err);
       reply({ error: 'Could not change the view' });

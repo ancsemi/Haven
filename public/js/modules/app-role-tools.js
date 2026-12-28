@@ -213,7 +213,7 @@ export default {
         <small class="settings-hint">${t('settings.admin.role_menu.max_picks_hint')}</small>
         <div class="rm-roles">${roles.map((r, i) => `
           <div class="rm-row">
-            <label class="toggle-row"><span><span class="role-color-dot" style="background:${this._roleFill(r, '#aaa')}"></span> ${this._escapeHtml(r.name)} <span class="muted-text">Lv.${r.level}</span></span><input type="checkbox" class="rm-role" value="${r.id}"${saved.has(r.id) ? ' checked' : ''}></label>
+            <label class="toggle-row"><span><span class="role-color-dot" style="background:${this._roleFill(r, '#aaa')}"></span> ${this._escapeHtml(r.name)}</span><input type="checkbox" class="rm-role" value="${r.id}"${saved.has(r.id) ? ' checked' : ''}></label>
             ${(() => { const e = saved.get(r.id) || platform(r.name) || defaults[i % defaults.length]; return `<button type="button" class="rm-emoji-btn" data-emoji="${this._escapeHtml(e)}" title="${this._escapeHtml(t('settings.admin.role_menu.emoji_pick'))}" aria-label="${this._escapeHtml(t('settings.admin.role_menu.emoji_pick'))}">${this._emojiGlyphHtml(e, 22)}</button>`; })()}
           </div>`).join('')}</div>`;
       const ov = this._openToolModal({

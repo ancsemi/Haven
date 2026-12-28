@@ -34,11 +34,11 @@ const rolesByChannel = (rows) => Map.groupBy(rows, r => r.channel_id);
 // What a viewer may do in each channel of their list. serverWide is what they
 // may do everywhere, differences where one channel says otherwise
 // (channelDifferences in src/access.js).
-function answersFor(isAdmin, serverWide, differences, isGuest) {
+function answersFor(isAdmin, serverWide, differences) {
   const base = new Set([...serverWide, ...CHANNEL_ONLY]);
   const can = (perm, ch) => isAdmin || (differences.get(ch.id)?.[perm] ?? base.has(perm));
   return {
-    sees: (ch) => isAdmin || ch.is_dm || isGuest || (differences.get(ch.id)?.see_channel ?? true),
+    sees: (ch) => isAdmin || ch.is_dm || (differences.get(ch.id)?.see_channel ?? true),
     fill(ch, openedBy) {
       const roles = openedBy.get(ch.id)?.map(r => r.role_id);
       ch.role_gate = roles ? JSON.stringify({ mode: 'any', roles }) : null;
@@ -69,10 +69,9 @@ function standAlone(channels) {
 module.exports = function createChannelLists({ db, userHasPermission }) {
   const rules = createPermissions(db);
 
-  const isGuest = 'SELECT is_guest FROM users WHERE id = ?';
   const JOIN = 'INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING';
 
-  function getChannelRows(userId, isAdmin, guest) {
+  function getChannelRows(userId, isAdmin) {
     if (isAdmin) {
       const channels = db.prepare(ALL).all(userId);
       // Administrators are in every channel they can open.
@@ -83,7 +82,7 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     const channels = db.prepare(MINE).all(userId);
     // An account in no channel at all starts over with the ones a new member
     // gets, so nobody has to invite it back.
-    if (!channels.length && !guest && membership.start(db, userId).length) return db.prepare(MINE).all(userId);
+    if (!channels.length && membership.start(db, userId).length) return db.prepare(MINE).all(userId);
     return channels;
   }
 
@@ -95,11 +94,10 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
   // `shared` (optional) carries per-channel answers that are the same for
   // every viewer, so a broadcast to thousands of people works them out once.
   function getEnrichedChannels(userId, isAdmin, joinRooms, shared = null, withMentions = false) {
-    const guest = !!db.prepare(isGuest).get(userId)?.is_guest;
-    const rows = getChannelRows(userId, isAdmin || startsFromAll(userId, rules), guest);
+    const rows = getChannelRows(userId, isAdmin || startsFromAll(userId, rules));
     const serverWide = rules.getUserGlobalPermissions(userId);
     const differences = rules.channelDifferences(userId);
-    const answers = answersFor(isAdmin, serverWide, differences, guest);
+    const answers = answersFor(isAdmin, serverWide, differences);
     const starts = rules.historyStarts(userId, serverWide, differences);
     const channels = rows.filter(answers.sees);
     const openedBy = shared?.openedBy || rolesByChannel(db.prepare(OPENED_BY).all());
@@ -223,7 +221,7 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     return channels;
   }
 
-  async function getChannelRowsAsync(userId, isAdmin, guest, driver) {
+  async function getChannelRowsAsync(userId, isAdmin, driver) {
     if (isAdmin) {
       const channels = await driver.prepare(ALL).all(userId);
       const join = driver.prepare(JOIN);
@@ -231,7 +229,7 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
       return channels;
     }
     const channels = await driver.prepare(MINE).all(userId);
-    if (channels.length || guest) return channels;
+    if (channels.length) return channels;
     // Read again even when nothing was left to do: another window of theirs
     // may have done it since.
     await membership.start(driver, userId);
@@ -245,11 +243,10 @@ module.exports = function createChannelLists({ db, userHasPermission }) {
     const driver = db.async;
     if (!driver || driver.kind === 'sqlite') return getEnrichedChannels(userId, isAdmin, joinRooms, shared, withMentions);
     const asyncPermissions = createAsyncPermissions(driver);
-    const guest = !!(await driver.prepare(isGuest).get(userId))?.is_guest;
-    const rows = await getChannelRowsAsync(userId, isAdmin || await startsFromAll(userId, asyncPermissions), guest, driver);
+    const rows = await getChannelRowsAsync(userId, isAdmin || await startsFromAll(userId, asyncPermissions), driver);
     const serverWide = await asyncPermissions.getUserGlobalPermissions(userId);
     const differences = await asyncPermissions.channelDifferences(userId);
-    const answers = answersFor(isAdmin, serverWide, differences, guest);
+    const answers = answersFor(isAdmin, serverWide, differences);
     const starts = await asyncPermissions.historyStarts(userId, serverWide, differences);
     const channels = rows.filter(answers.sees);
     const openedBy = shared?.openedBy || rolesByChannel(await driver.prepare(OPENED_BY).all());

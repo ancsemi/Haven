@@ -44,6 +44,10 @@ test('the lookup, the Events channel and logged files', async () => {
   A.emit('enter-channel', { code: events.code });
   await wait(200);
 
+  // The setting itself is logged by the channel's name.
+  const logged = (await h.ask(A, 'get-audit-log', { action: 'server_setting_update' })).rows.find((r) => r.target_name === 'audit_events_channel');
+  assert.deepStrictEqual(JSON.parse(logged.details), { key: 'audit_events_channel', from: 'none', value: '#events' });
+
   const posted = h.next(A, 'new-message', (d) => d && d.channelCode === events.code && d.message.embeds
     && d.message.embeds[0].title === 'User warned');
   await h.ask(A, 'warn-user', { userId: dana.id, reason: 'spam' });
@@ -95,4 +99,51 @@ test('the lookup, the Events channel and logged files', async () => {
   assert.match(jump, new RegExp(`^\\[Deleted message\\]\\(/#message-log/${theirs}\\) · \\[Audit log entry #\\d+\\]`));
   const opened = await h.ask(A, 'get-message-logs', { messageIds: [theirs] });
   assert.deepStrictEqual(opened.entries.map((e) => [e.messageId, e.deleted.content]), [[theirs, 'please delete me']]);
+});
+
+// A private channel is named in the log to those who can open it, and in the
+// Events channel to nobody, unless it is the Events channel.
+test('channels go by name, private ones only to those who can open them', async () => {
+  const reader = await h.register('readerone');
+  const eli = await h.register('elione');
+  const Database = require('better-sqlite3');
+  const db = new Database(require('path').join(h.dataDir, 'haven.db'));
+  db.pragma('busy_timeout = 5000');
+  const owner = db.prepare('SELECT id, username FROM users WHERE is_admin = 1').get();
+  const role = db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Log reader', 5, 'server')").run().lastInsertRowid;
+  db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'view_audit_log', 1)").run(role);
+  db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)').run(reader.id, role);
+  const post = (path, token, body) => fetch(`http://localhost:3665${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+  const signedIn = await (await post('/api/auth/login', '', { username: owner.username, password: 'access12345', eulaVersion: '2.0', ageVerified: true })).json();
+  const A = await h.connect(signedIn.token);
+  const R = await h.connect(reader.token);
+  await h.connect(eli.token);
+
+  const make = async (name, isPrivate) => {
+    const made = h.next(A, 'channels-list', (chs) => Array.isArray(chs) && chs.some((c) => c.name === name));
+    A.emit('create-channel', { name, isPrivate });
+    return (await made).find((c) => c.name === name);
+  };
+  const secret = await make('secret plans', true);
+  const open = await make('open room', false);
+  const events = db.prepare("SELECT c.id, c.code FROM channels c WHERE c.name = 'events'").get();
+  A.emit('enter-channel', { code: events.code });
+  joinChannel(A, [{ auth: { token: eli.token } }], secret.code);
+  await wait(300);
+
+  const removal = async (channel) => {
+    const posted = h.next(A, 'new-message', (d) => d && d.channelCode === events.code && d.message.embeds && d.message.embeds[0].title === 'Removed from channel');
+    const res = await post('/api/moderation/kick', signedIn.token, { userId: eli.id, channelCode: channel.code });
+    assert.strictEqual(res.status, 200, await res.text());
+    const named = async (socket) => JSON.parse((await h.ask(socket, 'get-audit-log', { action: 'user_kick' })).rows[0].details).channel;
+    return [await named(A), await named(R), (await posted).message.embeds[0].fields.find((f) => f.name === 'channel').value];
+  };
+  assert.deepStrictEqual(await removal(open), ['#open room', '#open room', '#open room']);
+  assert.deepStrictEqual(await removal(secret), ['#secret plans', 'a private channel', 'a private channel']);
+  // Its other entries keep it back as well.
+  const about = (await h.ask(R, 'get-audit-log', {})).rows;
+  assert.ok(about.length > 3);
+  assert.doesNotMatch(JSON.stringify(about), /secret plans/);
+  assert.doesNotMatch(JSON.stringify(about), new RegExp(secret.code));
+  db.close();
 });

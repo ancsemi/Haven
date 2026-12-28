@@ -6,6 +6,8 @@ const { isString, isInt, VALID_ROLE_PERMS, roleMenuContent } = require('./helper
 const { seedDefaultRoles, createAdminRole, grantAdminRole } = require('../roleDefaults');
 const { everyonePerms, setEveryonePerms } = require('../everyone');
 const { placeRole, rankedIds, setRoleOrder, tellRank } = require('../roleOrder');
+const roleGrant = require('../roleGrant');
+const { runSync } = require('../db/transactionSteps');
 const createRoleRefresh = require('./roleRefresh');
 const { registerRoleViews, rolesWithPermissions } = require('./roleViews');
 const { reachableChannel } = require('./channelAccess');
@@ -118,9 +120,8 @@ module.exports = function register(socket, ctx) {
     }
     return null;
   }
-  // A role can open channels. A guest sees only the channels the admin chose
-  // for guests, and a bot only what it was given.
-  const maySelfAssign = (user) => !user.isGuest && !user.botAccount;
+  // A role can open channels, and a bot sees only what it was given.
+  const maySelfAssign = (user) => !user.botAccount;
   function setSelfRole(userId, roleId, held, grantedBy) {
     const has = db.prepare('SELECT 1 FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').get(userId, roleId);
     if (held && !has) {
@@ -183,10 +184,7 @@ module.exports = function register(socket, ctx) {
     return (perm) => mine.has('*') || mine.has(perm);
   }
 
-  const carriesAdministrator = (roleId) => !!db.prepare(
-    "SELECT 1 FROM role_permissions WHERE role_id = ? AND permission = 'administrator' AND allowed = 1").get(roleId);
-  const NO_ADMINISTRATOR = 'Administrator can only be on a role you give to people yourself';
-
+  const carriesAdministrator = (roleId) => !!roleGrant.carriesAdministrator(db, roleId);
   // Whether people come by this role without anyone picking them for it.
   // Administrator never goes on such a role.
   function givesItself(role) {
@@ -200,7 +198,7 @@ module.exports = function register(socket, ctx) {
   // takes the automatic flag off whichever role had it. That takes roles they
   // could hand out themselves, the role being replaced included.
   function autoRoleRefusal(roleId) {
-    if (roleId && carriesAdministrator(roleId)) return NO_ADMINISTRATOR;
+    if (roleId && carriesAdministrator(roleId)) return roleGrant.NO_ADMINISTRATOR;
     if (roleId && roleGrantRefusal(roleId)) return 'You can only make a role automatic, or stop it being automatic, if you could give it out yourself';
     const current = db.prepare('SELECT id FROM roles WHERE auto_assign = 1').get();
     if (current && current.id !== roleId && roleGrantRefusal(current.id)) {
@@ -212,27 +210,7 @@ module.exports = function register(socket, ctx) {
   const holdsIn = (userId, line) => !ctx.memberRefusal({ id: userId, isAdmin: false }, line.channel_id)
     && userHasPermission(userId, line.permission, line.channel_id);
 
-  // Why this role is not theirs to give, or null when it is. Being below them
-  // is not enough: a lower role can carry permissions they do not have, or
-  // put its holders into channels they are not in, and handing it out, or
-  // taking it themselves from a role menu, passed those on.
-  function roleGrantRefusal(roleId, granterId = socket.user.id) {
-    if (isOwner(granterId)) return null;
-    const role = db.prepare('SELECT id, name, level FROM roles WHERE id = ?').get(roleId);
-    if (!role) return 'Role not found';
-    if (role.level >= getUserEffectiveLevel(granterId)) return `${role.name} is not below your highest role`;
-    if (isAdministrator(granterId)) return null;
-    const mine = new Set(getUserGlobalPermissions(granterId));
-    const perms = db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1').all(roleId).map(r => r.permission);
-    const lacking = perms.filter(p => !mine.has(p));
-    if (lacking.length) return `${role.name} carries permissions you do not have (${lacking.join(', ')})`;
-    // The same for what it gives in single channels (src/accessLists.js).
-    for (const l of db.prepare('SELECT channel_id, permission FROM channel_access WHERE role_id = ? AND allowed = 1').all(roleId)) {
-      if (ctx.memberRefusal({ id: granterId, isAdmin: false }, l.channel_id)) return `${role.name} opens channels you are not in`;
-      if (!userHasPermission(granterId, l.permission, l.channel_id)) return `${role.name} gives permissions in a channel that you do not have there`;
-    }
-    return null;
-  }
+  const roleGrantRefusal = (roleId, granterId = socket.user.id) => runSync(roleGrant.grantRefusal(db, roleId, granterId));
   // Of someone's roles the highest one decides in a channel, so moving a role
   // above another can get its holders past a no. That takes what giving them
   // the permission there would.
@@ -254,7 +232,7 @@ module.exports = function register(socket, ctx) {
       WHERE ur.user_id = ? AND a.permission = ? AND a.allowed = 0`).all(userId, permission);
     return kept.some(l => !holdsIn(socket.user.id, l)) ? 'One of their roles may not do this in a channel where you may not either' : null;
   }
-  const menuRoleRefusal = (roleId, granterId) => (carriesAdministrator(roleId) ? NO_ADMINISTRATOR : roleGrantRefusal(roleId, granterId));
+  const menuRoleRefusal = (roleId, granterId) => runSync(roleGrant.selfServeRefusal(db, roleId, granterId));
 
   // Why someone with Manage Roles may not touch this role, or null.
   function roleEditRefusal(role) {
@@ -356,7 +334,7 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object' || !isInt(data.messageId)) return cb({ error: 'Invalid request' });
     if (!canManageRoleMenus()) return cb({ error: 'You lack permission to hand out roles' });
-    const row = db.prepare('SELECT rm.*, c.code FROM role_menus rm JOIN channels c ON c.id = rm.channel_id WHERE rm.message_id = ?').get(data.messageId);
+    const row = db.prepare('SELECT rm.*, c.code, c.name AS channel_name FROM role_menus rm JOIN channels c ON c.id = rm.channel_id WHERE rm.message_id = ?').get(data.messageId);
     if (!row || !canEditRoleMenu(row.channel_id, row.created_by)) return cb({ error: 'That role menu is gone' });
     const parsed = roleMenuEntries(data.roles);
     if (parsed.error) return cb({ error: parsed.error });
@@ -396,7 +374,7 @@ module.exports = function register(socket, ctx) {
     }
     cb({ success: true });
     _audit({ actor: socket.user, action: 'role_menu_update',
-      target_type: 'channel', target_id: row.channel_id, target_name: row.code,
+      target_type: 'channel', target_id: row.channel_id, target_name: row.channel_name,
       details: { messageId: row.message_id, roles: parsed.entries.map(e => ({ roleId: e.roleId, emoji: e.emoji })) } });
   });
 
@@ -552,7 +530,7 @@ module.exports = function register(socket, ctx) {
     const mayGive = mayHandOut();
     const perms = isGroup || !Array.isArray(data.permissions) ? []
       : [...new Set(data.permissions)].filter(p => VALID_ROLE_PERMS.includes(p) && mayGive(p));
-    if (perms.includes('administrator') && autoAssign) return cb({ error: NO_ADMINISTRATOR });
+    if (perms.includes('administrator') && autoAssign) return cb({ error: roleGrant.NO_ADMINISTRATOR });
 
     try {
       const roleId = db.transaction(() => {
@@ -626,7 +604,7 @@ module.exports = function register(socket, ctx) {
     // role out by themselves.
     if (!isGroup && Array.isArray(data.permissions) && data.permissions.includes('administrator') && mayGive('administrator')
         && givesItself({ ...role, level: 1, auto_assign: data.autoAssign !== undefined ? data.autoAssign : role.auto_assign })) {
-      return cb({ error: NO_ADMINISTRATOR });
+      return cb({ error: roleGrant.NO_ADMINISTRATOR });
     }
     let permissionsChanged = false;
 
@@ -795,7 +773,7 @@ module.exports = function register(socket, ctx) {
       return cb({ error: 'You lack permission to manage roles' });
     }
     if (getUserEffectiveLevel(socket.user.id) < 1) return cb({ error: 'You need a role of your own first, as you can only change what is below it' });
-    if (data.permissions.includes('administrator')) return cb({ error: NO_ADMINISTRATOR });
+    if (data.permissions.includes('administrator')) return cb({ error: roleGrant.NO_ADMINISTRATOR });
     try {
       const mayGive = mayHandOut(), before = everyonePerms(db);
       const wanted = data.permissions.filter(p => VALID_ROLE_PERMS.includes(p) && mayGive(p));
@@ -1064,9 +1042,8 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
     if (!Array.isArray(data.groupIds)) return cb({ error: 'Invalid group data' });
-    // A group can open channels and carry an upload limit. A guest sees only
-    // the channels the admin chose for guests, and a bot only what it was
-    // given, so neither picks groups for itself.
+    // A group can open channels and carry an upload limit, and a bot has only
+    // what it was given.
     if (!maySelfAssign(socket.user)) return cb({ error: 'Groups are not available to this account' });
 
     const groupIds = [...new Set(data.groupIds.map(id => isInt(id) ? id : null).filter(id => id !== null))];

@@ -8,14 +8,17 @@ const crypto = require('crypto');
 const os = require('os');
 const { verifyToken } = require('../auth');
 const { parseDiscordExport, isReactionEmoji, importedReactionEmoji } = require('../importDiscord');
-const { accessContext, canReadHistory } = require('../discordPermissions');
+const { accessContext, canReadHistory, closedToEveryone } = require('../discordPermissions');
 const { sanitizeText } = require('../socketHandlers/helpers');
 const { unescapeDiscord, forwardedMessage, quoteForwarded } = require('../discordText');
 const { copyAttachments } = require('../importFiles');
-const { keepOut } = require('../channelMembership');
+const { sync } = require('../channelMembership');
+const { setUpChannel } = require('../accessLists');
+const { seedChannelBaseline } = require('../db/readPositions');
+const { runSync } = require('../db/transactionSteps');
 
 module.exports = function registerImport(deps) {
-  const { uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload } = deps;
+  const { uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload, late } = deps;
   // ── Step 1: Upload & parse → return preview ──────────────
   app.post('/api/import/discord/upload', uploadLimiter, uploadDiskGuard, (req, res) => {
     const token = req.headers.authorization?.split(' ')[1];
@@ -311,19 +314,11 @@ module.exports = function registerImport(deps) {
   // picker, so one picked anyway is skipped by name instead of importing as an
   // empty channel (Discord answers a channel without Read Message History
   // with no messages rather than an error).
-  async function hiddenSelections(guildId, auth, selected) {
+  async function hiddenSelections(guildId, auth, selected, byId) {
     const hidden = new Set();
     if (!auth.ferry || !guildId) return hidden;
     const access = await ferryAccess(guildId, auth);
     if (!access) return hidden;
-    let byId;
-    try {
-      byId = new Map((await discordApiFetch(`/guilds/${guildId}/channels`, auth)).map(c => [String(c.id), c]));
-    } catch (err) {
-      // The read below still skips, by name, any channel Discord refuses.
-      console.warn('[import] Could not list channels to check the Ferry bot can read them:', err.message);
-      return hidden;
-    }
     for (const ch of selected) {
       const own = byId.get(ch.id) || (typeof ch.parentId === 'string' ? byId.get(ch.parentId) : null);
       if (own && !canReadHistory(access, own)) hidden.add(ch.id);
@@ -341,7 +336,21 @@ module.exports = function registerImport(deps) {
     // Channels the reader can't open (a bot only sees what its roles allow)
     // are skipped and named, instead of failing the whole import.
     const skipped = [];
-    const hidden = await hiddenSelections(guildId, auth, selected);
+    let byId = new Map(), listed = false;
+    try {
+      if (guildId) byId = new Map((await discordApiFetch(`/guilds/${guildId}/channels`, auth)).map(c => [String(c.id), c]));
+      listed = !!guildId;
+    } catch (err) {
+      // The read below still skips, by name, any channel Discord refuses.
+      console.warn('[import] Could not list the channels to see who may read them on Discord:', err.message);
+    }
+    const hidden = await hiddenSelections(guildId, auth, selected, byId);
+    // What only some people see on Discord comes in as private, and so does
+    // everything when that couldn't be found out.
+    const isClosed = (ch, parentId) => {
+      const own = byId.get(ch.id) || byId.get(parentId);
+      return !listed || !own || closedToEveryone(guildId, own);
+    };
     // A bot without the Message Content intent gets every message with an
     // empty body, which would import as nothing at all.
     let peopleMessages = 0, emptyPeopleMessages = 0;
@@ -443,6 +452,7 @@ module.exports = function registerImport(deps) {
         kind,
         parentId,
         tags,
+        closed: isClosed(ch, parentId),
         messageCount: messages.length,
         messages
       };
@@ -546,11 +556,28 @@ module.exports = function registerImport(deps) {
   // the import stops halfway, what was written stays, the job reports a
   // failure with how much got in, and running the import again finishes it.
   async function writeImport(job, user, tempPath, selectedChannels, { copyFiles = false } = {}) {
-    const stats = { channelsCreated: 0, channelsReused: 0, messagesImported: 0, messagesSkipped: 0, threadsImported: 0, filesCopied: 0, filesLeftAsLinks: 0, diskFull: false };
+    const stats = { channelsCreated: 0, channelsPrivate: 0, channelsReused: 0, messagesImported: 0, messagesSkipped: 0, threadsImported: 0, filesCopied: 0, filesLeftAsLinks: 0, diskFull: false };
     const finish = (status, body) => Object.assign(job, { state: 'done', status, body, updatedAt: Date.now() });
     const nextBatch = () => {
       job.updatedAt = Date.now();
       return new Promise(resolve => setImmediate(resolve));
+    };
+    // The new channels, for everyone who may see them, with what was said in
+    // them on Discord read already.
+    const made = [];
+    const letIn = async () => {
+      const { getDb } = require('../database');
+      const db = getDb(), changes = [];
+      for (const id of made) {
+        for (const { id: userId } of db.prepare('SELECT id FROM users').all()) {
+          seedChannelBaseline(db, userId, id);
+          await nextBatch();
+        }
+        changes.push(...sync(db, { channelId: id }));
+      }
+      const runtime = late?.socketRuntime;
+      runtime?.follow(changes);
+      if (made.length) runtime?.broadcastChannelLists();
     };
 
     try {
@@ -725,12 +752,16 @@ module.exports = function registerImport(deps) {
         const chResult = db.prepare(
           'INSERT INTO channels (name, code, created_by, topic, discord_channel_id, is_forum, forum_tags) VALUES (?, ?, ?, ?, ?, ?, ?)'
         ).run(channelName, code, user.id, channelData.topic || '', discordChannelId, isForum ? 1 : 0, forumTags);
-        // Auto-join the importing admin. The people already here are not put
-        // into everything that is imported.
-        db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(chResult.lastInsertRowid, user.id);
-        keepOut(db, chResult.lastInsertRowid);
+        const id = chResult.lastInsertRowid;
+        // Only whoever imports it sees a channel that was closed to @everyone
+        // on Discord. The others open to everyone once all is in (letIn).
+        if (channelData.closed) {
+          runSync(setUpChannel(db, id, { isPrivate: true, creatorId: user.id }));
+          stats.channelsPrivate++;
+        }
+        made.push(id);
         stats.channelsCreated++;
-        return chResult.lastInsertRowid;
+        return id;
       });
 
       // Channels first, so a thread finds its parent already in Haven.
@@ -760,6 +791,8 @@ module.exports = function registerImport(deps) {
         job.channelsDone++;
       }
 
+      await letIn();
+
       // Clean up temp file
       try { fs.unlinkSync(tempPath); } catch { /* cleanupTempImports() sweeps any haven-import leftover */ }
 
@@ -775,6 +808,7 @@ module.exports = function registerImport(deps) {
       } catch (touchErr) {
         console.warn('[import] Could not keep the import file for a retry:', touchErr.message);
       }
+      await letIn().catch(e => console.error('Letting people into the imported channels failed:', e));
       finish(500, { error: 'Import failed: ' + err.message, ...stats });
     }
   }

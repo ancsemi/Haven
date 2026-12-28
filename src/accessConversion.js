@@ -23,7 +23,8 @@ const { parseRoleGate } = require('./roleGate');
 const { runSync } = require('./db/transactionSteps');
 const { readRules, syncSteps } = require('./channelMembership');
 const { CHANNEL_PERMS, EVERYONE, roomOf, setLine, setReadOnly, ownList } = require('./accessLists');
-const { NEEDS, PART_OF } = require('./permissionRules');
+const { NEEDS, PART_OF, READ_ONLY } = require('./permissionRules');
+const { letWrite } = require('./readOnlyConversion');
 
 const MARKER = 'channel_access_converted';
 // upload_files was never looked at in a single channel.
@@ -40,7 +41,6 @@ function oldRules(db) {
   const everyone = new Set(db.prepare('SELECT permission FROM everyone_permissions').all().map(r => r.permission));
   const held = Map.groupBy(db.prepare('SELECT user_id, role_id, channel_id FROM user_roles').all(), r => r.user_id);
   const own = Map.groupBy(db.prepare('SELECT user_id, permission, channel_id, allowed FROM user_role_perms').all(), r => r.user_id);
-  const guests = new Set(db.prepare('SELECT id FROM users WHERE is_guest = 1').all().map(r => r.id));
   const inChain = (row, room) => row.channel_id === null || (room && (row.channel_id === room.id || row.channel_id === room.parent_channel_id));
 
   // Set on the person, in the channel or anywhere, where a no won.
@@ -51,7 +51,7 @@ function oldRules(db) {
   function has(userId, perm, room = null) {
     const own = said(userId, perm, room) ?? (ALWAYS.includes(perm) || null);
     if (own !== null) return own;
-    if (everyone.has(perm) && !guests.has(userId)) return true;
+    if (everyone.has(perm)) return true;
     return (held.get(userId) || []).some(r => inChain(r, room) && (r.channel_id !== null || scopeOf.get(r.role_id) === 'server')
       && (rolePerms.get(r.role_id) || []).some(p => p.permission === perm));
   }
@@ -83,7 +83,6 @@ function convertChannelAccess(db) {
     const old = oldRules(db);
     const admins = administratorIds(db);
     const people = db.prepare('SELECT u.id FROM users u WHERE COALESCE(u.is_guest, 0) = 0').all();
-    const fresh = !db.prepare('SELECT 1 FROM users LIMIT 1').get();
     const rows = new Map(db.prepare(`SELECT cm.channel_id, cm.user_id, cm.auto_all_channels OR cm.via_role_gate AS by_role
       FROM channel_members cm JOIN channels c ON c.id = cm.channel_id WHERE c.is_dm = 0`).all().map(r => [`${r.channel_id}:${r.user_id}`, r]));
     const wasIn = (userId, room) => (rows.has(`${room.id}:${userId}`) || old.has(userId, 'view_all_channels')) && old.passesGate(userId, room);
@@ -137,6 +136,8 @@ function convertChannelAccess(db) {
       if (!gate && (room.is_private || roomById.get(room.parent_channel_id)?.is_private)) links.filter(l => l.channel_id === room.id).forEach(l => line(room.id, { roleId: l.role_id }, 'see_channel', true));
     }
 
+    rooms.forEach(room => letWrite(db, room.id));
+
     // ── What people may do in single channels ─────────────
     const scoped = new Map(); // user id -> the channels something was set for them in
     const touch = (userId, channelId) => { if (roomById.has(channelId)) { if (!scoped.has(userId)) scoped.set(userId, new Set()); scoped.get(userId).add(channelId); } };
@@ -153,11 +154,6 @@ function convertChannelAccess(db) {
     db.prepare("DELETE FROM user_roles WHERE channel_id IS NOT NULL OR role_id IN (SELECT id FROM roles WHERE scope = 'channel')").run();
     db.prepare('DELETE FROM user_role_perms WHERE channel_id IS NOT NULL').run();
     // Before the role order looks at what is held server-wide again.
-    const creator = db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get()?.value?.trim() || 'default';
-    if (!fresh && creator === 'default') {
-      const top = db.prepare("SELECT id FROM roles WHERE scope = 'channel' ORDER BY level DESC LIMIT 1").get();
-      db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('channel_creator_role', ?)").run(top ? String(top.id) : 'none');
-    }
     db.prepare("UPDATE roles SET scope = 'server' WHERE scope = 'channel'").run();
     db.prepare('UPDATE channels SET role_gate = NULL, default_role_id = NULL').run();
     db.prepare('DELETE FROM role_channel_access').run();
@@ -177,6 +173,9 @@ function convertChannelAccess(db) {
             const was = old.counts(userId, perm, room), is = here.get(room.id)?.[perm] ?? base.has(perm);
             if (was !== is) line(room.id, { userId }, perm, was);
           }
+          // Writing in a read-only one could come from a role held there.
+          const wrote = !room.read_only || old.has(userId, 'read_only_override', room);
+          for (const perm of READ_ONLY) if (wrote !== (here.get(room.id)?.[perm] ?? true)) line(room.id, { userId }, perm, wrote);
         }
       }
     }
@@ -214,14 +213,6 @@ function convertChannelAccess(db) {
     // sub-channel in sync.
     db.prepare(`UPDATE channels SET is_private = (SELECT p.is_private FROM channels p WHERE p.id = channels.parent_channel_id),
       read_only = (SELECT p.read_only FROM channels p WHERE p.id = channels.parent_channel_id) WHERE access_synced = 1 AND parent_channel_id IS NOT NULL`).run();
-    // Guests went by required roles too, and hold none.
-    const gated = rooms.filter(r => parseRoleGate(r.role_gate)).map(r => r.id);
-    const drop = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id IN (SELECT id FROM users WHERE is_guest = 1)');
-    gated.forEach(id => drop.run(id));
-    const open = db.prepare("SELECT value FROM server_settings WHERE key = 'guest_channels'").get()?.value;
-    if (open && gated.length) {
-      db.prepare("UPDATE server_settings SET value = ? WHERE key = 'guest_channels'").run(open.split(',').filter(id => !gated.includes(parseInt(id, 10))).join(','));
-    }
     runSync(syncSteps(db));
 
     db.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?)').run(MARKER, JSON.stringify(kept));

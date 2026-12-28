@@ -1279,6 +1279,9 @@ body.auth-page.auth-has-background { background-image: var(--auth-background); b
 
 .auth-tab:hover { color: var(--text-primary); }
 .auth-tab.active { background: var(--accent); color: var(--accent-text); }
+/* Until the server has said who can join, and when that is nobody (auth.js) */
+.auth-loading :is(.auth-tab:not([data-tab="login"]), #register-form, .eula-notice) { visibility: hidden; }
+.sign-up-closed :is(.auth-tabs, #guest-login-section) { display: none !important; }
 
 .auth-form { display: flex; flex-direction: column; gap: 1rem; }
 

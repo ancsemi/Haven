@@ -324,7 +324,8 @@ test('moving messages to another channel', async (t) => {
     db.prepare('DELETE FROM mutes WHERE user_id = ?').run(mover.id);
     assert.match(muted.error || '', /timeout/);
     assert.equal(row(m).channel_id, talk.id, 'nothing moved');
-    assert.equal((await move(M, talk.code, notices.code, [m])).success, true, 'Read-Only Override gets a Mod in');
+    db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'send_messages', 1)").run(notices.id, mover.id);
+    assert.equal((await move(mover.sock, talk.code, notices.code, [m])).success, true, 'someone who may post there gets it in');
   });
 
   await t.test('every message has to suit the destination, or nothing moves', async () => {

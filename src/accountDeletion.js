@@ -49,11 +49,14 @@ function letGo(db, userId, heirId) {
  * and the codes of DMs that went because nothing was left in them.
  */
 function deleteRows({ db, messageLog }, userId, { heirId, scrub = false, emptyDms = false }) {
-  const user = db.prepare('SELECT username, display_name FROM users WHERE id = ?').get(userId);
+  const user = db.prepare('SELECT username, display_name, is_guest FROM users WHERE id = ?').get(userId);
   // Whoever is banned keeps out under the same name, and what they made to
   // get in or to post doesn't come back to life without them.
   if (runSync(bans.keepName(db, userId))) db.prepare('UPDATE webhooks SET is_active = 0 WHERE created_by = ?').run(userId);
-  if (!runSync(makerInvites(db, userId))) db.prepare('UPDATE invite_codes SET enabled = 0 WHERE created_by = ?').run(userId);
+  // A guest's links go with the guest, and nobody is left to answer for a role
+  // someone put on one.
+  if (user.is_guest || !runSync(makerInvites(db, userId))) db.prepare('UPDATE invite_codes SET enabled = 0 WHERE created_by = ?').run(userId);
+  db.prepare('UPDATE invite_codes SET enabled = 0 WHERE role_by = ? AND role_id IS NOT NULL').run(userId);
   // Reasons from before an address ban knew its account name it.
   for (const name of [user.display_name, user.username].filter(Boolean)) {
     db.prepare(`UPDATE ip_bans SET reason = '' WHERE reason = ?`).run(`Linked to ${name}`);
@@ -133,6 +136,14 @@ function createAccountDeletion({ io, db, state, emitOnlineUsers, handleVoiceLeav
     messageLog?.deleted(logged, { id: user.id, username: user.username }, 'account');
   }
 
+  /** A guest left: the account and what it wrote go, and the name is free again. */
+  function deleteGuest(userId) {
+    const owner = db.prepare('SELECT id FROM users WHERE is_admin = 1 ORDER BY id LIMIT 1').get();
+    db.transaction(() => deleteRows({ db }, userId, { heirId: owner?.id ?? null, scrub: true }))();
+    forgetSession(userId);
+    state.activity?.clearUser(userId);
+  }
+
   /** Staff delete accounts: [{ id, username, display_name }]. Kept on the list of deleted ones. */
   function deleteByStaff(targets, { by, scrub = false, reason = '', notice }) {
     signOut(targets.map(t => t.id), notice);
@@ -145,7 +156,7 @@ function createAccountDeletion({ io, db, state, emitOnlineUsers, handleVoiceLeav
     for (const snapshot of logged) messageLog?.deleted(snapshot, { id: by.id, username: by.username }, 'account_removed');
   }
 
-  return { deleteOwn, deleteByStaff };
+  return { deleteOwn, deleteByStaff, deleteGuest };
 }
 
 module.exports = { createAccountDeletion, deleteRows };

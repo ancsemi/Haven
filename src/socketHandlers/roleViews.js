@@ -94,7 +94,7 @@ function permissionPanelUsers(db, base) {
     const perms = Map.groupBy(allowed, p => p.user_id);
     const changes = Map.groupBy(custom, o => o.user_id);
     return users.map(u => {
-      const effective = new Set([...(u.is_guest ? [] : base), ...(perms.get(u.id) || []).map(p => p.permission)]);
+      const effective = new Set([...base, ...(perms.get(u.id) || []).map(p => p.permission)]);
       const exceptions = {};
       for (const o of changes.get(u.id) || []) {
         if (o.allowed === 1) effective.add(o.permission);

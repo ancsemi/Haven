@@ -7,14 +7,12 @@
 //
 // Left out on purpose:
 //   - DMs, which are the people in them and have no rules;
-//   - guests, who are put into the channels the admin opened to guests;
 //   - banned accounts, which keep their channels for when the ban ends;
 //   - administrators, who are never taken out, as they may enter every
 //     channel. They are only put in where the ordinary rules let them.
 //
 // Someone who may see a channel but is not in it has a row in channel_left:
-// they left it, or it is not one of the channels new members start in. An
-// invite link or being added brings them in, and so does nothing else.
+// they left it. Going back or being added ends that, and nothing else does.
 //
 // The steps are generators, one yield per read or write, so the same ones run
 // on both databases (db/transactionSteps.js).
@@ -64,7 +62,7 @@ function* readRules(db, userId = null) {
   return { sees, lists, seesAll: seesAllOf, personLine: (id, room) => lists.get(room.list_id)?.people.get(id) };
 }
 
-const PEOPLE = `SELECT u.id FROM users u WHERE COALESCE(u.is_guest, 0) = 0 AND NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)`;
+const PEOPLE = `SELECT u.id FROM users u WHERE NOT EXISTS (SELECT 1 FROM active_bans b WHERE b.user_id = u.id)`;
 
 /**
  * Puts people into the channels they may see and takes them out of the others.
@@ -137,38 +135,12 @@ const comeBack = (db, userId, channelIds) => transactionSteps(db, function* (tx)
 });
 const leave = (db, channelId, userId) => transactionSteps(db, tx => leaveSteps(tx, channelId, userId));
 
-/**
- * The channels a new account starts in: the admin's default join channels, or
- * every open one when none are set. The other open ones wait for an invite
- * link. Channels a role opens to them are not held back. Also for an account
- * that is in no channel at all, which starts over.
- */
+/** A new account is in every channel it may see. Also for an account that is
+ *  in no channel at all, which starts over. */
 function* startSteps(db, userId) {
   yield db.prepare('DELETE FROM channel_left WHERE user_id = ?').run(userId);
-  const row = yield db.prepare("SELECT value FROM server_settings WHERE key = 'default_join_channels'").get();
-  let ids = [];
-  try { ids = JSON.parse(row?.value || '[]'); } catch { /* a malformed setting counts as none */ }
-  const chosen = new Set(Array.isArray(ids) ? ids.map(Number) : []);
-  const open = yield db.prepare('SELECT id, code FROM channels WHERE is_dm = 0 AND is_private = 0').all();
-  const joined = [];
-  if (open.some(ch => chosen.has(ch.id))) {
-    const stayOut = db.prepare('INSERT INTO channel_left (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
-    // Put in here, as a chosen sub-channel would stay out with its parent.
-    const join = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
-    for (const ch of open) {
-      if (!chosen.has(ch.id)) yield stayOut.run(ch.id, userId);
-      else if ((yield join.run(ch.id, userId)).changes) joined.push({ userId, channelId: ch.id, code: ch.code, joined: true });
-    }
-  }
-  return [...joined, ...(yield* syncSteps(db, { userId }))];
+  return yield* syncSteps(db, { userId });
 }
 const start = (db, userId) => transactionSteps(db, tx => startSteps(tx, userId));
 
-/** For a channel that is not announced to the people already here, such as an
- *  imported one: whoever is not in it stays out until they are let in. */
-function keepOut(db, channelId) {
-  db.prepare(`INSERT OR IGNORE INTO channel_left (channel_id, user_id) SELECT ?, u.id FROM users u
-    WHERE COALESCE(u.is_guest, 0) = 0 AND u.id NOT IN (SELECT user_id FROM channel_members WHERE channel_id = ?)`).run(channelId, channelId);
-}
-
-module.exports = { syncSteps, sync, leave, returnSteps, comeBack, startSteps, start, keepOut, readRules };
+module.exports = { syncSteps, sync, leave, returnSteps, comeBack, startSteps, start, readRules };

@@ -39,11 +39,9 @@ async function initializePostgres(db) {
     const setting = tx.prepare('INSERT INTO server_settings (key, value) VALUES (?, ?)');
     await setting.run('server_fingerprint', crypto.randomUUID());
     await setting.run('channel_codes_converted', '1');
-    await setting.run('registration_token', '');
     // A fresh preview has one room to exercise the browser without manually
     // inserting fixtures. It belongs to the server until an admin signs up.
-    const general = await tx.prepare("INSERT INTO channels (name, code) VALUES ('General', ?) RETURNING id").get(crypto.randomBytes(4).toString('hex'));
-    await tx.prepare("UPDATE server_settings SET value = ? WHERE key = 'default_join_channels'").run(JSON.stringify([general.id]));
+    await tx.prepare("INSERT INTO channels (name, code) VALUES ('General', ?)").run(crypto.randomBytes(4).toString('hex'));
     await tx.prepare('INSERT INTO haven_schema_migrations (version) VALUES (?)').run(VERSION);
   });
 }

@@ -19,8 +19,8 @@ const idleSignout = require('./idleSignout');
 const viewAs = require('./viewAs');
 const bans = require('./bans');
 const { createBanPage } = require('./banPage');
-const { makerInvites, WAITING } = require('./inviteCodes');
-const { runSync, transactionSteps } = require('./db/transactionSteps');
+const { CLOSED, whoCanJoin, signUpRefusal, giveLinkRole } = require('./inviteCodes');
+const { runSync, runAsync, transactionSteps } = require('./db/transactionSteps');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -349,20 +349,12 @@ async function downloadSSOAvatar(url) {
 
 // ── Register ──────────────────────────────────────────────
 
-// (#5344) Public endpoint that tells the registration page which
-// gates the admin has enabled. Only booleans are exposed; the
-// actual token value never leaves the server here.
+// Public endpoint that tells the registration page what the admin asks of
+// new accounts.
 router.get('/registration-info', async (req, res) => {
   try {
     const db = getAsyncDb();
-    const tokenFlags = await db.prepare(
-      "SELECT key, value FROM server_settings WHERE key IN ('registration_token_enabled', 'invites_bypass_registration_token')"
-    ).all();
-    const tokenEnabledRow = tokenFlags.find(row => row.key === 'registration_token_enabled');
-    const inviteBypassTokenRow = tokenFlags.find(row => row.key === 'invites_bypass_registration_token');
-    const tokenRow = await db.prepare("SELECT value FROM server_settings WHERE key = 'registration_token'").get();
-    const requiresToken = !!(tokenEnabledRow && tokenEnabledRow.value === 'true' && tokenRow && tokenRow.value);
-    const invitesBypassToken = !!(inviteBypassTokenRow && inviteBypassTokenRow.value === 'true');
+    const who = await runAsync(whoCanJoin(db));
     // Opt-in Turnstile CAPTCHA. Only the public site key is exposed (safe by
     // design); the secret key never leaves the server. Gated on a site key
     // being present so the page never tries to render a keyless widget.
@@ -376,19 +368,19 @@ router.get('/registration-info', async (req, res) => {
     const avatarRow = await db.prepare("SELECT value FROM server_settings WHERE key = 'max_avatar_mb'").get();
     const avatarMb = parseInt(avatarRow?.value, 10);
     const maxAvatarMb = db.kind === 'postgres' ? null : (avatarMb >= 1 && avatarMb <= 10 ? avatarMb : 2);
-    res.json({ requiresToken, invitesBypassToken, captchaEnabled, turnstileSiteKey: captchaEnabled ? turnstileSiteKey : '', maxAvatarMb });
+    res.json({ whoCanJoin: who, captchaEnabled, turnstileSiteKey: captchaEnabled ? turnstileSiteKey : '', maxAvatarMb });
   } catch (err) {
-    res.json({ requiresToken: false, captchaEnabled: false, turnstileSiteKey: '' });
+    res.json({ whoCanJoin: 'anyone', captchaEnabled: false, turnstileSiteKey: '' });
   }
 });
 
 // (#5381) Public endpoint that tells the login page whether the admin
-// has enabled the Join-as-Guest button.
+// has enabled the Join-as-Guest button and people can join at all.
 router.get('/guest-info', async (req, res) => {
   try {
     const db = getAsyncDb();
     const row = await db.prepare("SELECT value FROM server_settings WHERE key = 'guests_enabled'").get();
-    res.json({ guestsEnabled: !!(row && row.value === 'true') });
+    res.json({ guestsEnabled: row?.value === 'true' && (await runAsync(whoCanJoin(db))) !== 'nobody' });
   } catch {
     res.json({ guestsEnabled: false });
   }
@@ -404,6 +396,61 @@ router.get('/guest-info', async (req, res) => {
 //   - reserved if a guest user owns it (live or not) → reject (we can't
 //     tell from this layer whether the existing guest row has a live
 //     socket; the disconnect handler is responsible for freeing the row)
+// What a new account and a guest both have to get past: the invite link, the
+// CAPTCHA and the hourly limit. Gives { status, error } or { invite }.
+async function signUpGate(db, req) {
+  const inviteCode = typeof req.body.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
+  const invite = inviteCode ? db.prepare(
+    'SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ?'
+  ).get(inviteCode) : null;
+  const inviteProblem = runSync(signUpRefusal(db, inviteCode, invite));
+  if (inviteProblem) return { status: 403, error: inviteProblem };
+
+  // Cloudflare Turnstile CAPTCHA (opt-in). When enabled with a secret key,
+  // the registrant must pass the challenge, verified server-side so a forged
+  // or absent token can't slip through. A blank secret disables enforcement
+  // (misconfiguration), rather than locking everyone out.
+  const capEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_captcha_enabled'").get();
+  if (capEnabledRow && capEnabledRow.value === 'true') {
+    const secretRow = db.prepare("SELECT value FROM server_settings WHERE key = 'turnstile_secret_key'").get();
+    const secret = secretRow && typeof secretRow.value === 'string' ? secretRow.value.trim() : '';
+    if (secret) {
+      const capToken = typeof req.body.captchaToken === 'string' ? req.body.captchaToken : '';
+      if (!capToken) return { status: 400, error: 'Please complete the CAPTCHA.' };
+      const passed = await verifyTurnstile(secret, capToken, req.ip);
+      if (!passed) return { status: 403, error: 'CAPTCHA verification failed. Please try again.' };
+    }
+  }
+
+  // Global registration rate limit (opt-in). Caps new accounts per rolling
+  // hour server-wide to blunt a bot wave spread across many IPs.
+  const rlEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_enabled'").get();
+  if (rlEnabledRow && rlEnabledRow.value === 'true') {
+    const rlRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_per_hour'").get();
+    const limit = Math.max(1, parseInt(rlRow && rlRow.value, 10) || 20);
+    if (_regCountLastHour() >= limit) {
+      return { status: 429, error: 'This server is temporarily limiting new sign-ups. Please try again later.' };
+    }
+  }
+
+  return { invite };
+}
+
+// Takes a use of the link in the same step that makes the account: the check
+// ran before several awaits, so simultaneous sign-ups could all pass it and go
+// past max_uses. Counted here, so the app opening the link right after counts
+// no more. Who can join is asked again for the same reason. Gives the
+// account's id, or why there is none.
+function createWithInvite(db, invite, create) {
+  return db.transaction(() => {
+    if (runSync(whoCanJoin(db)) === 'nobody') return { error: CLOSED };
+    if (invite && !db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ? AND (max_uses <= 0 OR spent < max_uses)').run(invite.id).changes) return { error: 'This invite link has reached its use limit.' };
+    const userId = create().lastInsertRowid;
+    if (invite) db.prepare('INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)').run(invite.id, userId);
+    return { userId };
+  })();
+}
+
 router.post('/guest-login', authLimiter, async (req, res) => {
   try {
     const db = getDb();
@@ -434,6 +481,10 @@ router.post('/guest-login', authLimiter, async (req, res) => {
       return res.status(400).json({ error: 'You must confirm that you are 18 years of age or older' });
     }
 
+    // Getting in as a guest takes no less than making an account.
+    const { status, error, invite } = await signUpGate(db, req);
+    if (error) return res.status(status).json({ error });
+
     // Ban check by name (so a banned member can't slip back in as a guest).
     const bannedRow = db.prepare(
       'SELECT b.id FROM active_bans b JOIN users u ON b.user_id = u.id WHERE LOWER(u.username) = LOWER(?)'
@@ -453,30 +504,20 @@ router.post('/guest-login', authLimiter, async (req, res) => {
     // Random unusable hash: the row needs a password_hash but guests
     // never reach the /login endpoint, so nothing should ever match.
     const hash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 4);
-    const result = db.prepare(
+    const { userId, error: refused } = createWithInvite(db, invite, () => db.prepare(
       'INSERT INTO users (username, password_hash, is_admin, is_guest) VALUES (?, ?, 0, 1)'
-    ).run(username, hash);
-    const userId = result.lastInsertRowid;
+    ).run(username, hash));
+    if (refused) return res.status(403).json({ error: refused });
+    _regTimestamps.push(Date.now());
 
-    // Auto-join exactly the admin-whitelisted guest channels. (#5401)
-    // The admin picks each channel individually in the guest-channels picker
-    // (top-level rooms, sub-channels, and voice rooms alike), so we join only
-    // the listed ids and never cascade implicitly. This lets guests reach
-    // nested and voice channels (previously skipped) while keeping the admin in
-    // full control of what's exposed. DM channels are never joined.
+    // They are in every channel they may see, as a member is, with what
+    // Everyone may do and the role of the link they came by.
     try {
-      const chRow = db.prepare("SELECT value FROM server_settings WHERE key = 'guest_channels'").get();
-      const csv = (chRow && typeof chRow.value === 'string') ? chRow.value.trim() : '';
-      if (csv) {
-        const seedIds = csv.split(',').map(s => parseInt(s.trim())).filter(n => Number.isInteger(n) && n > 0);
-        const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-        for (const cid of new Set(seedIds)) {
-          const ch = db.prepare('SELECT id, is_dm FROM channels WHERE id = ?').get(cid);
-          if (ch && !ch.is_dm) insertMember.run(cid, userId);
-        }
-      }
+      const role = runSync(giveLinkRole(db, invite, userId));
+      if (role) tellRank(req.app.get('io'), userId, role.level);
+      startInChannels(db, userId);
     } catch (err) {
-      console.warn('[guest-login] channel auto-join failed:', err.message);
+      console.warn('[guest-login] Failed to join the first channels:', err.message);
     }
 
     // A guest gets the same clean slate a member does.
@@ -531,7 +572,7 @@ function auditSignup(userId, username, extra = {}) {
     { target_type: 'user', target_id: id, details: { userId: id, username, ...extra } });
 }
 
-function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
+function provisionNewUser(db, userId, username, io, { welcome = true, invite = null } = {}) {
   // Nothing posted before they arrived is unread for them.
   try {
     seedJoinBaseline(db, userId);
@@ -540,11 +581,14 @@ function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
   }
 
   // Auto-assign roles flagged as auto_assign to new users
+  let linkRole = null;
   try {
     const autoRoles = db.prepare("SELECT id, level FROM roles WHERE auto_assign = 1 AND scope = 'server'").all();
     const insertRole = db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id, channel_id, granted_by) VALUES (?, ?, NULL, NULL)');
     for (const role of autoRoles) insertRole.run(userId, role.id);
-    tellRank(io, userId, Math.max(0, ...autoRoles.map(r => r.level)));
+    // And the one of the invite link they came by.
+    linkRole = runSync(giveLinkRole(db, invite, userId));
+    tellRank(io, userId, Math.max(0, ...autoRoles.map(r => r.level), linkRole?.level || 0));
   } catch (err) {
     // Without these roles a new member may not see any channel.
     console.warn('[provision] Failed to assign auto roles:', err.message);
@@ -607,6 +651,7 @@ function provisionNewUser(db, userId, username, io, { welcome = true } = {}) {
   } catch (err) {
     console.warn('[welcome] Failed to post welcome message:', err.message);
   }
+  return linkRole;
 }
 
 router.post('/register', authLimiter, async (req, res) => {
@@ -650,90 +695,8 @@ router.post('/register', authLimiter, async (req, res) => {
 
     const db = getDb();
 
-    // (#5344) Registration token check: admin-controlled gate that can
-    // sit alongside (or instead of) the whitelist. When enabled, a valid
-    // registration token is required unless a valid invite link is being
-    // used and invite links are configured to bypass the token requirement
-    let inviteRow = null;
-    const tokenEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_token_enabled'").get();
-    if (tokenEnabledRow && tokenEnabledRow.value === 'true') {
-      // if invite code is used, and admin allows invites to override registration code requirement, validate invite code and use it in place of the registration code
-      const inviteOverridesTokenRow = db.prepare("SELECT value FROM server_settings WHERE key = 'invites_bypass_registration_token'").get();
-      const inviteCode = typeof req.body.inviteCode === 'string' ? req.body.inviteCode.trim() : '';
-      if (inviteOverridesTokenRow && inviteOverridesTokenRow.value === 'true' && inviteCode) {
-        inviteRow = db.prepare(
-          "SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ? AND COALESCE(old_code, 0) = 0"
-        ).get(inviteCode);
-
-        if (!inviteRow) {
-          return res.status(403).json({error: 'Invalid invite link.'});
-        }
-        if (!inviteRow.enabled) {
-          return res.status(403).json({error: 'This invite link has been disabled.'});
-        }
-        if (inviteRow.is_expired) {
-          return res.status(403).json({error: 'This invite link has expired.'});
-        }
-        if (!runSync(makerInvites(db, inviteRow.created_by))) {
-          return res.status(403).json({ error: WAITING });
-        }
-        if (inviteRow.max_uses > 0) {
-          // The link's own counter, not the surviving use rows (#5562).
-          const used = db.prepare('SELECT spent AS n FROM invite_codes WHERE id = ?').get(inviteRow.id).n;
-
-          if (used >= inviteRow.max_uses) {
-            return res.status(403).json({error: 'This invite link has reached its use limit.'});
-          }
-        }
-      } else {
-        // check registration token
-        const tokenRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_token'").get();
-        const expected = tokenRow && typeof tokenRow.value === 'string' ? tokenRow.value.trim() : '';
-        const supplied = typeof req.body.registrationToken === 'string' ? req.body.registrationToken.trim() : '';
-        if (!expected) {
-          return res.status(403).json({ error: 'Registration is restricted. Ask the server admin for an invite.' });
-        }
-        if (supplied !== expected) {
-          return res.status(403).json({ error: 'Invalid or missing registration token.' });
-        }
-      }
-    }
-
-    // Whitelist check: if enabled, only pre-approved usernames can register
-    const wlSetting = db.prepare("SELECT value FROM server_settings WHERE key = 'whitelist_enabled'").get();
-    if (wlSetting && wlSetting.value === 'true') {
-      const onList = db.prepare('SELECT 1 FROM whitelist WHERE username = ?').get(username);
-      if (!onList) {
-        return res.status(403).json({ error: 'Registration is restricted. Your username is not on the whitelist.' });
-      }
-    }
-
-    // Cloudflare Turnstile CAPTCHA (opt-in). When enabled with a secret key,
-    // the registrant must pass the challenge, verified server-side so a forged
-    // or absent token can't slip through. A blank secret disables enforcement
-    // (misconfiguration), rather than locking everyone out.
-    const capEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_captcha_enabled'").get();
-    if (capEnabledRow && capEnabledRow.value === 'true') {
-      const secretRow = db.prepare("SELECT value FROM server_settings WHERE key = 'turnstile_secret_key'").get();
-      const secret = secretRow && typeof secretRow.value === 'string' ? secretRow.value.trim() : '';
-      if (secret) {
-        const capToken = typeof req.body.captchaToken === 'string' ? req.body.captchaToken : '';
-        if (!capToken) return res.status(400).json({ error: 'Please complete the CAPTCHA.' });
-        const passed = await verifyTurnstile(secret, capToken, req.ip);
-        if (!passed) return res.status(403).json({ error: 'CAPTCHA verification failed. Please try again.' });
-      }
-    }
-
-    // Global registration rate limit (opt-in). Caps new accounts per rolling
-    // hour server-wide to blunt a bot wave spread across many IPs.
-    const rlEnabledRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_enabled'").get();
-    if (rlEnabledRow && rlEnabledRow.value === 'true') {
-      const rlRow = db.prepare("SELECT value FROM server_settings WHERE key = 'registration_rate_limit_per_hour'").get();
-      const limit = Math.max(1, parseInt(rlRow && rlRow.value, 10) || 20);
-      if (_regCountLastHour() >= limit) {
-        return res.status(429).json({ error: 'This server is temporarily limiting new sign-ups. Please try again later.' });
-      }
-    }
+    const { status, error, invite } = await signUpGate(db, req);
+    if (error) return res.status(status).json({ error });
 
     // Make sure the username isn't taken. The error nudges the registrant to
     // pick a different name without confirming which names already exist, and
@@ -775,39 +738,18 @@ router.post('/register', authLimiter, async (req, res) => {
       }
     }
 
-    // An invite's use is taken in the same step that creates the account: the
-    // check above ran before several awaits, so simultaneous sign-ups could
-    // all pass it and go past max_uses.
-    let result;
-    try {
-      result = db.transaction(() => {
-        if (inviteRow) {
-          const took = db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ? AND (max_uses <= 0 OR spent < max_uses)').run(inviteRow.id);
-          if (!took.changes) throw Object.assign(new Error('invite used up'), { inviteUsedUp: true });
-        }
-        return db.prepare(
-          'INSERT INTO users (username, password_hash, is_admin, avatar) VALUES (?, ?, ?, ?)'
-        ).run(username, hash, isAdmin, avatarPath);
-      })();
-    } catch (err) {
-      if (err.inviteUsedUp) return res.status(403).json({ error: 'This invite link has reached its use limit.' });
-      throw err;
-    }
-    if (isAdmin) grantAdminRole(db, result.lastInsertRowid);
+    const { userId, error: refused } = createWithInvite(db, invite, () => db.prepare(
+      'INSERT INTO users (username, password_hash, is_admin, avatar) VALUES (?, ?, ?, ?)'
+    ).run(username, hash, isAdmin, avatarPath));
+    if (refused) return res.status(403).json({ error: refused });
+    if (isAdmin) grantAdminRole(db, userId);
     _regTimestamps.push(Date.now()); // feed the opt-in global registration rate limit
 
-    // Consume the invite if it was used for registration.
-    if (inviteRow) {
-      db.prepare(
-        'INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)'
-      ).run(inviteRow.id, result.lastInsertRowid);
-    }
-
-    provisionNewUser(db, result.lastInsertRowid, username, req.app.get('io'));
-    auditSignup(result.lastInsertRowid, username);
+    const role = provisionNewUser(db, userId, username, req.app.get('io'), { invite });
+    auditSignup(userId, username, role ? { roleName: role.name } : {});
 
     const token = jwt.sign(
-      { id: result.lastInsertRowid, username, isAdmin: !!isAdmin, displayName: username, pwv: 1 },
+      { id: userId, username, isAdmin: !!isAdmin, displayName: username, pwv: 1 },
       JWT_SECRET,
       _sessionSignOptions()
     );
@@ -817,7 +759,7 @@ router.post('/register', authLimiter, async (req, res) => {
       try {
         db.prepare(
           'INSERT OR IGNORE INTO eula_acceptances (user_id, version, ip_address, age_verified) VALUES (?, ?, ?, ?)'
-        ).run(result.lastInsertRowid, eulaVersion, req.ip || req.socket.remoteAddress || '', ageVerified ? 1 : 0);
+        ).run(userId, eulaVersion, req.ip || req.socket.remoteAddress || '', ageVerified ? 1 : 0);
       } catch (err) {
         console.warn('[register] Failed to record EULA acceptance:', err.message);
       }
@@ -825,7 +767,7 @@ router.post('/register', authLimiter, async (req, res) => {
 
     res.json({
       token,
-      user: { id: result.lastInsertRowid, username, isAdmin: !!isAdmin, displayName: username }
+      user: { id: userId, username, isAdmin: !!isAdmin, displayName: username }
     });
   } catch (err) {
     console.error('Register error:', err);
@@ -2546,6 +2488,7 @@ router.get('/oidc/callback', authLimiter, async (req, res) => {
 
     if (!user) {
       if (req.ipBanned) return _oidcFail(res, 'ip_banned');
+      if (runSync(whoCanJoin(db)) === 'nobody') return _oidcFail(res, 'closed');
       if (!cfg.createUsers) return _oidcFail(res, 'no_account');
       const username = bans.blockedIdentity(db, cfg.issuerKey, subject) ? null : _usernameFromClaims(db, claims);
       if (!username) return _oidcFail(res, 'name_blocked');

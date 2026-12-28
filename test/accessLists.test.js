@@ -42,9 +42,9 @@ const OWNER = user('owner', { owner: 1 }), ANN = user('ann'), BEN = user('ben'),
 test('an open channel is for everyone, a private one for its creator until others are let in', () => {
   const open = channel(), room = channel({ created_by: ANN });
   setUp(open, { creatorId: OWNER });
-  assert.deepEqual(members(open), [OWNER, ANN, BEN, CAT]);
+  assert.deepEqual(members(open), [OWNER, ANN, BEN, CAT, GUEST]);
   setUp(room, { isPrivate: true, creatorId: ANN });
-  assert.ok(!members(room).includes(BEN) && members(room).includes(ANN));
+  assert.ok(![BEN, GUEST].some(id => members(room).includes(id)) && members(room).includes(ANN));
   assert.equal(may(ANN, 'manage_access', room), true);
   assert.equal(may(ANN, 'manage_access', open), false, 'only there');
   lists.addPerson(db, room, BEN);
@@ -107,14 +107,12 @@ test('leaving is remembered, being removed is stronger, and a ban changes neithe
   assert.ok(members(room).includes(BEN));
 });
 
-test('guests are only where they were put, and moving a channel opens it to nobody', () => {
+test('guests are where everyone is, and moving a channel opens it to nobody', () => {
   const closed = channel(), sub = channel({ parent_channel_id: closed }), open = channel();
   setUp(closed, { isPrivate: true, creatorId: OWNER });
   setUp(sub, { creatorId: OWNER });
   setUp(open, { creatorId: OWNER });
-  assert.ok(![closed, sub, open].some(c => members(c).includes(GUEST)));
-  lists.addPerson(db, open, GUEST);
-  assert.ok(members(open).includes(GUEST));
+  assert.deepEqual([closed, sub, open].map(c => members(c).includes(GUEST)), [false, false, true]);
   assert.ok(!members(sub).includes(CAT), 'under a private channel nobody else sees it either');
   transactionSteps(db, function* (tx) {
     yield* lists.ownList(tx, sub);
@@ -194,20 +192,18 @@ test('a sub-channel stays as private as it was when the channel above it expires
   assert.deepEqual(syncedOf(sub), { access_synced: 0, is_private: 1, read_only: 0 });
 });
 
-test('a new account starts in the chosen channels, and a whole-server permission is no line', () => {
+test('a new account starts in the channels it may see, and a whole-server permission is no line', () => {
   const room = channel(), other = channel();
   setUp(room, { creatorId: OWNER });
-  setUp(other, { creatorId: OWNER });
-  db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('default_join_channels', ?)").run(JSON.stringify([room]));
+  setUp(other, { creatorId: OWNER, isPrivate: true });
   const dan = user('dan');
   membership.start(db, dan);
   assert.ok(members(room).includes(dan) && !members(other).includes(dan));
-  db.prepare("DELETE FROM server_settings WHERE key = 'default_join_channels'").run();
   assert.throws(() => transactionSteps(db, tx => lists.setLine(tx, room, lists.EVERYONE, 'manage_server', true)), /not a channel permission/);
 });
 
 test('the upgrade gives every channel its list, and nobody more or less than before', () => {
-  db.prepare("DELETE FROM server_settings WHERE key IN ('channel_access_converted', 'channel_creator_role')").run();
+  db.prepare("DELETE FROM server_settings WHERE key = 'channel_access_converted'").run();
   for (const table of ['channel_access', 'channel_left', 'channel_members', 'user_roles', 'channels']) db.prepare(`DELETE FROM ${table}`).run();
   const staff = role(), chMod = role(['delete_message', 'pin_message'], 'channel');
   const open = channel(), closed = channel({ is_private: 1 }), gated = channel({ role_gate: JSON.stringify({ mode: 'any', roles: [staff] }) }), news = channel({ read_only: 1 });
@@ -235,7 +231,6 @@ test('the upgrade gives every channel its list, and nobody more or less than bef
   assert.deepEqual([news, open].map(c => may(ANN, 'send_messages', c)), [false, true]);
   assert.deepEqual(subs.map(c => syncedOf(c).access_synced), [1, 0, 0], 'in sync where that changes nothing');
   assert.deepEqual(subs.map(c => may(ANN, 'post_in_threads', c)), [false, true, false]);
-  assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'channel_creator_role'").get().value, String(chMod));
   const before = db.prepare('SELECT * FROM channel_access').all();
   assert.equal(convertChannelAccess(db), null, 'once');
   assert.deepEqual(db.prepare('SELECT * FROM channel_access').all(), before);

@@ -147,7 +147,7 @@ _openChannelCtxMenu(code, btnEl) {
   const inVoice = this.voice && this.voice.inVoice;
   const inThisChannel = inVoice && this.voice.currentChannel === code;
   const isVoiceOff = ch && ch.voice_enabled === 0;
-  const _noVP = !this.user?.isGuest && !this._hasPermHere('use_voice', code);
+  const _noVP = !this._hasPermHere('use_voice', code);
   if (joinVoiceBtn) joinVoiceBtn.style.display = (inThisChannel || isVoiceOff || _noVP) ? 'none' : '';
   if (leaveVoiceBtn) leaveVoiceBtn.style.display = inVoice ? '' : 'none';
   // Position near the button

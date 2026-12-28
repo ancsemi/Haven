@@ -10,6 +10,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { SqliteDatabase } = require('../src/db/sqlite');
 const access = require('../src/access');
+const { seesMembers } = require('../src/memberView');
+const { runSync } = require('../src/db/transactionSteps');
 const { CHANNEL_ONLY, NEEDS, PART_OF, READ_ONLY } = require('../src/permissionRules');
 
 const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
@@ -113,13 +115,14 @@ test('the Muted example comes out as the table says', () => {
 
 test('what gets past a no for Everyone does not get past one for the person or their role', () => {
   const md = part('Channel Permissions');
-  says(md, 'Two permissions get past what is denied for Everyone, but not past a ✕ for the person or their role: See All Channels for seeing a channel, and Read-Only Override for writing in it.');
-  for (const [perm, closed] of [['view_all_channels', ['see_channel']], ['read_only_override', READ_ONLY]]) for (const no of [null, { role: 'Mod' }, { user: ANN }]) {
+  says(md, 'See All Channels gets past a ✕ for Everyone on See Channel, but not past a ✕ for the person or their role.');
+  for (const no of [null, { role: 'Mod' }, { user: ANN }]) {
     const a = open();
     a.give(ANN, 'Mod');
-    a.roleHas('Mod', perm);
-    closed.forEach((p) => { a.line(p, 0); if (no) a.line(p, 0, no); });
-    for (const p of closed) assert.equal(a.userHasPermission(ANN, p, ROOM), !no, `${perm}: ${p}`);
+    a.roleHas('Mod', 'view_all_channels');
+    a.line('see_channel', 0);
+    if (no) a.line('see_channel', 0, no);
+    assert.equal(a.userHasPermission(ANN, 'see_channel', ROOM), !no);
   }
   says(md, 'even where Send Messages is off');
   const a = open();
@@ -187,18 +190,27 @@ test('message history, guests and bots', () => {
   a.everyoneHas('view_history');
   assert.deepEqual([ROOM, GROUP, DM].map(start), [null, '2025-06-01 00:00:00', null]);
 
+  const members = part('Who Sees the Members');
+  says(members, 'People with View All Server Members, Manage Access or Ban Users see the members either way.');
+  const sees = (perm, inChannel = false) => {
+    const m = open();
+    m.give(ANN, 'Mod');
+    if (perm && inChannel) m.line(perm, 1); else if (perm) m.roleHas('Mod', perm);
+    return runSync(seesMembers(m, { id: ANN }, ROOM));
+  };
+  assert.equal(sees(null), false);
+  assert.ok(sees('view_channel_members', true));
+  for (const perm of ['view_channel_members', ...Object.keys(names).filter((p) => /\*\*(View All Server Members|Manage Access|Ban Users)\*\*/.test(`**${names[p]}**`))]) assert.ok(sees(perm), perm);
+
   const guests = part('Guests and Bots');
-  says(guests, 'Of what Everyone can do on the server, guests only get Delete Own Messages and View Message History.');
-  says(guests, "There, a ✕ for Everyone counts for them and a ✓ doesn't.");
-  says(guests, 'Bots count as members.');
+  says(guests, 'Guests and bots count as members: they get what Everyone gets, on the server and in every channel.');
+  says(guests, 'Neither can be an administrator.');
   const e = open();
   Object.keys(names).filter((p) => !CHANNEL_ONLY.includes(p) && p !== 'administrator').forEach(e.everyoneHas);
-  assert.deepEqual(e.getUserGlobalPermissions(GUEST).sort(), ['delete_own_messages', 'view_history']);
-  assert.deepEqual(e.getUserGlobalPermissions(BOT).sort(), e.getUserGlobalPermissions(ANN).sort());
-  e.line('pin_message', 1);
-  e.line('send_messages', 0);
+  for (const id of [GUEST, BOT]) assert.deepEqual(e.getUserGlobalPermissions(id).sort(), e.getUserGlobalPermissions(ANN).sort());
+  e.line('pin_message', 0);
   assert.equal(e.userHasPermission(GUEST, 'pin_message', ROOM), false);
-  assert.equal(e.userHasPermission(GUEST, 'send_messages', ROOM), false);
+  for (const id of [GUEST, BOT]) { e.give(id, 'Admins'); assert.equal(e.userHasPermission(id, 'administrator'), false); }
 });
 
 test('every permission is listed, in the app\'s own words', async () => {

@@ -3,8 +3,8 @@
 // The live audit log for bot accounts. A bot that can read the log
 // (view_audit_log, or the admin) and has "Stream audit log events" on
 // subscribes and gets each new row as it is written, the same row
-// get-audit-log would give it: channel codes hidden from all but the admin,
-// and no note about the bot itself. People read the log in Settings and
+// get-audit-log would give it: channels by name, invite codes hidden from all
+// but the admin, and no note about the bot itself. People read the log in Settings and
 // never subscribe.
 //
 // Rows go out after the write that made them has finished, so a row from a
@@ -15,6 +15,8 @@
 
 const { utcStamp } = require('./socketHandlers/helpers');
 const { streamRefusal } = require('./botAccounts');
+const { nameChannels } = require('./auditChannels');
+const { runSync } = require('./db/transactionSteps');
 
 // A row as stored, plus the name to show for the actor and a user target:
 // their display name while the account is here, else the stored username,
@@ -28,8 +30,9 @@ const ROW_SELECT = `SELECT a.id, a.created_at, a.actor_id, a.actor_username, a.a
   LEFT JOIN users ua ON ua.id = a.actor_id
   LEFT JOIN users ut ON a.target_type = 'user' AND ut.id = a.target_id`;
 
-// Channel codes are invites (a code is enough to join), so only the admin
-// sees them in the log. Gives a copy; the row itself is left as it is.
+// An invite link's code is enough to join, and some links have the code of a
+// channel, so only the admin sees codes in the log. Channels have their names
+// by now (src/auditChannels.js). Gives a copy; the row itself is left as it is.
 const hideCodes = (v) => (typeof v === 'string' ? v.replace(/\b[a-f0-9]{8}\b/gi, '(code hidden)') : v);
 
 // The details are JSON, and a code can only be in its text. A number eight
@@ -90,15 +93,15 @@ function createAuditStream({ db, userHasPermission, onLost }) {
     if (!row) return;
     lastSent = id;
     row.created_at = utcStamp(row.created_at);
-    let hidden = null;
     for (const [socket, sub] of subscribers) {
       if (!socket.connected) { subscribers.delete(socket); continue; }
       const why = refusal(socket);
       if (why) { drop(socket, why); onLost?.(socket.user.id); continue; }
       if (sub.actions && !sub.actions.has(row.action)) continue;
       if (isNoteAbout(row, socket.user.id)) continue;
-      if (socket.user.isAdmin) socket.emit('audit-entry', row);
-      else socket.emit('audit-entry', hidden || (hidden = hideChannelCodes(row)));
+      const { id: botId, isAdmin } = socket.user;
+      const [named] = runSync(nameChannels(db, [row], ch => isAdmin || userHasPermission(botId, 'see_channel', ch.id)));
+      socket.emit('audit-entry', isAdmin ? named : hideChannelCodes(named));
     }
   }
 

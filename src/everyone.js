@@ -7,12 +7,9 @@
 //
 // It is below every role, so anyone who may change roles and has one of their
 // own may change it (socketHandlers/roles.js). It never holds Administrator,
-// which the table itself refuses. Bots count as members, guests do not: what
-// they may do is set for guests alone, but for deleting what they wrote and
-// reading what was there before them.
-const HELD = `SELECT e.permission FROM everyone_permissions e JOIN users u ON u.id = ?
-  WHERE (COALESCE(u.is_guest, 0) = 0 OR e.permission IN ('delete_own_messages', 'view_history'))`;
-const HOLDS = `${HELD} AND e.permission = ?`;
+// which the table itself refuses. Bots and guests count as members.
+const HELD = 'SELECT e.permission FROM everyone_permissions e JOIN users u ON u.id = ?';
+const HOLDS = `${HELD} WHERE e.permission = ?`;
 const LIST = 'SELECT permission FROM everyone_permissions ORDER BY permission';
 
 const everyonePerms = (db) => db.prepare(LIST).all().map(r => r.permission);

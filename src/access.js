@@ -13,12 +13,15 @@ const { OWNER_RANK } = require('./roleOrder');
 const administrators = require('./administrators');
 const everyone = require('./everyone');
 const viewAs = require('./viewAs');
-const { CHANNEL_ONLY, NEEDS, PART_OF, READ_ONLY, BY_RANK } = require('./permissionRules');
+const { stamp } = require('./messageHistory');
+const { CHANNEL_ONLY, NEEDS, PART_OF, BY_RANK } = require('./permissionRules');
 
 const NOT_MEMBER = 'Not a member of this channel';
 const NO_ACCESS = 'You no longer have access to this channel';
 // Where history starts for someone who isn't in the channel: never.
 const NEVER = '9999-12-31 23:59:59';
+// The later of two times, however each is written.
+const later = (a, b) => (stamp(a) > stamp(b) ? a : b);
 
 // A failed read of the per-user overrides (user_role_perms) means an explicit
 // deny cannot be ruled out, so it counts as one. The read runs on every
@@ -45,7 +48,7 @@ const LIST_OF = 'CASE WHEN c.access_synced = 1 AND c.parent_channel_id IS NOT NU
 // (own, null for nothing), of their roles the highest one with a line decides,
 // and Everyone comes last. Null when nothing here decides. For one person
 // (below) and for whole channels at once (channelMembership.js).
-function listAnswer(lines, own = null, guest = false) {
+function listAnswer(lines, own = null) {
   const person = lines.find(l => l.user_id != null);
   if (person) return { allowed: !!person.allowed, by: 'person' };
   if (own !== null) return { allowed: !!own, by: 'exception' };
@@ -53,8 +56,7 @@ function listAnswer(lines, own = null, guest = false) {
   const role = lines.filter(l => l.role_id != null).sort((a, b) => b.level - a.level || b.allowed - a.allowed)[0];
   if (role) return { allowed: !!role.allowed, by: 'role', roleId: role.role_id };
   const everyone = lines.find(l => l.role_id == null);
-  // What Everyone is given in a channel is for members, not guests.
-  return everyone && !(guest && everyone.allowed) ? { allowed: !!everyone.allowed, by: 'everyone' } : null;
+  return everyone ? { allowed: !!everyone.allowed, by: 'everyone' } : null;
 }
 
 // Whether someone may see a channel. See All Channels gets past what Everyone
@@ -105,11 +107,6 @@ function rulesFor(db, roles = null) {
     return Math.max(0, (row && row.level) || 0);
   }
 
-  const isGuest = function* (userId) {
-    if (roles) return false;
-    return !!(yield db.prepare('SELECT is_guest FROM users WHERE id = ?').get(userId))?.is_guest;
-  };
-
   // What is set on the person server-wide for one permission: 0 no, 1 yes,
   // null nothing. No wins. (#5433)
   function* ownSetting(userId, permission) {
@@ -153,20 +150,12 @@ function rulesFor(db, roles = null) {
   // Everyone and their roles may do server-wide.
   function* ruling(userId, permission, channelId, lines) {
     const channelOnly = CHANNEL_ONLY.includes(permission);
-    const guest = yield* isGuest(userId);
     if (permission === 'see_channel') {
-      // A guest is let into single channels (the guest_channels setting).
-      if (guest) return { allowed: !!(yield db.prepare('SELECT 1 AS yes FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, userId)), by: 'guest' };
       const answer = listAnswer(lines) || { allowed: true, by: 'default' };
       return answer.allowed || !maySee(lines, yield* serverWide(userId, 'view_all_channels')) ? answer : { allowed: true, by: 'view_all_channels' };
     }
-    const answer = listAnswer(lines, channelOnly ? null : yield* ownSetting(userId, permission), guest)
+    return listAnswer(lines, channelOnly ? null : yield* ownSetting(userId, permission))
       || (channelOnly ? { allowed: true, by: 'default' } : { allowed: yield* serverWide(userId, permission), by: 'server' });
-    // Read-Only Override answers a channel that is read-only for Everyone,
-    // not a no for the person or their role.
-    if (!answer.allowed && answer.by === 'everyone' && READ_ONLY.includes(permission)
-        && (yield* userHasPermission(userId, 'read_only_override', channelId))) return { allowed: true, by: 'read_only_override' };
-    return answer;
   }
 
   // What a permission comes to for someone where the channel's list says
@@ -253,14 +242,12 @@ function rulesFor(db, roles = null) {
   // What someone may do in single channels, where that is not what they may do
   // server-wide: a Map of channel id to { permission: true or false }. What
   // only channels decide is listed where it is a no. The same answers as
-  // userHasPermission, for every channel in one go. A guest goes by the
-  // channels they were put in, so see_channel is not theirs here.
+  // userHasPermission, for every channel in one go.
   function* channelDifferences(userId) {
     const found = new Map();
     if (yield* isAdministrator(userId)) return found;
     const held = yield* heldServerWide(userId);
     const base = new Set([...withRelated(held), ...CHANNEL_ONLY]);
-    const guest = yield* isGuest(userId);
     let own;
     try {
       own = new Map((yield* allOwnSettings(userId)).map(o => [o.permission, o.allowed]));
@@ -278,9 +265,8 @@ function rulesFor(db, roles = null) {
       const byPerm = Map.groupBy(inRoom, l => l.permission);
       const ruled = (perm) => {
         const mine = byPerm.get(perm) || [];
-        if (perm === 'see_channel') return guest || maySee(mine, held.has('view_all_channels'));
-        const answer = listAnswer(mine, CHANNEL_ONLY.includes(perm) ? null : own.get(perm) ?? null, guest);
-        if (answer && !answer.allowed && answer.by === 'everyone' && READ_ONLY.includes(perm)) return may('read_only_override');
+        if (perm === 'see_channel') return maySee(mine, held.has('view_all_channels'));
+        const answer = listAnswer(mine, CHANNEL_ONLY.includes(perm) ? null : own.get(perm) ?? null);
         return answer ? answer.allowed : held.has(perm) || CHANNEL_ONLY.includes(perm);
       };
       const may = (perm) => {
@@ -447,8 +433,21 @@ function rules(db) {
     const ch = yield db.prepare('SELECT is_dm, is_group FROM channels WHERE id = ?').get(channelId);
     if (ch && (ch.is_dm ? !ch.is_group : yield* all.userHasPermission(userId, 'view_history', channelId))) return null;
     const mine = yield db.prepare('SELECT joined_at FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, userId);
-    return mine?.joined_at ?? NEVER;
+    const joined = mine?.joined_at ?? NEVER;
+    return ch?.is_dm ? joined : (yield* startAs(userId))(channelId, joined);
   };
+
+  // Someone looking through roles without View Message History got in when they
+  // started: how long they have been in the channel themselves says nothing
+  // about those roles. Gives what turns the one start into the other.
+  function* startAs(userId) {
+    const roles = viewAs.rolesOf(userId), since = viewAs.sinceOf(userId);
+    if (!since) return (_channelId, joined) => joined;
+    const seen = rulesFor(db, roles);
+    const perms = yield* seen.getUserGlobalPermissions(userId), here = yield* seen.channelDifferences(userId);
+    const anywhere = perms.includes('*') || perms.includes('view_history');
+    return (channelId, joined) => (here.get(channelId)?.view_history ?? anywhere ? joined : later(joined, since));
+  }
 
   // The same for every channel someone is in: a Map of channel id to the start,
   // of the limited ones. held and differences are for who has them already.
@@ -458,8 +457,9 @@ function rules(db) {
     const here = differences || (yield* all.channelDifferences(userId));
     const rows = yield db.prepare(`SELECT c.id, c.is_dm, c.is_group, cm.joined_at FROM channel_members cm
       JOIN channels c ON c.id = cm.channel_id WHERE cm.user_id = ?`).all(userId);
+    const start = yield* startAs(userId);
     return new Map(rows.filter(c => (c.is_dm ? c.is_group : !(here.get(c.id)?.view_history ?? anywhere)))
-      .map(c => [c.id, c.joined_at ?? NEVER]));
+      .map(c => [c.id, c.is_dm ? c.joined_at ?? NEVER : start(c.id, c.joined_at ?? NEVER)]));
   };
 
   // Who someone can't act on for their rank, whatever permission they have:
@@ -494,7 +494,7 @@ function rules(db) {
       isOwner: yield* all.isOwner(userId), isAdmin: yield* all.isAdministrator(userId),
       permissions: yield* all.getUserPermissions(userId), globalPermissions: yield* all.getUserGlobalPermissions(userId),
       above: yield* all.peopleAbove(userId),
-      viewAs: roles ? { hidden, rank: yield* own.getUserEffectiveLevel(userId) } : null,
+      viewAs: roles ? { hidden, rank: yield* own.getUserEffectiveLevel(userId), since: viewAs.sinceOf(userId) } : null,
     };
   };
   return all;

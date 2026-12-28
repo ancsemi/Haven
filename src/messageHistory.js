@@ -23,19 +23,21 @@ function since(db, start, alias = 'm') {
     : { sql: ` AND ${alias}.created_at >= ? AND datetime(${alias}.created_at) >= ?`, params: [at, at] };
 }
 
-// The same across channels, for the ones someone is limited in (channelIds),
-// and with thread replies among the messages. SQLite only, like the search.
-function sinceJoining(userId, channelIds) {
-  if (!channelIds.length) return null;
-  const read = (alias) => `datetime(${alias}.created_at) >= datetime(mine.joined_at)`;
+// The same across channels, for the ones someone is limited in (starts, a Map
+// of channel id to when), and with thread replies among the messages. SQLite
+// only, like the search.
+function sinceEach(starts) {
+  if (!starts.size) return null;
+  const start = `json_extract(?, '$."' || m.channel_id || '"')`;
+  const read = (alias) => `datetime(${alias}.created_at) >= ${start}`;
+  const each = JSON.stringify(Object.fromEntries([...starts].map(([id, at]) => [id, stamp(at)])));
   return {
-    sql: `(m.channel_id NOT IN (${channelIds.map(() => '?').join(',')}) OR EXISTS (
-      SELECT 1 FROM channel_members mine WHERE mine.channel_id = m.channel_id AND mine.user_id = ? AND ${read('m')}
-        AND (m.thread_id IS NULL OR EXISTS (SELECT 1 FROM messages top WHERE top.id = m.thread_id AND ${read('top')}))))`,
-    params: [...channelIds, userId],
+    sql: `(${start} IS NULL OR (${read('m')}
+      AND (m.thread_id IS NULL OR EXISTS (SELECT 1 FROM messages top WHERE top.id = m.thread_id AND ${read('top')}))))`,
+    params: [each, each, each],
   };
 }
 
 const isHidden = (start, createdAt) => !!start && stamp(createdAt) < stamp(start);
 
-module.exports = { since, sinceJoining, isHidden, BEFORE_THEM };
+module.exports = { since, sinceEach, stamp, isHidden, BEFORE_THEM };

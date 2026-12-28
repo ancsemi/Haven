@@ -30,10 +30,7 @@
       "password_label": "パスワード",
       "password_hint": "8文字以上",
       "confirm_label": "パスワードの確認",
-      "submit": "アカウントを作成",
-      "token_label": "招待トークン",
-      "token_placeholder": "管理者から共有されたトークンを貼り付けてください",
-      "token_hint": "このサーバーでは必須です。お持ちでない場合は管理者にお問い合わせください。"
+      "submit": "アカウントを作成"
     },
     "sso": {
       "instruction": "別の Haven サーバーのアカウントを使って登録します。ユーザー名とプロフィール画像が取り込まれます。",
@@ -559,7 +556,6 @@
     "disconnect": "切断",
     "disconnected": "切断されました。再接続後にもう一度お試しください",
     "no_permission": "ボイスを使用する権限がありません",
-    "guests_no_voice": "このサーバーではゲストはボイスに参加できません",
     "bar_connected": "ボイス接続中",
     "music_stopped": "{{who}} が音楽を停止しました",
     "shuffle_on": "シャッフル ON",
@@ -780,7 +776,6 @@
     "manage_soundboard": "サウンドボードを管理",
     "manage_server": "サーバーを管理",
     "delete_channel": "チャンネルを削除",
-    "read_only_override": "読み取り専用を無視",
     "view_audit_log": "監査ログを表示"
   },
   "slowmode": {
@@ -789,8 +784,7 @@
     "muted_for": "あと {{minutes}} 分間ミュートされています"
   },
   "welcome": {
-    "title": "Haven へようこそ",
-    "subtitle": "友達から受け取った招待リンクでチャンネルに参加するか、\n管理者ならチャンネルを作成しましょう。"
+    "title": "Haven へようこそ"
   },
   "header": {
     "select_channel": "チャンネルを選択",
@@ -1391,7 +1385,6 @@
       "branding": "ブランディング",
       "members": "メンバー",
       "whitelist": "登録",
-      "invite": "招待リンク",
       "cleanup": "クリーンアップ",
       "limits": "制限",
       "admin_sounds": "サウンド",
@@ -1620,23 +1613,17 @@
       "show_members": "メンバーを表示",
       "members_online_only": "オンラインのみ",
       "members_all": "全メンバー",
-      "members_hidden": "非表示",
       "view_bans_btn": "BAN 一覧を表示",
       "view_deleted_btn": "削除済みユーザーを表示",
       "view_all_members_btn": "全メンバーを表示",
       "update_banner_label": "アップデートバナー(管理者のみ)",
       "whitelist_title": "登録できるユーザー",
-      "whitelist_enabled": "📋 ホワイトリスト",
-      "whitelist_username_placeholder": "ユーザー名...",
-      "whitelist_add_btn": "追加",
       "settings_saved": "設定を保存しました",
       "no_changes": "保存する変更はありません",
       "select_image_first": "先に画像を選択してください",
       "server_icon_updated": "サーバーアイコンを更新しました",
       "server_icon_removed": "サーバーアイコンを削除しました",
       "upload_failed": "アップロードに失敗しました",
-      "no_whitelisted_users": "ホワイトリストのユーザーはいません",
-      "invite_clear_btn": "クリア",
       "cleanup_title": "自動クリーンアップ",
       "cleanup_enabled": "有効",
       "cleanup_max_age": "最大保存期間(日)",
@@ -1683,7 +1670,6 @@
       "server_icon_hint": "サーバーアイコン(正方形、最大 2 MB)",
       "default_theme_hint": "新しいユーザーは初回訪問時にこのテーマが表示されます。ユーザーは自分でテーマを選ぶこともできます。「新規メンバーのデフォルト」で共有したテーマはこれと同じ設定です。一方を変更すると、もう一方も変わります。",
       "update_banner_hint": "有効にすると、「アップデートがあります」バナーは管理者にのみ表示されます",
-      "whitelist_hint": "有効にすると、事前に承認されたユーザー名のみ登録できます",
       "cleanup_age_hint": "N 日より古いメッセージを削除します(0 = オフ)",
       "cleanup_size_hint": "DB が N MB を超えたら古いメッセージから削除します(0 = オフ)",
       "max_upload_hint": "ユーザーがアップロードできる最大ファイルサイズ (MB、デフォルト 25)。上限はなく、空きディスク容量によって制限されます。",

@@ -720,7 +720,7 @@ _renderChannels() {
       const _dblCh = this.channels.find(c => c.code === ch.code);
       if (_dblCh && _dblCh.voice_enabled === 0) return;
       if (this._isVoiceOnlyChannel(ch.code)) return;
-      if (!this.user?.isGuest && !this._hasPermHere('use_voice', ch.code)) return;
+      if (!this._hasPermHere('use_voice', ch.code)) return;
       this.switchChannel(ch.code);
       setTimeout(() => this._joinVoice(), 300);
     });
@@ -1022,6 +1022,7 @@ _renderChannels() {
     hiddenBar.addEventListener('click', () => this._openHiddenChannelsModal());
     list.appendChild(hiddenBar);
   }
+  this._addLeftChannelsBar(list);
 
   // ── DM section (separate pane) ──
   const dmList = document.getElementById('dm-list');
@@ -1257,7 +1258,6 @@ _isVoiceOnlyChannel(code) {
 
 // The same checks _joinVoice makes, without its error toasts.
 _canUseVoice(code) {
-  if (this.user?.isGuest) return this.serverSettings?.guests_allow_voice !== 'false';
   return !!this._hasPermHere('use_voice', code);
 },
 

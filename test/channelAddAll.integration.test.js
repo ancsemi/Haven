@@ -12,9 +12,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 const Database = require('better-sqlite3');
-const { createHarness } = require('./socketServerHarness');
+const { createHarness, leftByTheRest } = require('./socketServerHarness');
 const { setPrivate } = require('../src/accessLists');
-const { keepOut } = require('../src/channelMembership');
 
 const h = createHarness(3591, 'channel-add-all');
 test.before(() => h.start());
@@ -36,7 +35,7 @@ test('add everyone to an existing channel', async (t) => {
   const join = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)');
   join.run(open, admin.id);
   join.run(open, helper.id);
-  keepOut(db, open);
+  leftByTheRest(db, open);
   db.prepare('INSERT INTO bans (user_id, banned_by) VALUES (?, ?)').run(banned.id, admin.id);
   const members = (id) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(id).map(r => r.user_id);
 
@@ -81,7 +80,7 @@ test('add picked people, on public and private channels', async (t) => {
   const join = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)');
   join.run(open, admin.id); join.run(open, one.id); join.run(priv, creator.id);
   setPrivate(db, priv, true);
-  keepOut(db, open);
+  leftByTheRest(db, open);
   db.prepare("INSERT INTO channel_access (channel_id, user_id, permission, allowed) VALUES (?, ?, 'manage_access', 1)").run(priv, creator.id);
   db.prepare('INSERT INTO bans (user_id, banned_by) VALUES (?, ?)').run(banned.id, admin.id);
   const members = (id) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(id).map(r => r.user_id);
@@ -113,7 +112,7 @@ test('add picked people, on public and private channels', async (t) => {
   A.disconnect(); C.disconnect(); O.disconnect();
 });
 
-test('add everyone stays out of private parents, and leaves guests', async (t) => {
+test('add everyone stays out of private parents, and takes guests along', async (t) => {
   const inviter = await h.register('hinviter');
   const other = await h.register('hother');
   const guest = await h.register('hguest');
@@ -134,7 +133,7 @@ test('add everyone stays out of private parents, and leaves guests', async (t) =
   const join = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)');
   for (const id of [open, parent, sub]) join.run(id, inviter.id);
   setPrivate(db, parent, true);
-  keepOut(db, open);
+  leftByTheRest(db, open);
   const members = (id) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ?').all(id).map(r => r.user_id);
 
   const I = await h.connect(inviter.token);
@@ -147,7 +146,7 @@ test('add everyone stays out of private parents, and leaves guests', async (t) =
   const res = await h.ask(I, 'add-all-members', { code: 'cdef0001' });
   assert.ok(res.success, JSON.stringify(res));
   assert.ok(members(open).includes(other.id), 'members are added to a public channel');
-  assert.ok(!members(open).includes(guest.id), 'a guest is not, unless the admin does it');
+  assert.ok(members(open).includes(guest.id), 'guests too');
 
   I.disconnect();
 });
@@ -190,7 +189,7 @@ test('manage members: add and remove together, remove all, and who may remove wh
   // the channel list, so everyone here keeps a second channel.
   const spare = insert.run('spare', 'def00003', admin.id, 0).lastInsertRowid;
   for (const u of [admin, creator, mod, senior, one, two]) join.run(spare, u.id);
-  keepOut(db, open);
+  leftByTheRest(db, open);
   const members = (id) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY user_id').all(id).map(r => r.user_id);
 
   const A = await h.connect(admin.token);
@@ -213,7 +212,7 @@ test('manage members: add and remove together, remove all, and who may remove wh
   assert.strictEqual(row(admin.id).removable, false, 'the admin');
   assert.strictEqual(row(mod.id).removable, false, 'yourself');
   assert.strictEqual(row(two.id).removable, false, 'not a member');
-  assert.ok(!list.users.some(u => u.id === guest.id), 'guests are the admin\'s to manage');
+  assert.strictEqual(row(guest.id).removable, true, 'a guest is a member like any other');
   assert.ok(!list.roles.some(r => r.name === 'MSecret') && !row(one.id).roles.includes(secret), 'a hidden role stays hidden');
   assert.ok((await h.ask(A, 'get-channel-add-members', { code: 'def00001' })).roles.some(r => r.name === 'MSecret'), 'the admin sees it');
 
@@ -224,8 +223,8 @@ test('manage members: add and remove together, remove all, and who may remove wh
 
   // Add one and remove one in a single save; the ones out of reach stay.
   const res = await h.ask(M, 'update-channel-members', { code: 'def00001', add: [two.id], remove: [one.id, senior.id, admin.id, mod.id, guest.id] });
-  assert.deepStrictEqual([res.added, res.removed], [1, 1], JSON.stringify(res));
-  assert.deepStrictEqual(members(open), [admin.id, mod.id, senior.id, two.id, guest.id].sort((a, b) => a - b));
+  assert.deepStrictEqual([res.added, res.removed], [1, 2], JSON.stringify(res));
+  assert.deepStrictEqual(members(open), [admin.id, mod.id, senior.id, two.id].sort((a, b) => a - b));
 
   // A plain member may do neither.
   const refused = await h.ask(O, 'update-channel-members', { code: 'def00001', remove: [two.id] });

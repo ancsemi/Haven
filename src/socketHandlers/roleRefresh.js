@@ -11,7 +11,7 @@ const { recheck } = require('./viewAs');
 
 module.exports = function createRoleRefresh(ctx) {
   const {
-    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, onRolesChanged, cutOff
+    io, db, state, roleState, emitOnlineUsers, getEnrichedChannels, memberView, onRolesChanged, cutOff
   } = ctx;
 
   function sendChannelList(s) {
@@ -41,6 +41,7 @@ module.exports = function createRoleRefresh(ctx) {
     pushChannelList(userId);
   }
   function syncEveryone() {
+    memberView?.permissionsChanged();
     const changes = sync(db);
     follow(changes);
     const done = new Set(changes.map(c => c.userId));
@@ -52,6 +53,7 @@ module.exports = function createRoleRefresh(ctx) {
   // user's role ASSIGNMENTS (assign/revoke/promote) or to the PERMISSIONS of a
   // role they already hold (update-role / reset-roles-to-default).
   function pushUserRoleState(userId) {
+    memberView?.permissionsChanged();
     onRolesChanged?.(userId);
     for (const [, s] of io.sockets.sockets) if (s.user && s.user.id === userId) sendRoleState(s);
   }
@@ -97,7 +99,7 @@ module.exports = function createRoleRefresh(ctx) {
   // every channel or close them again.
   function refreshAllMembers() {
     for (const [code] of state.channelUsers) emitOnlineUsers(code);
-    for (const { id } of db.prepare('SELECT id FROM users WHERE COALESCE(is_guest, 0) = 0').all()) pushUserRoleState(id);
+    for (const { id } of db.prepare('SELECT id FROM users').all()) pushUserRoleState(id);
     syncEveryone();
   }
 

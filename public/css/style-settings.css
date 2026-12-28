@@ -488,11 +488,6 @@
 .volume-row:has(> .vol-readout) > input[type="range"] { margin-left: auto; }
 .settings-hint.error { color: #e94560; }
 .settings-hint.success { color: #43b581; }
-#invite-links-block {
-  margin-top: 18px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
 #invite-new-expiry { width: 6.5rem }
 
 /* Note on a setting that also has a value in the server's environment, so the

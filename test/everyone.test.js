@@ -37,7 +37,7 @@ function open(held, { exceptions = [], auto = ['use_voice', 'use_tts'] } = {}) {
   return db;
 }
 const onRole = (db, id) => db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? ORDER BY permission').all(id).map(r => r.permission);
-const everything = (db) => { const p = createPermissions(db); return [2, 3, 4, 5].map(id => [p.getUserPermissions(id).sort(), p.getUserGlobalPermissions(id).sort()]); };
+const everything = (db) => { const p = createPermissions(db); return [2, 3, 4].map(id => [p.getUserPermissions(id).sort(), p.getUserGlobalPermissions(id).sort()]); };
 
 test('when every member has it, it moves, and nobody can do more or less', () => {
   // 3 lacks the role but has the same from another one.
@@ -80,11 +80,11 @@ test('it happens once, and adds to what a new server starts with', () => {
   assert.deepEqual(onRole(db, 1), ['use_voice']);
 });
 
-test('members and bots have it without any role, guests and strangers do not, and never Administrator', () => {
+test('members, bots and guests have it without any role, strangers do not, and never Administrator', () => {
   const db = open([]), p = createPermissions(db);
   setEveryonePerms(db, ['pin_message']);
-  assert.deepEqual([2, 3, 4, 5, 99].map(id => p.userHasPermission(id, 'pin_message')), [true, true, true, false, false]);
-  assert.deepEqual(p.getUserPermissions(5), []);
+  assert.deepEqual([2, 3, 4, 5, 99].map(id => p.userHasPermission(id, 'pin_message')), [true, true, true, true, false]);
+  assert.deepEqual(p.getUserPermissions(5), ['pin_message']);
   assert.equal(p.getUserEffectiveLevel(2), 0, 'it is no rank');
   assert.throws(() => setEveryonePerms(db, ['administrator']), /CHECK/);
   assert.deepEqual(everyonePerms(db), ['pin_message'], 'and a refused change leaves it as it was');

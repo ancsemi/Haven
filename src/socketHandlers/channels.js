@@ -11,12 +11,13 @@ const registerChannelStructure = require('./channelStructure');
 const registerChannelSettings = require('./channelSettings');
 const directMessages = require('../db/directMessages');
 const { roomForSettings, updateRoomSettings } = require('../db/channelSettings');
-const { inviteChannelIds, makerInvites, WAITING } = require('../inviteCodes');
+const { linkRefusal, giveLinkRole } = require('../inviteCodes');
 const { runSync } = require('../db/transactionSteps');
+const viewAs = require('../viewAs');
 
 module.exports = function register(socket, ctx) {
   const {
-    io, db, state, userHasPermission, getUserEffectiveLevel,
+    io, db, state, userHasPermission, isAdministrator, getUserEffectiveLevel,
     broadcastChannelLists, getEnrichedChannels, getEnrichedChannelsAsync, emitOnlineUsers, emitDmPresence, resetPresenceSync,
     handleVoiceLeave, broadcastVoiceUsers, generateUniqueSharedCode,
     logAudit, fireWebhookEvent, enforceAutomod,
@@ -144,63 +145,33 @@ module.exports = function register(socket, ctx) {
 
   // ── Accept an invite link ───────────────────────────────
   // The only way in by code (invite_codes). A channel's own code just names
-  // it and opens nothing. Private channels are never opened by a link, and a
-  // sub-channel only comes along with its parent.
+  // it and opens nothing. New people came in with it already (auth.js), and
+  // whoever is on the server is in every channel they may see, so what is
+  // left for them is the link's role, once.
   socket.on('join-channel', (data) => {
     if (!data || typeof data !== 'object') return;
-    // (#5381) Guests can't widen their own access beyond the admin's
-    // guest_channels whitelist by using an invite.
-    if (socket.user.isGuest) {
-      return socket.emit('error-msg', 'Guests cannot use invite links');
-    }
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     const invite = code && db.prepare(
       'SELECT *, (expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP) AS is_expired FROM invite_codes WHERE code = ?'
     ).get(code);
-    if (!invite) return socket.emit('error-msg', 'This invite link does not work. Ask for a new one.');
-    if (!invite.enabled) return socket.emit('error-msg', 'This invite link has been disabled.');
-    if (invite.is_expired) return socket.emit('error-msg', 'This invite link has expired.');
-    if (!runSync(makerInvites(db, invite.created_by))) return socket.emit('error-msg', WAITING);
-    // Someone who already used it can open it again without a further use.
-    const alreadyUsed = db.prepare(
-      'SELECT 1 FROM invite_code_uses WHERE invite_code_id = ? AND user_id = ?'
-    ).get(invite.id, socket.user.id);
-    if (!alreadyUsed && invite.max_uses > 0 && invite.spent >= invite.max_uses) {
-      return socket.emit('error-msg', 'This invite link has reached its use limit.');
-    }
+    const { id } = socket.user;
+    const used = !!invite && !!db.prepare('SELECT 1 FROM invite_code_uses WHERE invite_code_id = ? AND user_id = ?').get(invite.id, id);
+    const refusal = runSync(linkRefusal(db, invite, { used }));
+    if (refusal) return socket.emit('error-msg', refusal);
 
-    const only = inviteChannelIds(db, invite.channels);
-    const opens = db.prepare(`SELECT c.*, COALESCE(c.parent_channel_id, c.id) AS top FROM channels c WHERE c.is_dm = 0 AND c.is_private = 0`
-    ).all().filter(ch => !only || only.has(ch.top));
-    const parents = opens.filter(ch => !ch.parent_channel_id);
-    // It ends having left the channels, or not having started in them. It is
-    // no way past the access list of one: who may not see it stays out.
-    const joined = db.transaction(() => {
-      const use = db.prepare(
-        'INSERT OR IGNORE INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)'
-      ).run(invite.id, socket.user.id);
-      // A redemption counts on the link itself, so it survives the user (#5562).
-      if (use.changes) db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ?').run(invite.id);
-      const now = new Set(channelMembership.comeBack(db, socket.user.id, opens.map(ch => ch.id)).filter(c => c.joined).map(c => c.channelId));
-      return parents.filter(ch => now.has(ch.id));
+    // A role taken from them again doesn't come back with the same link, and
+    // one they have already costs the link no use.
+    const role = !used && invite.role_id && !socket.user.botAccount && db.transaction(() => {
+      db.prepare('INSERT INTO invite_code_uses (invite_code_id, user_id) VALUES (?, ?)').run(invite.id, id);
+      const given = runSync(giveLinkRole(db, invite, id));
+      if (given) db.prepare('UPDATE invite_codes SET spent = spent + 1 WHERE id = ?').run(invite.id);
+      return given;
     })();
-
-    // Every app this person has open gets the channels and their rooms, not
-    // only this one (#5782).
-    for (const s of io.sockets.sockets.values()) if (s !== socket && s.connected && s.user && s.user.id === socket.user.id) sendChannelList(s);
-    const list = sendChannelList(socket);
-    const user = { id: socket.user.id, username: socket.user.displayName };
-    for (const ch of joined) {
-      io.to(`channel:${ch.code}`).emit('user-joined', { channelCode: ch.code, user });
-      // Webhook event: member-joined (3.13.0)
-      try { fireWebhookEvent?.(ch.id, ch.code, 'member-joined', { user }); } catch { /* fireWebhookEvent logs its own errors; this only guards the call */ }
-    }
-    const inIds = new Set(list.map(ch => ch.id)), n = opens.filter(ch => inIds.has(ch.id)).length;
-    socket.emit('toast', n ? { message: `Invite accepted: joined ${n} channel${n !== 1 ? 's' : ''}`, type: 'success' }
-      : { message: 'You have no access to the channels of this invite link', type: 'warning' });
-    // A link to one channel opens it.
-    const opened = parents.length === 1 && list.find(ch => ch.id === parents[0].id);
-    if (opened) socket.emit('channel-joined', { id: opened.id, name: opened.name, code: opened.code, created_by: opened.created_by, topic: opened.topic || '', is_dm: 0 });
+    if (!role) return socket.emit('toast', { message: used ? 'Invite accepted' : 'You are on this server already', type: 'success' });
+    ctx.permPanel.refreshUserRoles(id);
+    _audit({ actor: socket.user, action: 'role_from_link', target_type: 'user', target_id: id,
+      target_name: socket.user.displayName || socket.user.username, details: { roleId: role.id, roleName: role.name } });
+    socket.emit('toast', { message: `Invite accepted: you have the role ${role.name} now`, type: 'success' });
   });
 
   // ── Leave channel ───────────────────────────────────────
@@ -225,6 +196,34 @@ module.exports = function register(socket, ctx) {
     if (wasHere) emitOnlineUsers(code);
 
     socket.emit('channels-list', getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => socket.join(room)));
+    cb({ success: true });
+  });
+
+  // ── Channels they left, and going back ──────────────────
+  // What is under a channel they left comes back with it, so it isn't listed.
+  // Administrators have every channel in their list as it is.
+  const leftChannels = () => (viewAs.asThemselves(() => isAdministrator(socket.user.id)) ? [] : db.prepare(`SELECT c.id, c.code, c.name, c.category, p.name AS parent FROM channel_left l
+    JOIN channels c ON c.id = l.channel_id AND c.is_dm = 0 LEFT JOIN channels p ON p.id = c.parent_channel_id
+    WHERE l.user_id = ? AND NOT EXISTS (SELECT 1 FROM channel_left pl WHERE pl.user_id = l.user_id AND pl.channel_id = c.parent_channel_id)
+      AND NOT EXISTS (SELECT 1 FROM channel_members m WHERE m.user_id = l.user_id AND m.channel_id = c.id)
+    ORDER BY c.position, c.id`).all(socket.user.id).filter(ch => userHasPermission(socket.user.id, 'see_channel', ch.id)));
+
+  socket.on('get-left-channels', (_data, callback) => {
+    if (typeof callback === 'function') callback({ channels: leftChannels().map(({ code, name, category, parent }) => ({ code, name, category, parent })) });
+  });
+
+  socket.on('rejoin-channel', (data, callback) => {
+    const cb = typeof callback === 'function' ? callback : () => {};
+    const channel = leftChannels().find(ch => ch.code === data?.code);
+    if (!channel) return cb({ error: 'Channel not found' });
+    const changes = channelMembership.comeBack(db, socket.user.id, [channel.id]);
+    follow(changes);
+    const user = { id: socket.user.id, username: socket.user.displayName };
+    if (changes.some(c => c.joined && c.channelId === channel.id)) {
+      io.to(`channel:${channel.code}`).emit('user-joined', { channelCode: channel.code, user });
+      // Webhook event: member-joined (3.13.0)
+      try { fireWebhookEvent?.(channel.id, channel.code, 'member-joined', { user }); } catch { /* fireWebhookEvent logs its own errors; this only guards the call */ }
+    }
     cb({ success: true });
   });
 
@@ -399,7 +398,7 @@ module.exports = function register(socket, ctx) {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
     if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const channel = db.prepare('SELECT id, code FROM channels WHERE code = ? AND is_dm = 0').get(code);
+    const channel = db.prepare('SELECT id, code, name FROM channels WHERE code = ? AND is_dm = 0').get(code);
     if (!channel) return cb({ error: 'Channel not found' });
     // Closing an open channel is a setting. Who gets into a closed one is not.
     if (!(closedChannel(db, channel.id) ? _canManageAccessOf : _canManageSettingsOf)(channel.id)) {
@@ -429,7 +428,7 @@ module.exports = function register(socket, ctx) {
     io.to(`channel:${code}`).emit('channel-role-gate-updated', { code, roleGate });
     cb({ success: true, roleGate });
     _audit({ actor: socket.user, action: 'channel_role_gate',
-      target_type: 'channel', target_id: channel.id, target_name: code, details: { roleGate } });
+      target_type: 'channel', target_id: channel.id, target_name: channel.name, details: { roleGate } });
   });
 
   // ── Invite user to channel ──────────────────────────────
@@ -443,13 +442,10 @@ module.exports = function register(socket, ctx) {
     const channel = db.prepare('SELECT * FROM channels WHERE id = ? AND is_dm = 0').get(channelId);
     if (!channel) return socket.emit('error-msg', 'Channel not found');
     const targetUser = db.prepare(`
-      SELECT u.id, u.username, u.is_guest, (b.id IS NOT NULL) AS banned
+      SELECT u.id, u.username, (b.id IS NOT NULL) AS banned
       FROM users u LEFT JOIN active_bans b ON b.user_id = u.id WHERE u.id = ?
     `).get(targetUserId);
     if (!targetUser || targetUser.banned) return socket.emit('error-msg', 'User not found');
-    // A guest sees only the channels the admin opened to guests (join-channel
-    // refuses them an invite link too), so an invite is no way past that list.
-    if (targetUser.is_guest && !socket.user.isAdmin) return socket.emit('error-msg', 'Guests can only use the channels the admin opened to them');
     // Bringing back someone who only left takes no more than an invite link does.
     const { canAdd } = memberRules(ctx, socket.user, channel);
     if (!canAdd && !(userHasPermission(socket.user.id, 'invite_users', channelId) && userHasPermission(targetUserId, 'see_channel', channelId))) {

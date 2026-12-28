@@ -15,9 +15,8 @@
 //     them out of. Changes go through update-channel-members.
 //
 // Who may add and who may remove is in channelAccess.js (memberRules). Banned
-// people are left out, and guests too unless the admin does it. Nobody
-// removes themselves here, only the admin removes a guest, and everyone but
-// the Owner removes only people ranked below them.
+// people are left out. Nobody removes themselves here, and everyone but the
+// Owner removes only people ranked below them.
 //
 // add-all-members takes what the switch at creation takes and stays out of
 // private channels: it brings back whoever may see the channel and is not in
@@ -49,11 +48,6 @@ module.exports = function register(socket, ctx) {
     let added = 0;
     try {
       added = accessLists.letBackIn(db, channel.id).filter(c => c.joined && c.channelId === channel.id).length;
-      // A guest only uses the channels the admin opened to guests.
-      if (socket.user.isAdmin) {
-        added += db.prepare(`INSERT OR IGNORE INTO channel_members (channel_id, user_id)
-          SELECT ?, id FROM users WHERE is_guest = 1 AND id NOT IN (SELECT user_id FROM active_bans)`).run(channel.id).changes;
-      }
     } catch (err) {
       console.error('[add-all-members] failed:', err.message);
       return cb({ error: 'Could not add everyone' });
@@ -86,22 +80,22 @@ module.exports = function register(socket, ctx) {
     return a && a.canAdd ? a.channel : null;
   }
 
-  // Whether this person may take that member out. target: { id, is_admin, is_guest }.
+  // Whether this person may take that member out. target: { id, is_admin }.
   function removable(a, target, myLevel) {
     if (!a.canRemove || target.id === socket.user.id) return false;
-    if (target.is_admin || (target.is_guest && !socket.user.isAdmin)) return false;
+    if (target.is_admin) return false;
     return socket.user.isOwner || getUserEffectiveLevel(target.id) < myLevel;
   }
 
   function addMembers(channel, ids) {
     const addedIds = [];
-    const lookup = db.prepare(`SELECT u.id, u.is_guest, (b.id IS NOT NULL) AS banned
+    const lookup = db.prepare(`SELECT u.id, (b.id IS NOT NULL) AS banned
       FROM users u LEFT JOIN active_bans b ON b.user_id = u.id WHERE u.id = ?`);
     const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?');
     db.transaction(() => {
       for (const id of ids) {
         const u = lookup.get(id);
-        if (!u || u.banned || (u.is_guest && !socket.user.isAdmin)) continue;
+        if (!u || u.banned) continue;
         if (member.get(channel.id, id)) continue;
         accessLists.addPerson(db, channel.id, id);
         addedIds.push(id);
@@ -142,11 +136,9 @@ module.exports = function register(socket, ctx) {
       }
       const myLevel = getUserEffectiveLevel(socket.user.id);
       const users = db.prepare(`
-        SELECT id, username, display_name, is_guest, is_admin FROM users
+        SELECT id, username, display_name, is_admin FROM users
         WHERE id NOT IN (SELECT user_id FROM active_bans) ORDER BY LOWER(COALESCE(display_name, username))
       `).all()
-        // A guest only uses the channels the admin opened to guests.
-        .filter(u => socket.user.isAdmin || !u.is_guest)
         // Someone who may only remove sees the people in the channel, not
         // every account on the server.
         .filter(u => a.canAdd || members.has(u.id))
@@ -167,7 +159,7 @@ module.exports = function register(socket, ctx) {
   socket.on('get-member-channels', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     const userId = data && Number.isInteger(data.userId) ? data.userId : null;
-    const target = userId && db.prepare('SELECT id, is_admin, is_guest FROM users WHERE id = ?').get(userId);
+    const target = userId && db.prepare('SELECT id, is_admin FROM users WHERE id = ?').get(userId);
     if (!target) return cb({ error: 'User not found' });
     try {
       const inIds = new Set(db.prepare('SELECT channel_id FROM channel_members WHERE user_id = ?').all(userId).map(r => r.channel_id));
@@ -238,7 +230,7 @@ module.exports = function register(socket, ctx) {
       if (add.length) addedIds = addMembers(channel, add);
       if (remove.length) {
         const myLevel = getUserEffectiveLevel(socket.user.id);
-        const member = db.prepare(`SELECT u.id, u.is_admin, u.is_guest FROM users u
+        const member = db.prepare(`SELECT u.id, u.is_admin FROM users u
           JOIN channel_members cm ON cm.user_id = u.id AND cm.channel_id = ? WHERE u.id = ?`);
         for (const id of remove) {
           const target = member.get(channel.id, id);

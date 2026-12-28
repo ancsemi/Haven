@@ -4,31 +4,48 @@
 // as steps (transactionSteps.js) and answers with rows ready to send.
 
 const { utcStamp } = require('../socketHandlers/helpers');
-const { channelIdsOf, defaultChannels, makerInvites } = require('../inviteCodes');
+const { linkRoleRefusal, makerInvites } = require('../inviteCodes');
 
-// Every invite link, or only those `ownerId` made.
-function* inviteCodes(db, ownerId = null) {
+// Every invite link, or only those `ownerId` made, as `viewer` may see them:
+// a link that gives a role they could not give keeps its code to itself.
+function* inviteCodes(db, viewer, ownerId = null) {
   const rows = yield db.prepare(`
     SELECT ic.*, ic.spent AS use_count, COALESCE(cu.display_name, cu.username) AS created_by_name,
+      r.name AS role_name, r.color AS role_color,
       (ic.expires_at IS NOT NULL AND ic.expires_at <= ${db.sql.now()}) AS is_expired
-    FROM invite_codes ic LEFT JOIN users cu ON cu.id = ic.created_by ${ownerId === null ? '' : 'WHERE ic.created_by = ?'}
+    FROM invite_codes ic LEFT JOIN users cu ON cu.id = ic.created_by LEFT JOIN roles r ON r.id = ic.role_id ${ownerId === null ? '' : 'WHERE ic.created_by = ?'}
     ORDER BY ic.created_at DESC, ic.id DESC
   `).all(...(ownerId === null ? [] : [ownerId]));
-  const defaults = rows.length ? (yield defaultChannels(db))?.value : null;
-  const works = new Map();
+  const works = new Map(), gives = new Map();
   for (const id of new Set(rows.map(row => row.created_by))) works.set(id, yield* makerInvites(db, id));
+  const mayGive = function* (roleId, byId) {
+    const key = `${roleId}:${byId}`;
+    if (!gives.has(key)) gives.set(key, !(yield* linkRoleRefusal(db, roleId, byId)));
+    return gives.get(key);
+  };
   for (const row of rows) {
     row.created_at = utcStamp(row.created_at);
     row.expires_at = utcStamp(row.expires_at);
     row.enabled = !!row.enabled;
-    // Waiting for its maker, who can't invite people right now.
-    row.waiting = !works.get(row.created_by);
     row.is_expired = !!row.is_expired;
-    // null: no list of its own, it opens the default or every open channel.
-    const ids = channelIdsOf(row.channels, defaults);
-    row.channels = ids && [...ids];
+    // Waiting for its maker, who can't invite people right now, or for
+    // whoever put a role on it that they can't give any more.
+    row.waiting = !works.get(row.created_by) || (!!row.role_id && !(yield* mayGive(row.role_id, row.role_by)));
+    row.may_give = !row.role_id || (yield* mayGive(row.role_id, viewer));
+    if (!row.may_give && row.created_by !== viewer) row.code = null;
+    row.role = row.role_id ? { id: row.role_id, name: row.role_name, color: row.role_color } : null;
+    for (const key of ['channels', 'role_id', 'role_by', 'role_name', 'role_color']) delete row[key];
   }
   return rows;
+}
+
+/** The roles someone may put on an invite link, highest first. */
+function* inviteRoles(db, userId) {
+  const roles = [];
+  for (const role of yield db.prepare("SELECT id, name, color FROM roles WHERE scope = 'server' AND auto_assign = 0 ORDER BY level DESC, id").all()) {
+    if (!(yield* linkRoleRefusal(db, role.id, userId))) roles.push(role);
+  }
+  return roles;
 }
 
 function* automodDomains(db) {
@@ -67,4 +84,4 @@ function blockedHosts(db) {
   `).all();
 }
 
-module.exports = { inviteCodes, automodDomains, automodInfractions, blockedHosts };
+module.exports = { inviteCodes, inviteRoles, automodDomains, automodInfractions, blockedHosts };

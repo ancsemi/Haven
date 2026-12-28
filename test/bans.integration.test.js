@@ -258,7 +258,7 @@ test('invite links wait while their maker is banned or may not invite people', a
   link.run('makerlink', maker.id);
   link.run('serverlink', null);
   const set = db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)');
-  for (const [k, v] of [['registration_token_enabled', 'true'], ['registration_token', 'sesame'], ['invites_bypass_registration_token', 'true']]) set.run(k, v);
+  set.run('who_can_join', 'link');
   let n = 0;
   const tryLink = async (inviteCode) => (await signUp(`guest${++n}`, { inviteCode })).status;
 
@@ -268,13 +268,22 @@ test('invite links wait while their maker is banned or may not invite people', a
   await ban(maker.id);
   assert.equal(await tryLink('makerlink'), 403, 'banned');
   assert.equal(await tryLink('serverlink'), 200, 'the server\'s own');
-  const walt = await h.connect((await signUp('walter', { registrationToken: 'sesame' })).body.token);
+  const walt = await h.connect((await signUp('walter', { inviteCode: 'serverlink' })).body.token);
   const refused = h.next(walt, 'error-msg');
   walt.emit('join-channel', { code: 'makerlink' });
   assert.match(await refused, /does not work right now/);
   past(maker.id);
   assert.equal(await tryLink('makerlink'), 200, 'works again after');
-  set.run('registration_token_enabled', 'false');
+
+  // Where anyone may sign up, a link that doesn't work still stops it first.
+  set.run('who_can_join', 'anyone');
+  assert.equal(await tryLink('makerlink'), 200);
+  await ban(maker.id);
+  const no = await signUp('latecomer', { inviteCode: 'makerlink' });
+  assert.deepEqual([no.status, no.body.error], [403, 'This invite link does not work right now. Ask for a new one.']);
+  assert.equal(await tryLink('nosuchlink'), 403);
+  assert.equal(db.prepare("SELECT 1 FROM users WHERE username = 'latecomer'").get(), undefined, 'no account');
+  assert.equal((await signUp('latecomer')).status, 200, 'and without it they get in');
 });
 
 test('an account that signs in through SSO gets the page too, and its sign-in stays blocked after deleting', async () => {
@@ -286,7 +295,14 @@ test('an account that signs in through SSO gets the page too, and its sign-in st
     return request('GET', `/api/auth/oidc/callback?code=x&state=${to.searchParams.get('state')}`, { cookie: start.headers['set-cookie'][0].split(';')[0] });
   };
   const handed = (r, key) => JSON.parse(JSON.parse(new RegExp(`setItem\\('${key}', (".*")\\);`).exec(r.text)[1]));
+  const who = db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)');
+  who.run('who_can_join', 'nobody');
+  assert.equal((await arrive()).headers.location, '/?oidc_error=closed', 'nobody can join, so not this way either');
+  who.run('who_can_join', 'anyone');
   const session = handed(await arrive(), 'haven_oidc_handoff');
+  who.run('who_can_join', 'nobody');
+  assert.equal(handed(await arrive(), 'haven_oidc_handoff').user.id, session.user.id, 'who has an account still signs in');
+  who.run('who_can_join', 'anyone');
   const { id } = session.user;
   await ban(id, { duration: 60 });
 

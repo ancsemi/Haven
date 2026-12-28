@@ -34,12 +34,8 @@ async _joinVoice() {
     this._showToast(t('voice.disabled'), 'error');
     return;
   }
-  if (!this.user?.isGuest && !this._hasPermHere('use_voice')) {
+  if (!this._hasPermHere('use_voice')) {
     this._showToast(t('voice.no_permission'), 'error');
-    return;
-  }
-  if (this.user?.isGuest && this.serverSettings?.guests_allow_voice === 'false') {
-    this._showToast(t('voice.guests_no_voice'), 'error');
     return;
   }
   this._joiningVoice = true;
@@ -315,8 +311,6 @@ _voiceJoinAvailable() {
   if (!this.currentChannel) return false;
   const ch = this.channels && this.channels.find(c => c.code === this.currentChannel);
   if (ch && ch.voice_enabled === 0) return false;
-  // Guests hold no roles, so voice for them is one server switch (#5687).
-  if (this.user?.isGuest) return this.serverSettings?.guests_allow_voice !== 'false';
   return !!this._hasPermHere('use_voice');
 },
 

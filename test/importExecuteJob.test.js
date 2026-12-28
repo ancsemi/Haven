@@ -235,6 +235,21 @@ test('an import that fails halfway ends as a failure that says how much got in, 
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ?').get(channelId).n, 2500);
 });
 
+test('what was closed on Discord comes in for whoever imports it, and the rest for everyone, already read', async () => {
+  const messages = [{ discordId: '5100000001', author: 'a', content: 'old news', timestamp: ts(1) }];
+  const data = { channels: [{ discordId: '510000000', name: 'open-room', kind: 'text', messages }, { discordId: '510000001', name: 'closed-room', kind: 'text', closed: true, messages: [{ ...messages[0], discordId: '5100000002' }] }] };
+  db.prepare("INSERT INTO users (id, username, password_hash) VALUES (3, 'member', 'x')").run();
+  const { body } = await start(writeImportFile(data), selectAll(data));
+  const done = await waitDone(body.jobId, []);
+  assert.deepEqual([done.body.channelsCreated, done.body.channelsPrivate], [2, 1], JSON.stringify(done.body));
+  const room = (name) => db.prepare('SELECT id, is_private FROM channels WHERE name = ?').get(name);
+  const members = (id) => db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? ORDER BY user_id').all(id).map(r => r.user_id);
+  assert.deepEqual([room('open-room').is_private, members(room('open-room').id)], [0, [1, 2, 3]]);
+  assert.deepEqual([room('closed-room').is_private, members(room('closed-room').id)], [1, [1]]);
+  const newest = db.prepare('SELECT MAX(id) AS id FROM messages WHERE channel_id = ?').get(room('open-room').id).id;
+  assert.equal(db.prepare('SELECT last_read_message_id AS id FROM read_positions WHERE channel_id = ? AND user_id = 3').get(room('open-room').id)?.id, newest);
+});
+
 test('bad requests are answered at once', async () => {
   assert.equal((await start('nothex', [{ originalName: 'x' }])).status, 400);
   assert.equal((await start(crypto.randomBytes(16).toString('hex'), [{ originalName: 'x' }])).status, 404);

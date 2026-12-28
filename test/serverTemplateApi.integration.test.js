@@ -16,7 +16,7 @@ const upload = (token, obj) => { const fd = new FormData(); fd.append('template'
 const register = (username) => post('/api/auth/register', null, { username, password: 'templatetest123', eulaVersion: '2.0', ageVerified: true }).then((r) => r.body);
 const template = {
   format: 'haven-server-template', version: 1, meta: { name: 'Book Club' },
-  server: { settings: { server_name: 'Book Club', channel_sort_mode: 'manual', welcome_message: 'Welcome {user}' }, defaultJoinChannels: ['lobby'] },
+  server: { settings: { server_name: 'Book Club', channel_sort_mode: 'manual', welcome_message: 'Welcome {user}' } },
   roles: [{ ref: 'host', name: 'Host', level: 40, color: '#aa3366', permissions: ['pin_message', 'set_channel_topic'] }],
   channels: [
     { ref: 'lobby', name: 'lobby', category: 'Club', topic: 'Say hi', welcome: true },

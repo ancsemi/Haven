@@ -2445,7 +2445,7 @@ app.post('/api/moderation/kick', modLimiter, express.json({ limit: '16kb' }), (r
   if (!userId || !Number.isInteger(userId)) return res.status(400).json({ error: 'userId required (integer)' });
   if (!channelCode || typeof channelCode !== 'string') return res.status(400).json({ error: 'channelCode required' });
 
-  const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
+  const channel = db.prepare('SELECT id, name FROM channels WHERE code = ? AND is_dm = 0').get(channelCode);
   if (!channel) return res.status(404).json({ error: 'Channel not found' });
 
   if (!socketRuntime) return res.status(503).json({ error: 'The server is still starting' });
@@ -2456,7 +2456,7 @@ app.post('/api/moderation/kick', modLimiter, express.json({ limit: '16kb' }), (r
   const target = db.prepare('SELECT id, COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
   if (!modOutranks(auth, userId)) return res.status(403).json({ error: 'You can only remove people ranked below you' });
-  httpModAudit(auth, 'user_kick', userId, target.username, { channel: channelCode });
+  httpModAudit(auth, 'user_kick', userId, target.username, { channel: channel.name, channelId: channel.id });
 
   socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
 
@@ -2680,7 +2680,7 @@ app.post('/api/webhooks/:token/moderation/kick', webhookLimiter, express.json({ 
   if (!channelCode || typeof channelCode !== 'string') return res.status(400).json({ error: 'channelCode required' });
 
   // Only from the bot's own channel.
-  const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND id = ? AND is_dm = 0').get(channelCode, webhook.channel_id);
+  const channel = db.prepare('SELECT id, name FROM channels WHERE code = ? AND id = ? AND is_dm = 0').get(channelCode, webhook.channel_id);
   if (!channel) return res.status(404).json({ error: 'Channel not found' });
   const target = db.prepare('SELECT id, COALESCE(display_name, username) as username, is_admin FROM users WHERE id = ?').get(userId);
   if (!target) return res.status(404).json({ error: 'User not found' });
@@ -2690,7 +2690,7 @@ app.post('/api/webhooks/:token/moderation/kick', webhookLimiter, express.json({ 
     return res.status(403).json({ error: BOT_MOD_DENIED });
   }
   if (!modOutranks(botAuth, userId)) return res.status(403).json({ error: BOT_RANK_DENIED });
-  httpModAudit(botAuth, 'user_kick', userId, target.username, { channel: channelCode });
+  httpModAudit(botAuth, 'user_kick', userId, target.username, { channel: channel.name, channelId: channel.id });
 
   socketRuntime.kickFromChannel(channel.id, userId, typeof reason === 'string' ? reason.trim().slice(0, 200) : '');
   res.json({ success: true, message: `Removed ${target.username}` });
@@ -2929,7 +2929,7 @@ const importUpload = multer({
 });
 
 // ── Discord import: src/routes/import.js ──
-require('./src/routes/import')({ uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload });
+require('./src/routes/import')({ uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload, late });
 
 // ── Server templates: src/routes/serverTemplate.js ──
 require('./src/routes/serverTemplate')({ app, verifyOwnerFromDb, uploadLimiter, uploadDiskGuard, THEMES_DIR, late });

@@ -6,9 +6,9 @@
 
 import SocketMethods   from './modules/app-socket.js?v=4.34.8006';
 import SocketChannelMethods from './modules/app-socket-channels.js?v=4.34.8004';
-import SocketEventMethods from './modules/app-socket-events.js?v=4.34.8006';
+import SocketEventMethods from './modules/app-socket-events.js?v=4.34.8008';
 import UIBindMethods   from './modules/app-ui.js?v=4.34.8003';
-import ComposerMethods from './modules/app-composer.js?v=4.34.8003';
+import ComposerMethods from './modules/app-composer.js?v=4.34.8007';
 import ScheduleFileMethods from './modules/app-schedule-files.js?v=4.34.8003';
 import DraftMethods from './modules/app-drafts.js?v=4.29.94';
 import WhatsNewMethods from './modules/app-whats-new.js?v=4.27.25';
@@ -20,7 +20,7 @@ import MessageActionMethods from './modules/app-message-actions.js?v=4.34.8004';
 import PipPanelMethods from './modules/app-pip-panels.js?v=4.33.7932';
 import PeopleMethods from './modules/app-people.js?v=4.34.8004';
 import SettingsMethods from './modules/app-settings.js?v=4.32.7802';
-import AdminControlMethods from './modules/app-admin-controls.js?v=4.34.8006';
+import AdminControlMethods from './modules/app-admin-controls.js?v=4.34.8008';
 import AdminReauthMethods from './modules/app-admin-reauth.js?v=4.23.8';
 import ExtensionUpdateMethods from './modules/app-extension-updates.js?v=4.17.18';
 import ServerBarMethods from './modules/app-server-bar.js?v=4.34.8001';
@@ -42,8 +42,8 @@ import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
 import ContextMethods  from './modules/app-context.js?v=4.34.8006';
-import ChannelMethods  from './modules/app-channels.js?v=4.34.8003';
-import ChannelContextMethods from './modules/app-channel-context.js?v=4.34.8005';
+import ChannelMethods  from './modules/app-channels.js?v=4.34.8007';
+import ChannelContextMethods from './modules/app-channel-context.js?v=4.34.8007';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
 import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.34.8003';
 import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
@@ -60,7 +60,7 @@ import WindowFillMethods from './modules/app-window-fill.js?v=4.34.8001';
 import UnthreadMethods from './modules/app-unthread.js?v=4.34.8003';
 import UserMethods     from './modules/app-users.js?v=4.34.8006';
 import BirthdayMethods from './modules/app-birthdays.js?v=4.23.11';
-import VoiceMethods    from './modules/app-voice.js?v=4.34.8001';
+import VoiceMethods    from './modules/app-voice.js?v=4.34.8007';
 import ThemePickerMethods from './modules/app-theme-picker.js?v=4.25.30';
 import PushToMuteMethods from './modules/app-push-to-mute.js?v=4.24.5';
 import ScreenWebcamMethods from './modules/app-screen-webcam.js?v=4.29.91';
@@ -73,19 +73,20 @@ import MessageContentMethods from './modules/app-message-content.js?v=4.34.8004'
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
 import ThreadMethods from './modules/app-threads.js?v=4.34.8005';
-import AdminMethods    from './modules/app-admin.js?v=4.34.8006';
+import AdminMethods    from './modules/app-admin.js?v=4.34.8008';
 import BrandingMethods from './modules/app-branding.js?v=4.34.8001';
-import MembersAdminMethods from './modules/app-members-admin.js?v=4.34.8006';
+import MembersAdminMethods from './modules/app-members-admin.js?v=4.34.8007';
 import AutocompleteMethods from './modules/app-autocomplete.js?v=4.34.8003';
 import StatusMethods from './modules/app-status.js?v=4.29.2';
-import DiscordImportMethods from './modules/app-discord-import.js?v=4.34.8002';
-import RoleMethods from './modules/app-roles.js?v=4.34.8001';
-import RoleMenuMethods from './modules/app-role-menu.js?v=4.34.8006';
+import DiscordImportMethods from './modules/app-discord-import.js?v=4.34.8007';
+import RoleMethods from './modules/app-roles.js?v=4.34.8007';
+import RoleMenuMethods from './modules/app-role-menu.js?v=4.34.8007';
 import RoleDragMethods from './modules/app-role-drag.js?v=4.34.8001';
-import ChannelPermissionMethods from './modules/app-channel-permissions.js?v=4.34.8006';
+import ChannelPermissionMethods from './modules/app-channel-permissions.js?v=4.34.8007';
 import RolePickerMethods from './modules/app-role-picker.js?v=4.34.8002';
-import ViewAsMethods from './modules/app-view-as.js?v=4.34.8004';
-import ModerationMethods from './modules/app-moderation.js?v=4.34.8006';
+import ViewAsMethods from './modules/app-view-as.js?v=4.34.8007';
+import LeftChannelMethods from './modules/app-left-channels.js?v=4.34.8007';
+import ModerationMethods from './modules/app-moderation.js?v=4.34.8007';
 import MessageLogMethods from './modules/app-message-logs.js?v=4.32.7601';
 import PlatformMethods from './modules/app-platform.js?v=4.32.7802';
 import SearchMethods   from './modules/app-search.js?v=4.34.8004';
@@ -96,12 +97,12 @@ import ForumVoteMethods from './modules/app-forum-votes.js?v=4.24.3';
 import ForumCohostMethods from './modules/app-forum-cohosts.js?v=4.34.8003';
 import ForumPictureVoteMethods from './modules/app-forum-picture-votes.js?v=4.24.3';
 import CalendarMethods from './modules/app-calendar.js?v=4.31.7410';
-import RoleToolMethods from './modules/app-role-tools.js?v=4.34.8001';
+import RoleToolMethods from './modules/app-role-tools.js?v=4.34.8007';
 import ChannelAddMemberMethods from './modules/app-channel-add-members.js?v=4.34.8006';
 import CallMethods from './modules/app-calls.js?v=4.22.24';
 import ScalingMethods from './modules/app-scaling.js?v=4.34.8001';
 import GroupMethods from './modules/app-groups.js?v=4.34.8001';
-import TemplateMethods from './modules/app-templates.js?v=4.18.7';
+import TemplateMethods from './modules/app-templates.js?v=4.34.8007';
 import MemberDefaultsMethods from './modules/app-member-defaults.js?v=4.31.7420';
 import DesktopActivityMethods from './modules/app-desktop-activity.js?v=4.29.68';
 import LoginBrandingMethods from './modules/app-login-branding.js?v=4.34.8001';
@@ -130,7 +131,7 @@ import BadgeMethods from './modules/app-badges.js?v=4.24.15';
 import SilentMethods from './modules/app-silent.js?v=4.24.32';
 import ReplyPingMethods from './modules/app-reply-ping.js?v=4.29.61';
 import MentionsMethods from './modules/app-mentions.js?v=4.33.7918';
-import SettingsPageMethods from './modules/app-settings-pages.js?v=4.34.7003';
+import SettingsPageMethods from './modules/app-settings-pages.js?v=4.34.8008';
 import EmojiChooseMethods from './modules/app-emoji-choose.js?v=4.31.7317';
 import { startGlyphIcons } from './modules/glyph-icons.js?v=4.27.36';
 import { createCallSettings } from './modules/call-settings.js?v=4.29.77';
@@ -503,6 +504,7 @@ class HavenApp {
     this._setupExtensionUpdates();
     this._setupDiscordImport();
     this._setupServerTemplates();
+    this._initLeftChannels();
     this._setupAuditLog();
     this._setupMessageLogs();
     this._setupBlockedNames();
@@ -736,6 +738,7 @@ Object.assign(HavenApp.prototype,
   ChannelPermissionMethods,
   RolePickerMethods,
   ViewAsMethods,
+  LeftChannelMethods,
   ModerationMethods,
   MessageLogMethods,
   PlatformMethods,

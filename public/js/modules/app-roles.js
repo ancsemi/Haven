@@ -71,39 +71,6 @@ _renderRolesPreview() {
       <span>${this._escapeHtml(r.name)}${r.auto_assign ? ` <span title="${t('settings.admin.role_form.auto_assign')}" style="font-size:0.625rem;opacity:0.6">⚡</span>` : ''}</span>
     </div>`
   ).join('');
-  // Keep the "channel creator role" picker in sync with the role list (#5461)
-  this._renderChannelCreatorRoleSelect();
-},
-
-// (#5461) Build the "Channel creator role" dropdown from the current roles and
-// select the saved value. 'default' = the usual permissions for a creator,
-// 'none' = nothing extra, or the role whose permissions they get in it.
-_renderChannelCreatorRoleSelect() {
-  const sel = document.getElementById('channel-creator-role-select');
-  if (!sel) return;
-  const roles = this._allRoles || [];
-  const saved = (this.serverSettings && typeof this.serverSettings.channel_creator_role === 'string')
-    ? this.serverSettings.channel_creator_role.trim() : '';
-  const value = (saved === '') ? 'default' : saved;
-
-  sel.innerHTML =
-    `<option value="default">${this._escapeHtml(t('settings.admin.channel_creator_role_default'))}</option>` +
-    `<option value="none">${this._escapeHtml(t('settings.admin.channel_creator_role_none'))}</option>` +
-    roles.map(r => `<option value="${r.id}">${this._escapeHtml(r.name)}</option>`).join('');
-
-  // Fall back to Default if the saved role was since deleted.
-  const has = Array.from(sel.options).some(o => o.value === String(value));
-  sel.value = has ? String(value) : 'default';
-
-  if (!this._ccrWired) {
-    this._ccrWired = true;
-    sel.addEventListener('change', () => {
-      const v = sel.value; // 'default' | 'none' | '<roleId>'
-      this.serverSettings = this.serverSettings || {};
-      this.serverSettings.channel_creator_role = (v === 'default') ? '' : v;
-      this.socket.emit('update-server-setting', { key: 'channel_creator_role', value: v });
-    });
-  }
 },
 
 };

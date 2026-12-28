@@ -5,6 +5,8 @@ const { parseBorderTransform } = require('./helpers');
 const { parseRoleGate } = require('../roleGate');
 const { postingSettings, checkText } = require('./postgresPosting');
 const viewAs = require('../viewAs');
+const { seesMembers } = require('../memberView');
+const { runAsync } = require('../db/transactionSteps');
 
 async function channelMembers(db, channel, permissions) {
   const rows = await db.prepare(`
@@ -25,6 +27,9 @@ async function channelMembers(db, channel, permissions) {
   return allowed;
 }
 
+// A DM's people always see each other (src/memberView.js for the rest).
+const seesList = async (permissions, user, channel) => !!channel.is_dm || runAsync(seesMembers(permissions, user, channel.id));
+
 function createPostgresPresence(io, db, permissions) {
   const statusWrites = new Map();
 
@@ -39,20 +44,18 @@ function createPostgresPresence(io, db, permissions) {
     const members = new Set(rows.map(row => row.id));
     const live = new Map([...io.sockets.sockets.values()].map(socket => [socket.user.id, socket.user]));
     const users = [];
-    if (mode !== 'none') {
-      for (const row of rows) {
-        const online = live.has(row.id);
-        if (mode !== 'all' && !online) continue;
-        users.push({
-          id: row.id, username: row.username, loginName: row.loginName, online,
-          avatar: row.avatar, avatarShape: row.avatar_shape || 'circle', avatar_shape: row.avatar_shape || 'circle',
-          isAdmin: !!row.is_admin, isGuest: !!row.is_guest,
-          border: row.border, borderTransform: parseBorderTransform(row.border_transform),
-          animateProfile: row.animate_profile || 'trigger', birthday: row.birthday,
-          status: row.status || 'online', statusText: row.status_text || '',
-          roles: await permissions.getUserRoles(row.id), effectiveLevel: await permissions.getUserEffectiveLevel(row.id, channel.id),
-        });
-      }
+    for (const row of rows) {
+      const online = live.has(row.id);
+      if (mode !== 'all' && !online) continue;
+      users.push({
+        id: row.id, username: row.username, loginName: row.loginName, online,
+        avatar: row.avatar, avatarShape: row.avatar_shape || 'circle', avatar_shape: row.avatar_shape || 'circle',
+        isAdmin: !!row.is_admin, isGuest: !!row.is_guest,
+        border: row.border, borderTransform: parseBorderTransform(row.border_transform),
+        animateProfile: row.animate_profile || 'trigger', birthday: row.birthday,
+        status: row.status || 'online', statusText: row.status_text || '',
+        roles: await permissions.getUserRoles(row.id), effectiveLevel: await permissions.getUserEffectiveLevel(row.id, channel.id),
+      });
     }
     // A status write or disconnect can finish while roles are loading.
     // Read the latest live state before hiding invisible members.
@@ -79,7 +82,8 @@ function createPostgresPresence(io, db, permissions) {
       const socket = io.sockets.sockets.get(id);
       if (!socket || (!members.has(socket.user.id) && (!socket.user.isAdmin || channel.is_dm))) continue;
       const own = hidden.get(socket.user.id);
-      const visible = own ? publicUsers.filter(member => member.id !== own.id).concat(own) : publicUsers;
+      let visible = own ? publicUsers.filter(member => member.id !== own.id).concat(own) : publicUsers;
+      if (!await viewAs.through(socket, () => seesList(permissions, socket.user, channel))) visible = visible.filter(member => member.id === socket.user.id);
       socket.emit('online-users', { channelCode: code, users: visible, visibilityMode: mode });
     }
   }
@@ -153,4 +157,4 @@ function createPostgresPresence(io, db, permissions) {
   return { emitMembers, refreshUser, setStatus, statusOnConnect };
 }
 
-module.exports = { createPostgresPresence, channelMembers };
+module.exports = { createPostgresPresence, channelMembers, seesList };

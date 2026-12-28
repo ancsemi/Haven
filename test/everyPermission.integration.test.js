@@ -129,8 +129,7 @@ const DOES = {
   manage_badges: { try: () => asked('create-badge', { name: name('badge'), kind: 'manual', iconType: 'emoji', icon: '⭐' }) },
   promote_user: { try: async () => { const ok = await asked('assign-role', { userId: target.id, roleId: person.lower }); db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ?').run(target.id, person.lower); return ok; } },
   manage_roles: { try: () => asked('create-role', { name: name('role'), permissions: [] }) },
-  manage_server: { try: async () => { P.emit('whitelist-toggle', { enabled: false }); return (await h.next(P, 'error-msg', () => true, 400)) === 'Whitelist disabled'; } },
-  read_only_override: { try: () => says({ content: name('over') }, () => true, person.readOnly) },
+  manage_server: { try: async () => { const value = name('Server'); P.emit('update-server-setting', { key: 'server_name', value }); await wait(250); return row("SELECT value FROM server_settings WHERE key = 'server_name'")?.value === value; } },
   view_audit_log: { try: () => asked('get-audit-log', {}) },
   manage_display_names: { try: async () => { const called = name('Known'); P.emit('rename-user-global', { targetId: target.id, displayName: called }); await wait(250); return row('SELECT display_name FROM users WHERE id = ?', target.id).display_name === called; } },
   highlight_messages: { try: async () => { await enter(room); const messageId = wrote(person); return got('set-message-highlight', { messageId, on: true }, 'message-highlight', (d) => d.messageId === messageId && !!d.highlight); } },
@@ -147,10 +146,9 @@ test.before(async () => {
   db.pragma('busy_timeout = 5000');
   [room, other] = [await make('create-channel', {}, 'room'), await make('create-channel', {}, 'other')];
   sub = await make('create-sub-channel', { parentCode: room.code }, 'under');
-  [person.readOnly, person.slow] = [await make('create-channel', {}, 'readonly'), await make('create-channel', {}, 'slow')];
+  person.slow = await make('create-channel', {}, 'slow');
   const hidden = await make('create-channel', {}, 'hidden');
   const close = async (channel, permission) => assert.ok((await h.ask(A, 'set-channel-permissions', { channelId: channel.id, changes: [{ permission, allowed: false }] })).success);
-  await close(person.readOnly, 'send_messages');
   await close(hidden, 'see_channel');
   A.emit('set-slow-mode', { code: person.slow.code, interval: 600 });
   for (const [key, value] of [['automod_enabled', 'true'], ['automod_link_mode', 'allowlist']]) A.emit('update-server-setting', { key, value });

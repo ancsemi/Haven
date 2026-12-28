@@ -215,8 +215,6 @@ onBothServers('admin lists', async (t, server) => {
   await db.prepare('DELETE FROM automod_domains').run();
   // Everyone may invite on a new server.
   await db.prepare("DELETE FROM everyone_permissions WHERE permission = 'invite_users'").run();
-  // A link without a list of its own opens these, when there are any.
-  await db.prepare("DELETE FROM server_settings WHERE key = 'default_join_channels'").run();
   const boss = await account('Chief', { isAdmin: true });
   const manager = await account('Manager'), inviter = await account('Inviter'), member = await account('Member');
   await grant(manager, ['manage_server', 'view_audit_log']);
@@ -230,17 +228,18 @@ onBothServers('admin lists', async (t, server) => {
   }), []);
 
   await t.test('invite links: all of them, only your own, or none', async () => {
-    const add = db.prepare('INSERT INTO invite_codes (code, created_by, expires_at, channels, enabled) VALUES (?, ?, ?, ?, ?)');
-    await add.run('chiefone', boss.id, '2020-01-01 00:00:00', '[3,4]', 1);
-    await add.run('guideone', inviter.id, '2999-01-01 00:00:00', 'broken', 0);
-    const list = async client => (await emit(client, 'get-invite-codes', 'invite-codes-list')).sort((a, b) => a.code.localeCompare(b.code));
+    const role = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Linked', 1, 'server') RETURNING id").get();
+    const add = db.prepare('INSERT INTO invite_codes (code, created_by, expires_at, enabled, role_id, role_by) VALUES (?, ?, ?, ?, ?, ?)');
+    await add.run('chiefone', boss.id, '2020-01-01 00:00:00', 1, role.id, boss.id);
+    await add.run('guideone', inviter.id, '2999-01-01 00:00:00', 0, null, null);
+    const list = async client => (await emit(client, 'get-invite-codes', 'invite-codes-list')).sort((a, b) => a.id - b.id);
     const all = await list(admin);
-    assert.deepEqual(all.map(({ code, is_expired: expired, enabled, channels, expires_at: at }) => [code, expired, enabled, channels, at]), [
-      ['chiefone', true, true, [3, 4], '2020-01-01T00:00:00Z'],
-      ['guideone', false, false, null, '2999-01-01T00:00:00Z'],
+    assert.deepEqual(all.map(row => [row.code, row.is_expired, row.enabled, row.role?.name, row.waiting, row.expires_at]), [
+      ['chiefone', true, true, 'Linked', false, '2020-01-01T00:00:00Z'],
+      ['guideone', false, false, undefined, false, '2999-01-01T00:00:00Z'],
     ]);
     assert.deepEqual(all.map(row => row.created_by_name), ['Chief', 'Inviter']);
-    assert.deepEqual(await list(staff), all);
+    assert.deepEqual(await list(staff), [{ ...all[0], code: null, may_give: false }, all[1]], 'a role they could not give keeps its code to itself');
     assert.deepEqual((await list(guide)).map(row => row.code), ['guideone']);
     await silent(visitor, 'get-invite-codes', 'invite-codes-list');
   });

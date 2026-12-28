@@ -143,7 +143,7 @@ module.exports = function register(socket, ctx) {
     socket.emit('toast', { message: `Removed ${targetName}${scrubbed ? ` and ${scrubbed} message${scrubbed === 1 ? '' : 's'}` : ''}`, type: 'success' });
     _audit({ actor: socket.user, action: 'user_kick',
       target_type: 'user', target_id: data.userId, target_name: targetName,
-      details: { channelCode: code, reason: kickReason || null,
+      details: { channel: kickCh.is_dm ? null : kickCh.name, channelId: kickCh.id, reason: kickReason || null,
         scrubMessages: !!data.scrubMessages, scrubScope, scrubbed } });
   });
 

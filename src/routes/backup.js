@@ -100,7 +100,7 @@ module.exports = function registerBackup(deps) {
         const structureTables = [];
         if (has('channels')) structureTables.push('channels', 'roles', 'role_permissions', 'everyone_permissions', 'user_roles', 'channel_members', 'channel_access', 'channel_left');
         if (has('users')) structureTables.push('users');
-        if (has('settings')) structureTables.push('server_settings', 'whitelist');
+        if (has('settings')) structureTables.push('server_settings');
 
         if (structureTables.length) {
           const data = {};

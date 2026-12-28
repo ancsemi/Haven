@@ -3,7 +3,7 @@
 // whether it goes by the channel above it. Edits wait for Save, and the server
 // checks each by itself (socketHandlers/channelPermissions.js). Looks like the
 // role menu and shares its styles and pickers.
-import { CHANNEL_GROUPS, CHANNEL_ONLY, CHANNEL_PERMS, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8006';
+import { CHANNEL_GROUPS, CHANNEL_ONLY, CHANNEL_PERMS, lockOf, permName, permHint } from './perm-catalog.js?v=4.34.8007';
 
 const EVERYONE = 'everyone';
 const READ_ONLY = ['send_messages', 'post_in_threads', 'create_threads'];
@@ -114,16 +114,15 @@ _cpNeutral(target, perm) {
   if (target.startsWith('user:') && !person) return null;
   const holds = (p) => cp.info.everyone.includes(p) || !!this._cpRole(target)?.permissions.includes(p);
   const base = person ? person.neutral[perm] : CHANNEL_ONLY.includes(perm) ? { allowed: true, by: 'default' } : { allowed: holds(perm), by: 'server' };
-  if (target === EVERYONE || ['administrator', 'guest', 'exception'].includes(base.by)) return base;
+  if (target === EVERYONE || ['administrator', 'exception'].includes(base.by)) return base;
   // The highest of their roles with a line here, then Everyone's, as in
   // src/access.js.
   const said = (role) => cp.draft.get(keyOf(`role:${role.id}`, perm));
   const role = person && cp.info.roles.filter(r => person.roles.includes(r.id) && said(r) !== undefined).sort((a, b) => b.level - a.level || said(b) - said(a))[0];
   if (role) return { allowed: said(role), by: 'role', roleId: role.id };
   const all = cp.draft.get(keyOf(EVERYONE, perm));
-  if (all === undefined || (all && person?.person.isGuest)) return base;
+  if (all === undefined) return base;
   if (!all && perm === 'see_channel' && (person ? person.seesAll : holds('view_all_channels'))) return { allowed: true, by: 'view_all_channels' };
-  if (!all && READ_ONLY.includes(perm) && this._cpHas(target, 'read_only_override')) return { allowed: true, by: 'read_only_override' };
   return { allowed: all, by: 'everyone' };
 },
 _cpHas(target, perm) {
@@ -293,7 +292,7 @@ _cpRenderSide() {
 _cpWhy(target, perm) {
   const now = this._cpNeutral(target, perm);
   if (!now) return '';
-  const by = { role: 'role', everyone: 'everyone', default: 'default', exception: 'exception', view_all_channels: 'permission', read_only_override: 'permission', guest: 'guest' }[now.by] || (target === EVERYONE ? 'server_everyone' : 'server');
+  const by = { role: 'role', everyone: 'everyone', default: 'default', exception: 'exception', view_all_channels: 'permission' }[now.by] || (target === EVERYONE ? 'server_everyone' : 'server');
   const why = t(`channel_permissions.by.${by}`, { role: this._cp.info.roles.find(r => r.id === now.roleId)?.name || '', permission: by === 'permission' ? permName(now.by) : '' });
   return t(now.allowed ? 'channel_permissions.now_yes' : 'channel_permissions.now_no', { why });
 },
@@ -326,19 +325,19 @@ _cpMainHtml() {
 },
 
 _cpRowHtml(target, perm, can) {
-  const cp = this._cp, esc = (s) => this._escapeHtml(String(s)), lock = this._cpLock(target, perm), hold = cp.mine.has(perm), guest = perm === 'see_channel' && this._cpPerson(target)?.isGuest;
+  const cp = this._cp, esc = (s) => this._escapeHtml(String(s)), lock = this._cpLock(target, perm), hold = cp.mine.has(perm);
   const mine = cp.draft.has(keyOf(target, perm)) ? (cp.draft.get(keyOf(target, perm)) ? 'allow' : 'deny') : 'neutral', saved = cp.saved.get(keyOf(target, perm)) ?? null;
   // What counts is what shows. What was picked is kept for when the lock goes.
   const shown = lock ? (lock.on ? 'allow' : 'deny') : mine;
   const note = lock ? t(lock.by === 'administrator' ? 'channel_permissions.locked_administrator' : lock.on ? 'channel_permissions.locked_on' : 'channel_permissions.locked_off', { permission: permName(lock.by) })
-    : guest ? t('channel_permissions.by.guest') : mine === 'neutral' ? this._cpWhy(target, perm) : '';
+    : mine === 'neutral' ? this._cpWhy(target, perm) : '';
   // Closing the channel to Everyone doesn't undo the rest of what they have.
   const still = target === EVERYONE && perm === 'see_channel' && shown === 'deny' ? t('channel_permissions.still_counts') : '';
   const kept = lock && lock.by !== 'administrator' && mine !== 'neutral' && mine !== shown ? ` ${t(mine === 'allow' ? 'channel_permissions.kept_yes' : 'channel_permissions.kept_no')}` : '';
   const btn = (value, sign, label) => {
     // Letting someone in takes no rank, so that much works for anybody else.
     const letIn = perm === 'see_channel' && target.startsWith('user:') && idOf(target) !== this.user.id && (value === 'allow' || (value === 'neutral' && saved === null));
-    const off = !!lock || !hold || guest || !(can || letIn);
+    const off = !!lock || !hold || !(can || letIn);
     return `<button type="button" class="rm-${value}${shown === value ? ' is-on' : ''}" aria-pressed="${shown === value}" aria-label="${esc(label)}" title="${esc(label)}" data-do="set" data-v="${perm}:${value}" ${off ? 'disabled' : ''}>${sign}</button>`;
   };
   return `<div class="rm-perm${lock ? ' is-off' : ''}" data-perm="${perm}"><div class="rm-perm-text"><b>${esc(permName(perm))}</b><span>${esc(permHint(perm))}</span>

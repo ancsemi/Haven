@@ -857,20 +857,6 @@ _listenAdminAndPrefs() {
     // so the panel can say which one is actually in effect. (#5489)
     this.serverEnvSettings = envInfo || {};
     this._syncGifButton();
-    // TEMPORARY (#5649): a one-time notice to admins that channel access moved
-    // from roles to the channel's Required roles. Remove after the 4.8.x cycle.
-    if (settings && settings.role_gate_notice === '1' && !this._roleGateNoticeShown &&
-        (this.user?.isAdmin || this._hasPerm?.('manage_roles') || this._hasPerm?.('manage_server'))) {
-      this._roleGateNoticeShown = true;
-      const modal = document.getElementById('role-gate-notice-modal');
-      if (modal) {
-        modal.style.display = 'flex';
-        document.getElementById('role-gate-notice-ok')?.addEventListener('click', () => {
-          modal.style.display = 'none';
-          this.socket.emit('update-server-setting', { key: 'role_gate_notice', value: '0' });
-        }, { once: true });
-      }
-    }
     this._applyServerSettings();
     this._renderChannelTemplates();
     this._maybeShowSetupWizard();
@@ -882,6 +868,7 @@ _listenAdminAndPrefs() {
     if (data.key === 'gif_search_available') this._syncGifButton();
     this._applyServerSettings();
     if (data.key === 'channel_templates') this._renderChannelTemplates();
+    if (data.key === 'who_can_join' && this._inviteCodes) this._renderInviteCodes(this._inviteCodes);
     if (data.key === 'hide_disabled_channel_badges' || data.key === 'category_layout' || data.key === 'category_short_names') this._renderChannels?.();
   });
 

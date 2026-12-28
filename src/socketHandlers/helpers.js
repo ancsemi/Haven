@@ -257,7 +257,7 @@ const VALID_ROLE_PERMS = [
   'use_ferry',
   'view_all_members', 'view_all_channels', 'view_channel_members', 'manage_emojis', 'manage_stickers', 'manage_soundboard', 'manage_music_queue',
   'manage_tags', 'manage_badges',
-  'promote_user', 'manage_roles', 'manage_server', 'delete_channel', 'read_only_override',
+  'promote_user', 'manage_roles', 'manage_server', 'delete_channel',
   'view_audit_log', 'manage_display_names', 'highlight_messages', 'skip_slow_mode', 'skip_link_filter'
 ];
 // The permissions that hand over most of the server. A server template never

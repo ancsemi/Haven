@@ -439,11 +439,6 @@
     },
     {
       "role_id": 1,
-      "permission": "read_only_override",
-      "allowed": 1
-    },
-    {
-      "role_id": 1,
       "permission": "view_audit_log",
       "allowed": 1
     },
@@ -644,11 +639,6 @@
     },
     {
       "role_id": 4,
-      "permission": "read_only_override",
-      "allowed": 1
-    },
-    {
-      "role_id": 4,
       "permission": "view_audit_log",
       "allowed": 1
     },
@@ -765,10 +755,6 @@
       "value": "0"
     },
     {
-      "key": "whitelist_enabled",
-      "value": "false"
-    },
-    {
       "key": "server_name",
       "value": ""
     },
@@ -781,16 +767,8 @@
       "value": "{}"
     },
     {
-      "key": "default_join_channels",
-      "value": ""
-    },
-    {
-      "key": "registration_token_enabled",
-      "value": "false"
-    },
-    {
-      "key": "invites_bypass_registration_token",
-      "value": "false"
+      "key": "who_can_join",
+      "value": "anyone"
     },
     {
       "key": "registration_captcha_enabled",
@@ -889,10 +867,6 @@
       "value": "grid"
     },
     {
-      "key": "allow_self_purge",
-      "value": "false"
-    },
-    {
       "key": "session_duration_days",
       "value": "0"
     },
@@ -911,14 +885,6 @@
     {
       "key": "guests_enabled",
       "value": "false"
-    },
-    {
-      "key": "guest_channels",
-      "value": ""
-    },
-    {
-      "key": "guests_allow_voice",
-      "value": "true"
     },
     {
       "key": "stun_urls",

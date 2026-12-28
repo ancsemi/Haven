@@ -31,7 +31,7 @@ const seed = () => {
   set('server_name', 'Test Town'); set('server_title', 'Test Town hangout'); set('welcome_message', 'Hi {user}, read #rules');
   set('channel_sort_mode', 'manual'); set('channel_cat_order', JSON.stringify(['Start', 'Talk', 'Staff'])); set('channel_cat_sort', 'manual');
   set('turn_password', `${SECRET}-turn`); set('turnstile_secret_key', `${SECRET}-turnstile`); set('giphy_api_key', `${SECRET}-giphy-key-1234`);
-  set('vanity_code', 'secretvanity'); set('server_code', 'abcd1234'); set('registration_token', `${SECRET}-regtoken`); set('turn_url', 'turn:10.1.2.3:3478');
+  set('vanity_code', 'secretvanity'); set('server_code', 'abcd1234'); set('turn_url', 'turn:10.1.2.3:3478');
   set('server_icon', '/uploads/icon.png'); set('permission_thresholds', JSON.stringify({ create_channel: 50 }));
   fs.writeFileSync(path.join(src.uploads, 'icon.png'), png([200, 155, 78]));
   fs.writeFileSync(path.join(src.uploads, 'hero.png'), png([10, 20, 30]));
@@ -181,7 +181,6 @@ test('imports are checked strictly', async () => {
   bad((t) => { t.channels = Array.from({ length: tpl.LIMITS.channels + 1 }, (_, i) => ({ ref: `c${i}`, name: `c${i}` })); }, /at most/);
   const t = base();
   t.server.settings.turn_password = 'x';
-  t.server.settings.registration_token = 'y';
   t.channels[0].topic = '<script>alert(1)</script>Hello';
   const ok = tpl.validateTemplate(t);
   assert.ok(ok.template);

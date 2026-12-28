@@ -54,7 +54,7 @@ function open() {
 const connection = (id, roleIds = null, more = {}) => {
   const heard = {};
   return { user: { id, isGuest: id === GUEST }, viewAs: roleIds, rooms: new Set(), currentChannel: null, on: (event, fn) => { heard[event] = fn; },
-    leave(room) { this.rooms.delete(room); }, ask: (roleIds) => new Promise(done => heard['view-as']({ roleIds }, done)), ...more };
+    leave(room) { this.rooms.delete(room); }, ask: (roleIds, since) => new Promise(done => heard['view-as']({ roleIds, since }, done)), ...more };
 };
 
 test('they get what someone with only those roles gets, as far as they may themselves', async () => {
@@ -85,6 +85,17 @@ test('message history and rank are those of the picked roles too', async () => {
   db.exec("INSERT INTO role_permissions VALUES (3, 'view_history', 1), (3, 'mute_user', 1), (2, 'mute_user', 1); INSERT INTO user_roles VALUES (3, 2, NULL)");
   assert.equal(await ask(as(null), 'historyStart', ANN, LOBBY), null);
   assert.equal(await ask(as([HELPER]), 'historyStart', ANN, LOBBY), '2025-06-01 00:00:00');
+  // As new as someone who got in when it began, except where the role may read
+  // history and it is only Ann who can't.
+  const since = '2026-01-01T10:00:00.000Z', began = (roles) => connection(ANN, roles, { viewAsSince: since });
+  assert.equal(await ask(began([HELPER]), 'historyStart', ANN, LOBBY), since);
+  assert.deepEqual([...(await ask(began([HELPER]), 'historyStarts', ANN)).values()], [since, since, since]);
+  assert.equal(await ask(began([LEAD]), 'historyStart', ANN, LOBBY), null);
+  db.exec("INSERT INTO user_role_perms VALUES (2, NULL, 'view_history', 0)");
+  assert.equal(await ask(began([LEAD]), 'historyStart', ANN, LOBBY), '2025-06-01 00:00:00');
+  assert.deepEqual([...(await ask(began([LEAD]), 'historyStarts', ANN)).values()], new Array(3).fill('2025-06-01 00:00:00'));
+  db.exec("DELETE FROM user_role_perms WHERE permission = 'view_history'; UPDATE channel_members SET joined_at = '2026-02-01 00:00:00' WHERE user_id = 2");
+  assert.equal(await ask(began([HELPER]), 'historyStart', ANN, LOBBY), '2026-02-01 00:00:00', 'never more than they see themselves');
   assert.deepEqual([...(await ask(as([HELPER]), 'historyStarts', ANN)).keys()], [LOBBY, SUB, OTHER]);
   assert.deepEqual(await ask(as(null), 'peopleAbove', ANN), [OWNER]);
   assert.deepEqual((await ask(as([HELPER]), 'peopleAbove', ANN)).sort(), [OWNER, BOB]);
@@ -95,7 +106,7 @@ test('channels they are not let into stay closed, and are only counted', async (
   const { ask } = open();
   const ann = connection(ANN, [HELPER]), owner = connection(OWNER, [HELPER]);
   assert.equal(await ask(ann, 'userHasPermission', ANN, 'see_channel', OTHER), false);
-  assert.deepEqual((await ask(ann, 'roleState', ANN)).viewAs, { hidden: 1, rank: 3 });
+  assert.deepEqual((await ask(ann, 'roleState', ANN)).viewAs, { hidden: 1, rank: 3, since: null });
   assert.equal((await ask(owner, 'roleState', OWNER)).viewAs.hidden, 0);
   assert.equal((await ask(connection(ANN), 'roleState', ANN)).viewAs, null);
 });
@@ -131,7 +142,17 @@ test('only with the permission, only roles below their own, and it can always be
   assert.deepEqual(ann.viewAs, [MUTED, HELPER]);
   assert.match((await viewAs.through(ann, () => ann.ask([LEAD]))).error, /below your own/);
   assert.ok((await viewAs.through(ann, () => ann.ask(null))).success);
-  assert.deepEqual([ann.viewAs, ann.shown], [null, 3]);
+  assert.deepEqual([ann.viewAs, ann.viewAsSince, ann.shown], [null, null, 3]);
+
+  // It goes on from when it began: with other roles, and after a lost connection.
+  await ann.ask([HELPER], '2026-01-01T10:00:00.000Z');
+  await ann.ask([MUTED], '2020-01-01T10:00:00.000Z');
+  assert.equal(ann.viewAsSince, '2026-01-01T10:00:00.000Z');
+  for (const odd of [undefined, 'x', 5, {}, '2999-01-01T10:00:00.000Z']) {
+    await ann.ask(null);
+    assert.ok((await ann.ask([HELPER], odd)).success);
+    assert.ok(Math.abs(Date.parse(ann.viewAsSince) - Date.now()) < 5000, String(odd));
+  }
 
   assert.ok((await ann.ask([MUTED, HELPER])).success);
   db.prepare('UPDATE roles SET level = 5 WHERE id = ?').run(HELPER);
