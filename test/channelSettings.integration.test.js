@@ -203,6 +203,137 @@ onBothServers('channel tags and order', async (t, server) => {
   });
 });
 
+onBothServers('channel functions', async (t, server) => {
+  const { kind, db, account, connect, channelWith, drain } = server;
+  const { grant, channel: saved, audits } = helpers(server);
+  const boss = await account('Boss', { isAdmin: true });
+  const mod = await account('Switcher'), reader = await account('Watcher'), outsider = await account('Stranger');
+  await grant(mod, ['manage_channel_settings']);
+  await grant(outsider, ['manage_channel_settings']);
+  const { channel, clients: [admin, own, peer] } = await channelWith([boss, mod, reader], 'Functions', 'c0035001', { type_id: 1 });
+  const { code } = channel;
+  const toggle = async (permission, client = own) => {
+    const heard = packet(peer, 'channel-permission-updated', data => data.code === code);
+    const { message } = await emit(client, 'toggle-channel-permission', 'toast', { code, permission });
+    const { enabled, ...rest } = await heard;
+    assert.deepEqual(rest, { code, permission });
+    return [message, enabled];
+  };
+  const refusal = (client, permission, target = code) => emit(client, 'toggle-channel-permission', 'error-msg', { code: target, permission });
+
+  await t.test('only people who manage the channel switch its functions', async () => {
+    const away = await connect(outsider.token);
+    for (const client of [peer, away]) assert.equal(await refusal(client, 'forum'), "You don't have permission to toggle channel permissions");
+    assert.equal(await refusal(own, 'forum', 'c00350ff'), 'Channel not found');
+    for (const wrong of ['is_forum', 'constructor', '', 7]) assert.equal(await refusal(own, wrong), 'Invalid permission');
+    assert.equal((await saved(channel.id)).is_forum || 0, 0);
+    await drain(own);
+    assert.deepEqual(await audits(channel.id), []);
+  });
+
+  await t.test('forum, blog and NSFW switches keep the channel type; text and media end it', async () => {
+    for (const [permission, column, label] of [
+      ['forum', 'is_forum', 'Forum mode'], ['forum_blog', 'forum_blog', 'Blog mode'],
+      ['forum_blog_pics_only', 'forum_blog_pics_only', 'Comments on pictures only'], ['nsfw', 'is_nsfw', 'NSFW'],
+    ]) {
+      assert.deepEqual(await toggle(permission), [`${label} enabled for this channel`, true]);
+      assert.equal((await saved(channel.id))[column], 1);
+      assert.deepEqual(await toggle(permission), [`${label} disabled for this channel`, false]);
+      assert.equal((await saved(channel.id))[column], 0);
+    }
+    assert.equal((await saved(channel.id)).type_id, 1);
+    for (const [permission, column, label, after] of [
+      ['media', 'media_enabled', 'Media uploads', 0], ['text', 'text_enabled', 'Text chat', 0],
+      ['reactions', 'reactions_enabled', 'Reactions', 0], ['read_only', 'read_only', 'Read-only mode', 1],
+    ]) {
+      await db.prepare('UPDATE channels SET type_id = 1 WHERE id = ?').run(channel.id);
+      assert.deepEqual(await toggle(permission), [`${label} ${after ? 'enabled' : 'disabled'} for this channel`, !!after]);
+      const row = await saved(channel.id);
+      assert.deepEqual([row[column], row.type_id], [after, null], permission);
+      await toggle(permission);
+    }
+    await drain(own);
+    assert.deepEqual((await audits(channel.id)).slice(0, 2).map(({ setting, value }) => [setting, value]), [['forum', true], ['forum', false]]);
+  });
+
+  await t.test('turning the forum on makes messages topics, and turns a calendar off', async () => {
+    await db.prepare('UPDATE channels SET is_calendar = 1 WHERE id = ?').run(channel.id);
+    await toggle('forum');
+    const row = await saved(channel.id);
+    assert.deepEqual([row.is_forum, row.is_calendar], [1, 0]);
+    const posted = packet(peer, 'new-message');
+    own.emit('send-message', { code, content: 'the text', title: 'A topic' });
+    const { message } = await posted;
+    assert.equal(message.title, 'A topic');
+    const open = async () => (await emit(peer, 'get-thread-messages', 'thread-messages', { parentId: message.id }));
+    assert.equal((await open()).blog, false);
+    await toggle('forum_blog');
+    await toggle('forum_blog_pics_only');
+    const blog = await open();
+    assert.deepEqual([blog.blog, blog.blogPicsOnly], [true, true]);
+    assert.match(await emit(peer, 'send-thread-message', 'error-msg', { parentId: message.id, content: 'loose' }), /comments go on a picture/);
+    await toggle('forum_blog');
+    const reply = packet(peer, 'new-thread-message');
+    peer.emit('send-thread-message', { parentId: message.id, content: 'fine now' });
+    assert.equal((await reply).message.content, 'fine now');
+  });
+
+  await t.test('with media off, only admins post a picture poll', async () => {
+    await db.prepare('UPDATE channels SET is_forum = 0 WHERE id = ?').run(channel.id);
+    const poll = { code, question: 'Which?', options: ['One', 'Two'], images: ['/uploads/a.png', '/uploads/b.png'] };
+    await toggle('media');
+    assert.equal(await emit(peer, 'create-poll', 'error-msg', poll), 'Media uploads are disabled in this channel');
+    const heard = packet(peer, 'new-message');
+    admin.emit('create-poll', poll);
+    await heard;
+    await toggle('media');
+  });
+
+  await t.test('two people switching at once each switch it', async () => {
+    const before = (await saved(channel.id)).is_nsfw;
+    const heard = await heardDuring(peer, 'channel-permission-updated', async () => {
+      for (let i = 0; i < 5; i++) for (const client of [admin, own]) client.emit('toggle-channel-permission', { code, permission: 'nsfw' });
+      await Promise.all([admin, own].map(drain));
+      await drain(peer);
+    });
+    assert.deepEqual(heard.map(data => data.enabled), Array.from({ length: 10 }, (_, i) => i % 2 === 0));
+    assert.equal((await saved(channel.id)).is_nsfw, before);
+  });
+
+  await t.test('calendar, private and voice functions', async () => {
+    if (kind === 'postgres') {
+      for (const permission of ['calendar', 'private', 'voice', 'streams', 'music', 'soundboard']) {
+        assert.equal(await refusal(own, permission), 'This channel function is not available on this server yet');
+      }
+      return;
+    }
+    await toggle('forum');
+    await toggle('calendar');
+    let row = await saved(channel.id);
+    assert.deepEqual([row.is_calendar, row.is_forum], [1, 0]);
+    // Whoever is in the call is put out of it.
+    await grant(reader, ['use_voice']);
+    await emit(peer, 'voice-join', 'voice-existing-users', { code });
+    const gone = packet(peer, 'voice-channel-gone');
+    await toggle('voice');
+    assert.deepEqual(await gone, { code });
+    row = await saved(channel.id);
+    assert.deepEqual([row.voice_enabled, row.streams_enabled, row.music_enabled, row.soundboard_enabled], [0, 0, 0, 1]);
+    for (const permission of ['streams', 'music']) assert.match(await refusal(own, permission), /Enable voice first/);
+    await toggle('voice');
+    assert.deepEqual(await toggle('music'), ['Music sharing enabled for this channel', true]);
+
+    // Someone who left still has the room open on a socket.
+    await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channel.id, reader.id);
+    const heard = await heardDuring(peer, 'channel-permission-updated', async () => {
+      await emit(own, 'toggle-channel-permission', 'toast', { code, permission: 'private' });
+      await drain(peer);
+    });
+    assert.deepEqual(heard, []);
+    assert.equal((await saved(channel.id)).is_private, 1);
+  });
+});
+
 onBothServers('admin lists', async (t, server) => {
   const { db, account, connect, channelWith } = server;
   const { grant } = helpers(server);
