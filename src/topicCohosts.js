@@ -11,6 +11,8 @@
  */
 
 const MAX_COHOSTS = 10;
+// Two people had the same post open, and the other one saved first.
+const CHANGED_MEANWHILE = 'Someone else changed this post while you were editing. Your version is back in the window, and saving again replaces theirs.';
 
 function migrateTopicCohosts(db, addColumn) {
   addColumn('messages', 'edited_by', 'INTEGER DEFAULT NULL');
@@ -39,13 +41,15 @@ function setEditor(db, topicId, userId) {
   return db.prepare('UPDATE messages SET edited_by = ? WHERE id = ?').run(userId, topicId);
 }
 
-// Map of topic id to [{ id, name, credited }], in name order.
-function cohostsFor(db, ids) {
+// Map of topic id to [{ id, name, credited }], in name order. Steps
+// (db/transactionSteps.js), like editorsFor().
+function* cohostsFor(db, ids) {
   const out = new Map();
   if (!ids.length) return out;
-  for (const r of db.prepare(`SELECT h.topic_id, h.user_id, h.credited, COALESCE(u.display_name, u.username) AS name
+  const rows = yield db.prepare(`SELECT h.topic_id, h.user_id, h.credited, COALESCE(u.display_name, u.username) AS name
     FROM topic_cohosts h JOIN users u ON u.id = h.user_id
-    WHERE h.topic_id IN (${ids.map(() => '?').join(',')}) ORDER BY name COLLATE NOCASE, u.id`).all(...ids)) {
+    WHERE h.topic_id IN (${ids.map(() => '?').join(',')}) ORDER BY LOWER(COALESCE(u.display_name, u.username)), u.id`).all(...ids);
+  for (const r of rows) {
     if (!out.has(r.topic_id)) out.set(r.topic_id, []);
     out.get(r.topic_id).push({ id: r.user_id, name: r.name, credited: !!r.credited });
   }
@@ -62,11 +66,12 @@ function visibleTo(list, authorId, viewer) {
 // Map of topic id to the name of whoever edited it last. The author's own
 // edits are left out: the post already shows the name they posted under,
 // which may be a persona.
-function editorsFor(db, ids) {
+function* editorsFor(db, ids) {
   if (!ids.length) return new Map();
-  return new Map(db.prepare(`SELECT m.id, COALESCE(u.display_name, u.username) AS name
+  const rows = yield db.prepare(`SELECT m.id, COALESCE(u.display_name, u.username) AS name
     FROM messages m JOIN users u ON u.id = m.edited_by
-    WHERE m.id IN (${ids.map(() => '?').join(',')}) AND m.edited_by IS NOT m.user_id`).all(...ids).map(r => [r.id, r.name]));
+    WHERE m.id IN (${ids.map(() => '?').join(',')}) AND m.edited_by IS DISTINCT FROM m.user_id`).all(...ids);
+  return new Map(rows.map(r => [r.id, r.name]));
 }
 
-module.exports = { MAX_COHOSTS, migrateTopicCohosts, isCohost, creditCohost, setEditor, cohostsFor, visibleTo, editorsFor };
+module.exports = { MAX_COHOSTS, CHANGED_MEANWHILE, migrateTopicCohosts, isCohost, creditCohost, setEditor, cohostsFor, visibleTo, editorsFor };

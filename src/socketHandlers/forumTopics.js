@@ -17,7 +17,7 @@ const { messageChannel, messageChannelMember, messageAuthor } = require('../db/m
 const { topicForMeta, setTopicMeta } = require('../db/forums');
 const { isCohost, creditCohost } = require('../topicCohosts');
 const createPermissions = require('./asyncPermissions');
-const { tellRoom } = require('./topicCohosts');
+const { cohostNews } = require('./topicCohosts');
 
 module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const { io, db } = ctx;
@@ -73,13 +73,14 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
         nsfw, nsfwBy: nsfw ? user.id : null });
       const changed = title !== (topic.title || null) || JSON.stringify(tags) !== (topic.tags || '[]');
       if (cohost && changed) yield creditCohost(tx, topic.id, user.id);
+      const tellCohosts = cohost && changed ? yield* cohostNews(ctx, tx, channel, topic) : null;
       const author = !mine && topic.user_id != null ? yield messageAuthor(tx, topic.user_id) : null;
       return () => {
         const update = { title, tags, closed: !!row.closed };
         // Sent only when set, as in history.
         const locked = closedByModerator({ ...row, user_id: topic.user_id }) ? { closedByMod: true } : {};
         io.to(`channel:${channel.code}`).emit('topic-updated', { channelCode: channel.code, messageId: topic.id, ...update, ...locked, nsfw: !!row.nsfw });
-        if (cohost && changed && db.kind !== 'postgres') tellRoom(io, db, channel.code, topic);
+        tellCohosts?.();
         if (!mine) {
           return ctx.logAudit?.({ actor: user, action: 'topic_edit', target_type: 'message', target_id: topic.id,
             target_name: author?.name || null, details: { channel: channel.name, ...update } });

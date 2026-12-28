@@ -9,8 +9,7 @@ const assert = require('node:assert/strict');
 const { onBothServers, packet, emit } = require('./bothServers');
 
 onBothServers('co-hosted forum posts', async (t, server) => {
-  const { kind, db, account, channelWith, drain } = server;
-  if (kind === 'postgres') return t.skip('picking co-hosts is not in the PostgreSQL preview');
+  const { db, account, channelWith, drain } = server;
   const admin = await account('Boss', { isAdmin: true });
   const author = await account('Author');
   const helper = await account('Helper');
@@ -32,6 +31,9 @@ onBothServers('co-hosted forum posts', async (t, server) => {
     assert.match((await ask(co, 'set-topic-cohosts', { messageId: id, userIds: [helper.id] })).error, /Only the author/);
     assert.match((await ask(writer, 'set-topic-cohosts', { messageId: id, userIds: [outsider.id] })).error, /member of this channel/);
     assert.match((await ask(writer, 'set-topic-cohosts', { messageId: id, userIds: 'all' })).error, /up to 10/);
+    await db.prepare('INSERT INTO bans (user_id, banned_by) VALUES (?, ?)').run(reader.id, admin.id);
+    assert.match((await ask(writer, 'set-topic-cohosts', { messageId: id, userIds: [reader.id] })).error, /member of this channel/);
+    await db.prepare('DELETE FROM bans WHERE user_id = ?').run(reader.id);
     assert.equal((await seen(writer)).cohosts, undefined);
     assert.match(await emit(co, 'edit-message', 'error-msg', { messageId: id, channelCode: code, content: 'mine' }), /only edit your own/);
   });
@@ -59,6 +61,14 @@ onBothServers('co-hosted forum posts', async (t, server) => {
     assert.deepEqual([(await updated).title, (await seen(other)).tags], ['Leek soup', ['food']]);
   });
 
+  await t.test('a co-host\'s edits are recorded, with the post\'s author', async () => {
+    await drain(co);
+    const rows = await db.prepare("SELECT actor_id, target_name FROM audit_log WHERE action = 'topic_edit' AND target_id = ?").all(id);
+    assert.deepEqual(rows.map(row => [row.actor_id, row.target_name]), [[helper.id, 'Author'], [helper.id, 'Author']]);
+    const stored = await db.prepare('SELECT edited_by FROM messages WHERE id = ?').get(id);
+    assert.equal(stored.edited_by, helper.id);
+  });
+
   await t.test('closing, the NSFW mark and deleting stay with the author', async () => {
     const no = (event, data) => emit(co, event, 'error-msg', { messageId: id, ...data });
     assert.match(await no('set-topic-meta', { title: 'Leek soup', tags: ['food'], closed: true }), /close or reopen/);
@@ -82,7 +92,9 @@ onBothServers('co-hosted forum posts', async (t, server) => {
 
   await t.test('only the post itself, and only while they can see the forum', async () => {
     const reply = await db.prepare("INSERT INTO messages (channel_id, user_id, content, thread_id) VALUES (?, ?, 'reply', ?) RETURNING id").get(channel.id, author.id, id);
-    assert.match(await emit(co, 'edit-message', 'error-msg', { messageId: reply.id, channelCode: code, content: 'x' }), /only edit your own/);
+    co.emit('edit-message', { messageId: reply.id, channelCode: code, content: 'x' });
+    await drain(co);
+    assert.equal((await db.prepare('SELECT content FROM messages WHERE id = ?').get(reply.id)).content, 'reply');
     await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(channel.id, helper.id);
     save(co, 'from outside');
     co.emit('set-topic-meta', { messageId: id, title: 'from outside' });

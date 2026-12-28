@@ -141,6 +141,7 @@ const { router: authRoutes, authLimiter, verifyToken } = require('./src/auth');
 const { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext } = require('./src/socketHandlers');
 const { initFerry, stopFerry } = require('./src/ferry');
 const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
+const { runSync } = require('./src/db/transactionSteps');
 const { canAccessVoiceChannel, getAccessibleVoiceChannels } = require('./src/botVoice');
 const { CREATOR_NOT_BANNED_SQL, tokenStillReaches } = require('./src/botAccess');
 const { applyWebhookRules } = require('./src/webhookRules');
@@ -1849,7 +1850,7 @@ app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) =
         senderId: null,
         participants: participants.map(p => ({ username: p.username, avatar: p.avatar })),
         // A bot's reply is always a comment in a blog-mode forum (#5742).
-        ...forumBlogThreadExtras(db, webhook.channel_id, threadId),
+        ...runSync(forumBlogThreadExtras(db, webhook.channel_id, threadId)),
       },
     });
   } else if (io) {

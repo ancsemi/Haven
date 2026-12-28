@@ -1,8 +1,7 @@
 'use strict';
 
-// A forum topic's title and tags, as send-message and set-topic-meta in
-// socketHandlers/messages.js read them. Used by the PostgreSQL preview
-// (postgresPosting.js and postgresForum.js).
+// A forum topic's title and tags, as send-message and set-topic-meta read
+// them.
 
 const { sanitizeText } = require('./socketHandlers/helpers');
 

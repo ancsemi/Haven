@@ -31,30 +31,4 @@ function migrateForumVotes(db, addColumn) {
   `);
 }
 
-// Map of message id to { likes, dislikes, mine } for a page of topics, where
-// mine is this reader's own vote (1, -1 or 0).
-function votesFor(db, userId, ids) {
-  const out = new Map();
-  if (!ids.length) return out;
-  const ph = ids.map(() => '?').join(',');
-  for (const r of db.prepare(`SELECT message_id, SUM(value = 1) AS likes, SUM(value = -1) AS dislikes
-    FROM forum_votes WHERE message_id IN (${ph}) GROUP BY message_id`).all(...ids)) {
-    out.set(r.message_id, { likes: r.likes, dislikes: r.dislikes, mine: 0 });
-  }
-  for (const r of db.prepare(`SELECT message_id, value FROM forum_votes WHERE user_id = ? AND message_id IN (${ph})`).all(userId, ...ids)) {
-    const v = out.get(r.message_id);
-    if (v) v.mine = r.value;
-  }
-  return out;
-}
-
-// The same for the pieces of a blog post (#5784), as a plain object keyed by
-// message id, with every piece present even before anyone votes.
-function pieceVotesFor(db, userId, ids) {
-  const found = votesFor(db, userId, ids);
-  const out = {};
-  for (const id of ids) out[id] = found.get(id) || { likes: 0, dislikes: 0, mine: 0 };
-  return out;
-}
-
-module.exports = { MODES, MODE_NAMES, migrateForumVotes, votesFor, pieceVotesFor };
+module.exports = { MODES, MODE_NAMES, migrateForumVotes };

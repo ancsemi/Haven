@@ -24,6 +24,9 @@
  * the answer; the client never decides it.
  */
 
+const { blogSettings, isBlogPart, messagePlace, blogCommentCounts } = require('./db/forums');
+const { runSync } = require('./db/transactionSteps');
+
 function migrateForumBlog(addColumn) {
   addColumn('channels', 'forum_blog', 'INTEGER DEFAULT 0');
   // Comments on pictures only (#5765): no general Comments section, so a
@@ -33,38 +36,31 @@ function migrateForumBlog(addColumn) {
   addColumn('messages', 'blog_comment', 'INTEGER DEFAULT 0');
 }
 
-// t is the reply, p the topic. True for a part of the post, and never NULL
-// (IS rather than =), so NOT of it is exactly the comments.
-const PART_SQL = '(p.user_id IS NOT NULL AND t.user_id IS p.user_id AND COALESCE(t.is_webhook, 0) = 0 AND COALESCE(t.blog_comment, 0) = 0)';
-
-// Is blog mode on for the forum this channel id names?
-function blogOn(db, channelId) {
-  const row = db.prepare('SELECT is_forum, is_dm, forum_blog FROM channels WHERE id = ?').get(channelId);
-  return !!(row && row.is_forum && !row.is_dm && Number(row.forum_blog) === 1);
+// Both switches of the channel this id names, as steps for either backend:
+// is blog mode on, and are comments for pictures only?
+function* blogMode(db, channelId) {
+  const row = yield blogSettings(db, channelId);
+  const on = !!(row && row.is_forum && !row.is_dm && Number(row.forum_blog) === 1);
+  return { on, picsOnly: on && Number(row.forum_blog_pics_only) === 1 };
 }
 
-// Is "comments on pictures only" on for this blog forum?
-function picsOnly(db, channelId) {
-  if (!blogOn(db, channelId)) return false;
-  const row = db.prepare('SELECT forum_blog_pics_only FROM channels WHERE id = ?').get(channelId);
-  return !!(row && Number(row.forum_blog_pics_only) === 1);
+// SQLite only, for moving and merging messages.
+function blogOn(db, channelId) {
+  return runSync(blogMode(db, channelId)).on;
 }
 
 // With comments on pictures only, a reply from anyone but the author has to
 // answer a piece of the post (the opening post or one of the author's
 // additions), or a comment that is itself on a piece. The author's own
-// replies are more of the post and always go through.
-function commentAllowed(db, { channelId, parentId, userId, replyTo }) {
-  if (!picsOnly(db, channelId)) return true;
-  const parent = db.prepare('SELECT user_id FROM messages WHERE id = ?').get(parentId);
-  if (parent && parent.user_id != null && parent.user_id === userId) return true;
+// replies are more of the post and always go through. parent is the topic,
+// and replyTo already checked to be it or a reply in it.
+function* commentAllowed(db, parent, { userId, replyTo }) {
+  if (parent.user_id != null && parent.user_id === userId) return true;
   if (!replyTo) return false;
-  if (replyTo === parentId) return true;
-  const target = db.prepare('SELECT thread_id, reply_to FROM messages WHERE id = ?').get(replyTo);
-  if (!target || target.thread_id !== parentId) return false;
-  if (isPart(db, replyTo)) return true;
-  const onPiece = target.reply_to === parentId || (target.reply_to && isPart(db, target.reply_to));
-  return !!onPiece;
+  if (replyTo === parent.id || (yield isBlogPart(db, replyTo))) return true;
+  const target = yield messagePlace(db, replyTo);
+  if (!target?.reply_to) return false;
+  return target.reply_to === parent.id || !!(yield isBlogPart(db, target.reply_to));
 }
 
 // Whether a reply the topic's author is sending is a comment (1) rather than
@@ -73,43 +69,18 @@ function commentAllowed(db, { channelId, parentId, userId, replyTo }) {
 // in the topic's open comments (asComment): some clients point every reply
 // at the topic, and those are additions to the post. Worked out with blog
 // mode off too, so turning it on later sorts earlier answers the same way.
-function authorComment(db, { parentId, userId, replyTo, asComment }) {
-  if (!replyTo) return 0;
-  const parent = db.prepare('SELECT user_id FROM messages WHERE id = ?').get(parentId);
-  if (!parent || parent.user_id == null || parent.user_id !== userId) return 0;
-  if (replyTo === parentId) return asComment === true ? 1 : 0;
-  const target = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(replyTo);
-  return target && target.thread_id === parentId ? 1 : 0;
-}
-
-// The ids in one topic's thread that are part of the post.
-function partIdsOf(db, parentId) {
-  return new Set(db.prepare(`SELECT t.id FROM messages t JOIN messages p ON p.id = t.thread_id
-    WHERE t.thread_id = ? AND ${PART_SQL}`).all(parentId).map(r => r.id));
-}
-
-function isPart(db, messageId) {
-  return !!db.prepare(`SELECT 1 FROM messages t JOIN messages p ON p.id = t.thread_id
-    WHERE t.id = ? AND ${PART_SQL}`).get(messageId);
-}
-
-// Map of topic id to its number of comments, for a page of topics.
-function commentCounts(db, ids) {
-  const out = new Map();
-  if (!ids.length) return out;
-  const ph = ids.map(() => '?').join(',');
-  for (const r of db.prepare(`SELECT t.thread_id, COUNT(*) AS n FROM messages t JOIN messages p ON p.id = t.thread_id
-    WHERE t.thread_id IN (${ph}) AND NOT ${PART_SQL} GROUP BY t.thread_id`).all(...ids)) {
-    out.set(r.thread_id, r.n);
-  }
-  return out;
+// parent and replyTo as in commentAllowed().
+function authorComment(parent, { userId, replyTo, asComment }) {
+  if (!replyTo || parent.user_id == null || parent.user_id !== userId) return 0;
+  return replyTo !== parent.id || asComment === true ? 1 : 0;
 }
 
 // Extra fields for a 'thread-updated' broadcast: the comment count when the
 // topic's forum is in blog mode, nothing otherwise.
-function threadExtras(db, channelId, parentId) {
-  if (!blogOn(db, channelId)) return {};
-  return { comments: commentCounts(db, [parentId]).get(parentId) || 0 };
+function* threadExtras(db, channelId, parentId) {
+  if (!(yield* blogMode(db, channelId)).on) return {};
+  const [row] = yield blogCommentCounts(db, [parentId]);
+  return { comments: row ? row.n : 0 };
 }
 
-module.exports = { migrateForumBlog, blogOn, picsOnly, commentAllowed, authorComment, partIdsOf, isPart, commentCounts, threadExtras };
+module.exports = { migrateForumBlog, blogMode, blogOn, commentAllowed, authorComment, threadExtras };
