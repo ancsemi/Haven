@@ -2,12 +2,10 @@
 
 const storage = require('../storage');
 const { releasableUploads } = require('./helpers');
+const { UPLOAD_PATH_RE, UPLOAD_PATH_EXACT_RE, sealedPaths } = require('../messageFiles');
 const group = require('../db/groupDms');
 const { clearChannelRuntimeState } = require('../channelRotation');
 const { protectedCount, countKept, CONVERSATION_REFUSAL } = require('../protectedMessages');
-
-const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
-const UPLOAD_PATH_EXACT_RE = /^\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)$/;
 
 // Run under the channel lock, including the last-member check at the caller.
 // Return the files to check after commit. A protected conversation stays put.
@@ -20,11 +18,13 @@ function* purgeDm(tx, channelId, attachments, actorId, extraOwners = [], everyon
   if (kept) return null;
   const filenames = new Set();
   try {
-    const rows = yield tx.prepare('SELECT content FROM messages WHERE channel_id = ?').all(channelId);
+    const rows = yield tx.prepare('SELECT content, e2e_files FROM messages WHERE channel_id = ?').all(channelId);
     for (const row of rows) {
       for (const match of (row.content || '').matchAll(UPLOAD_PATH_RE)) {
         if (storage.isSafeUploadRelPath(match[1])) filenames.add(match[1]);
       }
+      // SQLite notes these for its sweep as the messages go (database.js).
+      if (tx.kind === 'postgres') for (const rel of sealedPaths(row.e2e_files)) filenames.add(rel);
     }
   } catch (err) {
     console.warn('delete-dm attachment scan failed:', err.message);

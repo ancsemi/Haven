@@ -141,14 +141,28 @@ onBothServers('sounds: upload, replace, rename and delete', async (t, server) =>
 });
 
 onBothServers('two people giving two sounds the same name', async (t, server) => {
-  const { db, account, call, sound, list } = setup(server);
+  const { db, kind, account, call, sound, list } = setup(server);
   const host = await account('host', { isAdmin: true });
   await sound(host, 'One');
   await sound(host, 'Two');
   const answers = await Promise.all(['One', 'Two'].map(from => call('PATCH', '/api/sounds/' + from, host, { json: { newName: 'Same' } })));
   assert.deepEqual(answers.map(a => a.status).sort(), [200, 409]);
   assert.equal((await list('sounds', host)).filter(s => s.name === 'Same').length, 1);
-  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'sound_rename'").get()).n, 1);
+  assert.equal(Number((await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'sound_rename'").get()).n), 1);
+  if (kind !== 'postgres') return;
+  // The name is taken after the rename looked, by an upload not yet committed.
+  await sound(host, 'Three');
+  let answer;
+  await db.withTransaction(async tx => {
+    await tx.prepare("INSERT INTO custom_sounds (name, filename) VALUES ('Late', 'late.wav')").run();
+    answer = call('PATCH', '/api/sounds/Three', host, { json: { newName: 'Late' } });
+    for (let i = 0; i < 100; i++) {
+      if (await db.prepare("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE custom_sounds SET name%'").get()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('the rename never waited');
+  });
+  assert.deepEqual(await answer, { status: 409, error: 'Name already taken' });
 });
 
 onBothServers('emojis: one, many, replace and delete', async (t, server) => {
