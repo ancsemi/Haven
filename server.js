@@ -1615,7 +1615,7 @@ app.get('/api/games', (req, res) => {
 
 // ── Game leaderboards ──
 require('./src/routes/highScores')({
-  app, verifyToken, verifyAdminFromDb,
+  app, verifyToken, userHasPermission,
   getDb: () => require('./src/database').getDb(),
   getIo: () => io,
   getLogAudit: () => socketRuntime?.logAudit,

@@ -74,6 +74,7 @@ test('bot and webhook hardening', async t => {
     fs.writeFileSync(path.join(process.env.HAVEN_DATA_DIR, 'fixture.json'), JSON.stringify({
       target,
       memberToken: jwt.sign({ id: member, username: 'member', pwv: 1 }, process.env.JWT_SECRET),
+      outcastToken: jwt.sign({ id: outcast, username: 'outcast', pwv: 1 }, process.env.JWT_SECRET),
     }));
     db.close();
   `], { cwd: root, env, encoding: 'utf8' });
@@ -152,7 +153,7 @@ test('bot and webhook hardening', async t => {
   assert.ok(db.prepare('SELECT 1 FROM messages WHERE id = ?').get(bId));
 
   // High scores: a number from the page is worth nothing, a round is scored
-  // by the server, and only an admin can remove an entry.
+  // by the server, and removing an entry takes Manage Server.
   const scores = (method, where, body, token = fixture.memberToken) => fetch(`${base}/api/high-scores${where}`, {
     method,
     headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
@@ -169,6 +170,17 @@ test('bot and webhook hardening', async t => {
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM high_scores WHERE score > 0").get().n, 0);
   assert.equal((await scores('DELETE', '/flappy/1')).status, 403);
   assert.equal((await (await scores('GET', '/flappy')).json()).canRemove, false);
+  const ids = db.prepare('SELECT username, id FROM users').all().reduce((all, u) => ({ ...all, [u.username]: u.id }), {});
+  db.prepare("INSERT INTO high_scores (user_id, game, score) VALUES (?, 'flappy', 500)").run(ids.target);
+  const role = db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Manager', 60, 'server')").run().lastInsertRowid;
+  db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'manage_server', 1)").run(role);
+  for (const id of [ids.member, ids.outcast]) db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)').run(id, role);
+  assert.equal((await scores('DELETE', `/flappy/${ids.target}`, null, fixture.outcastToken)).status, 401, 'not while banned');
+  const board = await (await scores('GET', '/flappy')).json();
+  assert.equal(board.canRemove, true);
+  assert.ok(board.leaderboard.some(s => s.user_id === ids.target));
+  assert.equal((await scores('DELETE', `/flappy/${ids.target}`)).status, 200);
+  assert.equal(db.prepare('SELECT 1 FROM high_scores WHERE user_id = ?').get(ids.target), undefined);
 
   // Invite links redirect the same way whether or not the code exists.
   const invite = await fetch(`${base}/invite/nosuchcode`, { redirect: 'manual' });
