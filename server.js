@@ -3067,10 +3067,10 @@ ${row('Admin:', process.env.ADMIN_USERNAME || 'admin')}
 // Storage has to answer before anything is served. One that cannot be used
 // stops the server here instead of leaving it up with no media; the explicit
 // exit matters, because the rejection handler above keeps the process alive.
-(postgresPreview ? storage.ping() : storage.prepare(db)).then(() => {
+storage.prepare(db).then(() => {
   seedStarterStickers();   // catches and logs its own errors
   server.listen(PORT, HOST, onListening);
-  if (!postgresPreview) storage.keepIndexed(db);
+  storage.keepIndexed(db);
 }, (err) => {
   console.error(`\n❌ Haven could not start: ${err.message}`);
   logCrash('Storage unavailable (exiting)', err);

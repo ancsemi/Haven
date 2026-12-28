@@ -9,6 +9,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { setTimeout: wait } = require('node:timers/promises');
 const AdmZip = require('adm-zip');
 const bcrypt = require('bcryptjs');
 const { onBothServers, emit } = require('./bothServers');
@@ -49,6 +50,8 @@ async function setup(server) {
 function databaseText(zip) {
   return Buffer.concat(zip.getEntries().filter(e => e.entryName === 'haven.db' || e.entryName.startsWith('postgres/')).map(e => e.getData())).toString('latin1');
 }
+// Text a line-by-line format could trip over.
+const ODD_NAME = 'Änn "😀" \\ \t tab \r\u2028\u2029 end';
 const count = async (db, sql, ...args) => (await db.prepare(`SELECT COUNT(*) AS n FROM ${sql}`).get(...args)).n;
 
 onBothServers('who may make and restore a backup', async (t, server) => {
@@ -84,9 +87,9 @@ onBothServers('who may make and restore a backup', async (t, server) => {
 onBothServers('a full backup puts the server back as it was', async (t, server) => {
   const { db, kind, data, boss, account, channelWith, connect, backup, restore, uploads, put, names, restarted, reopen } = await setup(server);
   const [ann, ben] = [await account('ann'), await account('ben')];
-  await db.prepare("UPDATE users SET totp_secret = 'JBSWY3DPEHPK3PXP', totp_enabled = 1, temp_password_hash = 'TEMPHASH', must_change_password = 1, display_name = ? WHERE id = ?").run('Änn "😀" \\ \t tab', ann.id);
+  await db.prepare("UPDATE users SET totp_secret = 'JBSWY3DPEHPK3PXP', totp_enabled = 1, temp_password_hash = 'TEMPHASH', must_change_password = 1, display_name = ? WHERE id = ?").run(ODD_NAME, ann.id);
   await db.prepare("INSERT INTO totp_backup_codes (user_id, code_hash) VALUES (?, 'CODEHASH')").run(ann.id);
-  const { channel, clients: [a] } = await channelWith([ann, ben], 'general', 'dddd0001', { topic: 'line one\nline two' });
+  const { channel, clients: [a, b] } = await channelWith([ann, ben], 'general', 'dddd0001', { topic: 'line one\nline two' });
   const { channel: dm } = await channelWith([ann, ben], 'dm', 'dddd0002', { is_dm: 1 });
   const first = (await emit(a, 'send-message', 'new-message', { code: channel.code, content: 'before the backup' })).message;
   const reply = (await emit(a, 'send-message', 'new-message', { code: channel.code, content: 'an answer', replyTo: first.id })).message;
@@ -117,8 +120,27 @@ onBothServers('a full backup puts the server back as it was', async (t, server) 
   await account('late');
   put('late.txt', 'late');
   fs.rmSync(path.join(uploads, 'kept.txt'));
+  // As if restored on another server, which never had as many accounts.
+  if (kind === 'postgres') await db.prepare("SELECT setval(pg_get_serial_sequence('users', 'id'), 1)").get();
+  // Someone keeps writing until the server stops. None of it may end up in
+  // the restored database.
+  const chatter = setInterval(() => a.emit('send-message', { code: channel.code, content: 'during the restore' }), 20);
+  a.on('disconnect', () => clearInterval(chatter));
+  t.after(() => clearInterval(chatter));
+  // A write that has to wait for the restore fails. It does not go through
+  // afterwards.
+  let waited;
+  const waiting = kind === 'postgres' && (async () => {
+    const write = db.prepare("INSERT INTO server_settings (key, value) VALUES ('waited', '1') ON CONFLICT(key) DO UPDATE SET value = '1'");
+    try { for (;;) await write.run(); } catch (err) { waited = err.code; }
+  })();
   const done = await restore(zip);
   assert.deepEqual([done.status, done.ok], [200, true], JSON.stringify(done));
+  for (let i = 0; i < 3; i++) b.emit('send-message', { code: channel.code, content: 'after the restore' });
+  if (waiting) {
+    await Promise.race([waiting, wait(1000)]);
+    assert.equal(waited, '57014', 'the waiting write was ended');
+  }
   await restarted();
 
   const now = reopen();
@@ -127,8 +149,9 @@ onBothServers('a full backup puts the server back as it was', async (t, server) 
   assert.deepEqual(await read('SELECT name, topic FROM channels WHERE id = ?', channel.id), [{ name: 'general', topic: 'line one\nline two' }]);
   assert.equal(await count(now, "users WHERE username = 'late'"), 0);
   assert.deepEqual(await read('SELECT display_name, totp_secret, totp_enabled, temp_password_hash, must_change_password FROM users WHERE id = ?', ann.id),
-    [{ display_name: 'Änn "😀" \\ \t tab', totp_secret: null, totp_enabled: 0, temp_password_hash: null, must_change_password: 0 }]);
+    [{ display_name: ODD_NAME, totp_secret: null, totp_enabled: 0, temp_password_hash: null, must_change_password: 0 }]);
   assert.equal(await count(now, 'totp_backup_codes'), 0);
+  assert.equal(await count(now, "server_settings WHERE key = 'waited'"), 0);
   assert.deepEqual([await count(now, 'reactions'), await count(now, 'pinned_messages')], [1, 1]);
   assert.equal(fs.readFileSync(path.join(uploads, 'kept.txt'), 'utf8'), 'kept');
   assert.ok(!fs.existsSync(path.join(uploads, 'late.txt')));
@@ -143,10 +166,13 @@ onBothServers('a full backup puts the server back as it was', async (t, server) 
   const [audit] = await read("SELECT actor_username, details FROM audit_log WHERE action = 'backup_restore'");
   assert.deepEqual([audit.actor_username, JSON.parse(audit.details)], ['boss', { backupMadeAt: manifest.exportedAt }]);
   assert.equal(await count(now, "server_settings WHERE key = 'media_restore_pending'"), 0);
+  // The index is built once the server is up.
+  for (let i = 0; i < 50 && !await count(now, "server_settings WHERE key = 'media_index_built'"); i++) await wait(100);
   assert.equal(await count(now, "media_objects WHERE rel_path = 'kept.txt' AND state = 'live'"), 1, 'the media index lists the restored files');
   assert.equal(await count(now, "media_objects WHERE rel_path = 'late.txt' AND state = 'live'"), 0);
 
   // The server carries on from there: new ids, old logins, protected messages.
+  assert.ok((await account('newcomer')).id > ben.id);
   const socket = await connect(ann.token);
   await emit(socket, 'enter-channel', 'online-users', { code: channel.code });
   const next = (await emit(socket, 'send-message', 'new-message', { code: channel.code, content: 'carrying on' })).message;
@@ -164,18 +190,20 @@ onBothServers('a backup without direct messages', async (t, server) => {
   const { channel: dm } = await channelWith([ann, ben], 'dm', 'dddd0004', { is_dm: 1 });
   const { id: secret } = await db.prepare("INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, 'DMSECRET') RETURNING id").get(dm.id, ann.id);
   await db.prepare("INSERT INTO messages (channel_id, user_id, content, thread_id) VALUES (?, ?, 'DMTHREAD', ?)").run(dm.id, ben.id, secret);
+  await db.prepare("INSERT INTO messages (channel_id, user_id, content, thread_id) VALUES (?, ?, 'DMSTRAY', ?)").run(channel.id, ben.id, secret);
   await db.prepare("INSERT INTO messages (channel_id, user_id, content, is_archived) VALUES (?, ?, 'DMKEPT', 1)").run(dm.id, ben.id);
   await db.prepare("INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, 'DMSMILE')").run(secret, ben.id);
-  await db.prepare("INSERT INTO messages (channel_id, user_id, content) VALUES (?, ?, 'in the open')").run(channel.id, ann.id);
+  await db.prepare("INSERT INTO messages (channel_id, user_id, content, reply_to) VALUES (?, ?, 'in the open', ?)").run(channel.id, ann.id, secret);
+  await db.prepare("INSERT INTO dm_group_keys (channel_id, epoch, recipient_id, wrapped_key, wrapped_by) VALUES (?, 1, ?, 'DMKEY', ?)").run(dm.id, ann.id, ben.id);
   const zip = await backup('channels,users,settings,messages');
   assert.ok(!names(zip).some(name => name.startsWith('uploads/')));
   const text = databaseText(zip);
-  for (const secret of ['DMSECRET', 'DMTHREAD', 'DMKEPT', 'DMSMILE', 'dddd0004']) assert.ok(!text.includes(secret), secret);
+  for (const secret of ['DMSECRET', 'DMTHREAD', 'DMSTRAY', 'DMKEPT', 'DMSMILE', 'DMKEY', 'dddd0004']) assert.ok(!text.includes(secret), secret);
   assert.ok(!zip.readAsText('structure.json').includes('dddd0004'));
   assert.equal((await restore(zip)).status, 200);
   await restarted();
   const now = reopen();
-  assert.deepEqual(await now.prepare('SELECT content FROM messages').all(), [{ content: 'in the open' }]);
+  assert.deepEqual(await now.prepare('SELECT content, reply_to FROM messages').all(), [{ content: 'in the open', reply_to: null }]);
   assert.deepEqual([await count(now, 'channels WHERE is_dm = 1'), await count(now, 'channel_members WHERE channel_id = ?', dm.id), await count(now, 'reactions')], [0, 0, 0]);
 });
 

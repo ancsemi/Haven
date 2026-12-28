@@ -24,7 +24,7 @@ function hasLocalPassword(user) {
 // Null when the admin passed, or the reason they did not.
 async function checkAdminReauth(db, userId, { password, code, ip } = {}) {
   const auth = require('./auth');
-  const user = db.prepare('SELECT id, username, password_hash, totp_enabled, totp_secret FROM users WHERE id = ?').get(userId);
+  const user = await db.prepare('SELECT id, username, password_hash, totp_enabled, totp_secret FROM users WHERE id = ?').get(userId);
   if (!user) return 'Account not found';
   // An SSO account has no password here and cannot turn on two-factor, so
   // there would be nothing to ask for and a stolen session would be enough.
