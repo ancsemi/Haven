@@ -33,6 +33,7 @@ const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
         ownDeleteOverride, deleteMessage, deletePin } = require('../db/messageManagement');
 const { takeSilent } = require('../silentMessages');
 const botComponents = require('../botComponents');
+const { showBots } = require('../botMessages');
 const { botIds } = require('../botAccounts');
 const { parseSlash } = require('../slashParse');
 const { tagAccess } = require('../uploadTagRoles');
@@ -305,7 +306,6 @@ module.exports = function register(socket, ctx) {
     let pinnedSet = null;
     let highlightMap = new Map();
     let quoteMap = new Map();
-    let botPartsMap = new Map();
     let botAuthors = new Set();
     if (msgIds.length > 0) {
       const ph = msgIds.map(() => '?').join(',');
@@ -325,7 +325,6 @@ module.exports = function register(socket, ctx) {
       );
       highlightMap = highlights.lookup(db, msgIds);
       quoteMap = quotes.lookup(db, msgIds);
-      botPartsMap = botComponents.lookup(db, msgIds);
       botAuthors = botIds(db, messages.map(m => m.user_id));
 
       db.prepare(`SELECT message_id, title, data FROM role_menus WHERE message_id IN (${ph})`).all(...msgIds)
@@ -350,20 +349,6 @@ module.exports = function register(socket, ctx) {
         if (!attachmentTagMap.has(r.message_id)) attachmentTagMap.set(r.message_id, []);
         const arr = attachmentTagMap.get(r.message_id);
         if (!arr.includes(r.name)) arr.push(r.name);
-      });
-    }
-
-    const webhookAvatarMap = new Map();
-    const webhookNamesNeedingAvatar = [...new Set(
-      messages.filter(m => m.is_webhook && !m.webhook_avatar && m.webhook_username)
-        .map(m => m.webhook_username)
-    )];
-    if (webhookNamesNeedingAvatar.length > 0) {
-      const ph = webhookNamesNeedingAvatar.map(() => '?').join(',');
-      db.prepare(
-        `SELECT name, avatar_url FROM webhooks WHERE channel_id = ? AND name IN (${ph}) AND avatar_url IS NOT NULL`
-      ).all(channel.id, ...webhookNamesNeedingAvatar).forEach(w => {
-        webhookAvatarMap.set(w.name, w.avatar_url);
       });
     }
 
@@ -404,7 +389,6 @@ module.exports = function register(socket, ctx) {
       if (m.type === 'missed_call') obj.system = true;
       if (highlightMap.has(m.id)) obj.highlight = highlightMap.get(m.id);
       if (quoteMap.has(m.id)) obj.quoteOf = quoteMap.get(m.id);
-      if (botPartsMap.has(m.id)) Object.assign(obj, botPartsMap.get(m.id));
       if (botAuthors.has(m.user_id)) obj.bot = true;
       obj.thread = threadMap.get(m.id) || null;
       if (threadNew && obj.thread && threadNew.has(m.id)) obj.thread = { ...obj.thread, newCount: threadNew.get(m.id) };
@@ -419,18 +403,6 @@ module.exports = function register(socket, ctx) {
           obj.poll.votes = pollVotesView(obj.poll, votes, socket.user.id);
           obj.poll.totalVotes = votes.length;
         } catch (e) { /* invalid poll_data: send the message without its poll rather than drop it */ }
-      }
-      if (m.is_webhook) {
-        obj.is_webhook = true;
-        obj.username = `[BOT] ${m.webhook_username || 'Bot'}`;
-        obj.avatar_shape = 'square';
-        obj.avatar = m.webhook_avatar || webhookAvatarMap.get(m.webhook_username) || null;
-        obj.border = null; obj.borderTransform = null; obj.animateProfile = 'trigger'; // bot identity, not the user's frame
-      }
-      if (m.imported_from) {
-        obj.imported_from = m.imported_from;
-        obj.username = m.webhook_username || 'Unknown';
-        obj.border = null; obj.borderTransform = null; obj.animateProfile = 'trigger';
       }
       // ── Persona override (#86, #5349) ──
       // Persona display always wins over the real user's avatar/name
@@ -449,6 +421,7 @@ module.exports = function register(socket, ctx) {
       }
       return obj;
     });
+    runSync(showBots(db, channel.id, enriched));
     if (channel.is_forum) runSync(decorateTopics(db, channel, socket.user, enriched));
 
     // Include the user's last-read position so the client can show a

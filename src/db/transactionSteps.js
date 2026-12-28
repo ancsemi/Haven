@@ -23,6 +23,12 @@ async function runAsync(steps) {
   return step.value;
 }
 
+// Steps outside a transaction: the answer at once on SQLite, a promise on
+// PostgreSQL. Steps can yield either, so one of these can call another.
+function run(db, steps) {
+  return (db.kind === 'postgres' ? runAsync : runSync)(steps);
+}
+
 function transactionSteps(db, work, { readOnly = false } = {}) {
   if (db.kind !== 'postgres') return db.transaction(() => runSync(work(db)))();
   return db.withTransaction(async tx => {
@@ -71,4 +77,4 @@ function inOrder(queue, key, change) {
   return current.finally(() => { if (queue.get(key) === current) queue.delete(key); });
 }
 
-module.exports = { runSync, runAsync, transactionSteps, serializableSteps, deliverSteps, inOrder };
+module.exports = { runSync, runAsync, run, transactionSteps, serializableSteps, deliverSteps, inOrder };

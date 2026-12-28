@@ -17,6 +17,7 @@ const { isBlogPart } = require('../db/forums');
 const { blogMode, commentAllowed, authorComment, threadExtras } = require('../forumBlog');
 const { runAsync } = require('../db/transactionSteps');
 const { topicThreadFields } = require('./forumLists');
+const botComponents = require('../botComponents');
 
 function checkThreadChannel(channel) {
   if (channel.is_dm) throw new Error('Threads are not available in DMs');
@@ -102,7 +103,10 @@ function createPostgresThreads(io, db, posting, channelMembers) {
       // Mark only the replies actually returned, leaving later arrivals unread.
       const seen = messages.reduce((latest, message) => Math.max(latest, message.id), 0);
       await advanceThreadRead(tx, socket.user.id, parentId, seen);
-      const formatted = messages.map(message => formatThreadMessage(message, replies.get(message.reply_to), reactions.get(message.id)));
+      const parts = await botComponents.lookup(tx, messages.map(message => message.id));
+      const formatted = messages.map(message => ({
+        ...formatThreadMessage(message, replies.get(message.reply_to), reactions.get(message.id)), ...parts.get(message.id),
+      }));
       return {
         parentId, channelCode: channel.code,
         ...await runAsync(topicThreadFields(tx, channel, parent, socket.user.id, formatted)),
@@ -224,7 +228,7 @@ function createPostgresThreads(io, db, posting, channelMembers) {
     }
   }
 
-  return { list, load, send };
+  return { list, load, send, inThreadOrder };
 }
 
 module.exports = { createPostgresThreads, historyThreads };

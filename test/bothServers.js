@@ -69,6 +69,7 @@ async function startServer(kind, t) {
   const sockets = [];
   let server, output = '';
   t.after(async () => {
+    if (process.env.HAVEN_TEST_LOG) t.diagnostic(output); // what the server printed
     for (const socket of sockets) socket.disconnect();
     if (server && server.exitCode === null) {
       const exited = new Promise(resolve => server.once('exit', resolve));

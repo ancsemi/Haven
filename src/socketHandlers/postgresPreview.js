@@ -18,6 +18,7 @@ const registerProfiles = require('./profiles');
 const registerPreferences = require('./preferences');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
+const { showBots } = require('../botMessages');
 const { runAsync } = require('../db/transactionSteps');
 const { registerRoleViews } = require('./roleViews');
 const registerBadges = require('./badges');
@@ -379,6 +380,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         m.thread = threadMap.get(m.id) || null;
         m.reactions = await listReactions(db, m.id);
         m.pinned = !!await db.prepare('SELECT 1 FROM pinned_messages WHERE message_id = ?').get(m.id);
+        if (m.silent) m.silent = true; else delete m.silent;
         m.borderTransform = parseBorderTransform(m.border_transform);
         delete m.border_transform;
         m.animateProfile = m.animate_profile || 'trigger';
@@ -387,6 +389,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       }
       if (ch.is_forum) await runAsync(decorateTopics(db, ch, socket.user, messages));
       await decoratePolls(db, socket.user.id, messages);
+      await runAsync(showBots(db, ch.id, messages));
       const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
       const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
       socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
@@ -443,7 +446,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   });
   return {
     state: { channelUsers: viewers }, activity: null,
-    logAudit, broadcastChannelLists,
+    logAudit, broadcastChannelLists, roomAudience, linkPolicy,
+    messageChanges: messageActions.pending, inThreadOrder: threads.inThreadOrder,
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;

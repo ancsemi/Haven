@@ -6,7 +6,11 @@ const path = require('path');
 const express = require('express');
 const crypto = require('crypto');
 const os = require('os');
-const { verifyToken } = require('../auth');
+const { getDb } = require('../database');
+const { transactionSteps } = require('../db/transactionSteps');
+const { insertChannel } = require('../db/channelStructure');
+const { generateUniqueChannelCode } = require('../channelRotation');
+const { adminOf } = require('./adminRequest');
 const { parseDiscordExport, isReactionEmoji, importedReactionEmoji } = require('../importDiscord');
 const { accessContext, canReadHistory } = require('../discordPermissions');
 const { sanitizeText } = require('../socketHandlers/helpers');
@@ -17,9 +21,8 @@ module.exports = function registerImport(deps) {
   const { uploadDiskGuard, app, verifyAdminFromDb, uploadLimiter, importUpload } = deps;
   // ── Step 1: Upload & parse → return preview ──────────────
   app.post('/api/import/discord/upload', uploadLimiter, uploadDiskGuard, (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
 
     importUpload.single('file')(req, res, (err) => {
       if (err) return res.status(400).json({ error: err.message });
@@ -92,6 +95,7 @@ module.exports = function registerImport(deps) {
   // rules don't allow apps to drive a personal account.
   function resolveImportAuth(body) {
     if (body?.useFerry) {
+      if (getDb()?.kind === 'postgres') return { error: 'Ferry is not available on this server yet. Upload an export instead.' };
       const headers = require('../ferry').importHeaders();
       if (!headers) return { error: 'Ferry is not set up yet. Set it up in Settings, then try again.' };
       return { ferry: true, headers };
@@ -124,9 +128,8 @@ module.exports = function registerImport(deps) {
 
   // Step A: validate token → list servers
   app.post('/api/import/discord/connect', express.json(), async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
 
     const auth = resolveImportAuth(req.body);
     if (auth.error) return res.status(400).json({ error: auth.error });
@@ -149,9 +152,8 @@ module.exports = function registerImport(deps) {
 
   // Step B: list text channels, announcement channels, forums, and threads for a guild
   app.post('/api/import/discord/guild-channels', express.json(), async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
 
     const auth = resolveImportAuth(req.body);
     if (auth.error) return res.status(400).json({ error: auth.error });
@@ -268,9 +270,8 @@ module.exports = function registerImport(deps) {
   }, 5 * 60 * 1000).unref();
 
   app.post('/api/import/discord/fetch', express.json(), (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
 
     const auth = resolveImportAuth(req.body);
     if (auth.error) return res.status(400).json({ error: auth.error });
@@ -294,9 +295,8 @@ module.exports = function registerImport(deps) {
   });
 
   app.get('/api/import/discord/fetch/:jobId', (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
     const job = fetchJobs.get(String(req.params.jobId));
     if (!job || job.userId !== user.id) return res.status(404).json({ error: 'That import is no longer running. Fetch the messages again.' });
     if (job.state === 'running') {
@@ -488,9 +488,8 @@ module.exports = function registerImport(deps) {
   const EXECUTE_BATCH = 1000;
 
   app.post('/api/import/discord/execute', express.json({ limit: '1mb' }), (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
 
     const { importId, selectedChannels } = req.body;
     // Copying pictures and files into Haven is on unless the page says not to.
@@ -525,9 +524,8 @@ module.exports = function registerImport(deps) {
   });
 
   app.get('/api/import/discord/execute/:jobId', (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user || !verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    const user = adminOf(req, verifyAdminFromDb);
+    if (!user) return res.status(403).json({ error: 'Admin only' });
     const job = executeJobs.get(String(req.params.jobId));
     if (!job || job.userId !== user.id) {
       return res.status(404).json({ error: 'That import is no longer running. Check the imported channels, and run the import again if messages are missing; messages already in Haven are skipped.' });
@@ -539,7 +537,7 @@ module.exports = function registerImport(deps) {
     res.status(job.status).json({ state: 'done', ...job.body });
   });
 
-  // Writes the selected channels. Every step can run again safely: a channel
+  // Writes the selected channels, on SQLite and PostgreSQL. Every step can run again safely: a channel
   // is found again by its Discord id, a thread by its starting message, and a
   // message already written is skipped. That is what makes batches safe: if
   // the import stops halfway, what was written stays, the job reports a
@@ -554,37 +552,46 @@ module.exports = function registerImport(deps) {
 
     try {
       const data = JSON.parse(await fs.promises.readFile(tempPath, 'utf-8'));
-      const { getDb } = require('../database');
       const db = getDb();
+      const onPostgres = db.kind === 'postgres';
       const { generateChannelCode } = require('../auth');
-      const { generateUniqueChannelCode } = require('../channelRotation');
+      const newCode = onPostgres ? generateChannelCode : () => generateUniqueChannelCode(db, generateChannelCode);
 
       // Where an imported message goes. user_id is NULL: imported messages
       // belong to no Haven account (#5771, src/importAuthors.js).
-      const insertMsg = db.prepare(`
-        INSERT OR IGNORE INTO messages (channel_id, user_id, content, created_at, webhook_username, webhook_avatar, is_webhook, imported_from, reply_to, discord_message_id, thread_id, title, tags)
+      const INSERT_MESSAGE = `
+        INSERT INTO messages (channel_id, user_id, content, created_at, webhook_username, webhook_avatar, is_webhook, imported_from, reply_to, discord_message_id, thread_id, title, tags)
         VALUES (?, NULL, ?, ?, ?, ?, 0, 'discord', ?, ?, ?, ?, ?)
-      `);
-      const lookupByDiscordId = db.prepare('SELECT id FROM messages WHERE channel_id = ? AND discord_message_id = ?');
-      const insertPin = db.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?)');
-      const insertReaction = db.prepare('INSERT OR IGNORE INTO reactions (message_id, user_id, emoji) VALUES (?, ?, ?)');
+        ON CONFLICT DO NOTHING RETURNING id
+      `;
+      const findMessage = (from, channelId, discordId) => from.prepare('SELECT id FROM messages WHERE channel_id = ? AND discord_message_id = ?').get(channelId, discordId);
       const channelByDiscordId = db.prepare('SELECT id, is_forum FROM channels WHERE discord_channel_id = ?');
+      const setting = async key => (await db.prepare('SELECT value FROM server_settings WHERE key = ?').get(key))?.value;
+      // PostgreSQL text cannot hold a NUL character, and no message needs one.
+      const plain = text => (typeof text === 'string' ? text.replace(/\0/g, '') : text);
       const toTs = (raw) => {
-        try { return new Date(raw).toISOString().replace('T', ' ').replace('Z', ''); }
-        catch { return raw; }
+        try {
+          const at = new Date(raw).toISOString().replace('T', ' ').replace('Z', '');
+          // PostgreSQL keeps whole seconds and would round the rest up.
+          return onPostgres ? at.slice(0, 19) : at;
+        } catch {
+          // An unreadable time is kept as it is on SQLite. PostgreSQL would
+          // refuse the message, so there it gets the current time.
+          return onPostgres ? new Date().toISOString().slice(0, 19).replace('T', ' ') : raw;
+        }
       };
       // Pictures and files come into Haven before their message is written
       // (src/importFiles.js), each held to the server's upload size limit.
       // A message already in Haven is not fetched again.
-      const capBytes = (parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get()?.value, 10) || 25) * 1024 * 1024;
-      const blockedTypes = db.prepare("SELECT value FROM server_settings WHERE key = 'blocked_upload_extensions'").get()?.value || '';
+      const capBytes = (parseInt(await setting('max_upload_mb'), 10) || 25) * 1024 * 1024;
+      const blockedTypes = await setting('blocked_upload_extensions') || '';
       const fileState = {};
       const copyFilesOf = async (channelId, msgs) => {
         if (!copyFiles) return;
         for (const msg of msgs) {
           if (fileState.stopped) break;
           if (!msg.content || !msg.content.includes('📎')) continue;
-          if (msg.discordId && lookupByDiscordId.get(channelId, msg.discordId)) continue;
+          if (msg.discordId && await findMessage(db, channelId, msg.discordId)) continue;
           msg.content = await copyAttachments(msg.content, { capBytes, state: fileState, blocked: blockedTypes });
           job.filesCopied = fileState.copied || 0;
           job.updatedAt = Date.now();
@@ -598,40 +605,30 @@ module.exports = function registerImport(deps) {
         .sort((a, b) => a.t - b.t)
         .map(e => e.m);
 
-      const writeMessage = (channelId, threadId, msg, idMap) => {
-        const content = (msg.content || '').trim();
+      const writeMessage = function* (tx, insertMsg, channelId, threadId, msg, idMap) {
+        const content = plain(msg.content || '').trim();
         if (!content) return;
         const replyTo = msg.replyTo && idMap.has(msg.replyTo) ? idMap.get(msg.replyTo) : null;
-        const result = insertMsg.run(
-          channelId, content, toTs(msg.timestamp), msg.author || 'Unknown', msg.authorAvatar || null,
+        const added = yield insertMsg.get(
+          channelId, content, toTs(msg.timestamp), plain(msg.author) || 'Unknown', plain(msg.authorAvatar) || null,
           replyTo, msg.discordId || null, threadId, null, null
         );
-        if (result.changes === 0) {
-          if (msg.discordId) {
-            const existing = lookupByDiscordId.get(channelId, msg.discordId);
-            if (existing) idMap.set(msg.discordId, existing.id);
-          }
+        if (!added) {
+          const existing = msg.discordId && (yield findMessage(tx, channelId, msg.discordId));
+          if (existing) idMap.set(msg.discordId, existing.id);
           stats.messagesSkipped++;
           return;
         }
-        if (msg.discordId) idMap.set(msg.discordId, result.lastInsertRowid);
+        if (msg.discordId) idMap.set(msg.discordId, added.id);
         stats.messagesImported++;
 
         if (msg.isPinned && !threadId) {
-          try {
-            insertPin.run(result.lastInsertRowid, channelId, user.id);
-          } catch (err) {
-            // Do not abort the import over one pin, but do not lose it silently either.
-            console.warn('[import] Could not pin an imported message:', err.message);
-          }
+          yield tx.prepare('INSERT INTO pinned_messages (message_id, channel_id, pinned_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+            .run(added.id, channelId, user.id);
         }
-        if (Array.isArray(msg.reactions)) {
-          for (const r of msg.reactions) {
-            if (!r || !isReactionEmoji(r.emoji)) continue;
-            try {
-              insertReaction.run(result.lastInsertRowid, user.id, r.emoji);
-            } catch { /* a reaction is cosmetic and can number in the thousands; never abort the import over one */ }
-          }
+        for (const r of Array.isArray(msg.reactions) ? msg.reactions : []) {
+          if (!r || !isReactionEmoji(r.emoji)) continue;
+          yield tx.prepare('INSERT INTO reactions (message_id, user_id, emoji) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(added.id, user.id, r.emoji);
         }
       };
 
@@ -648,9 +645,10 @@ module.exports = function registerImport(deps) {
           await copyFilesOf(channelId, batch);
           const counted = { ...stats };
           try {
-            db.transaction(() => {
-              for (const msg of batch) writeMessage(channelId, threadId, msg, idMap);
-            })();
+            await transactionSteps(db, function* (tx) {
+              const insertMsg = tx.prepare(INSERT_MESSAGE);
+              for (const msg of batch) yield* writeMessage(tx, insertMsg, channelId, threadId, msg, idMap);
+            });
           } catch (err) {
             // The batch was rolled back, so its messages do not count.
             Object.assign(stats, counted);
@@ -669,20 +667,19 @@ module.exports = function registerImport(deps) {
       const importThread = async (parent, channelData) => {
         const threadDiscordId = channelData.discordId;
         const messages = channelData.messages || [];
-        let root = lookupByDiscordId.get(parent.id, threadDiscordId);
+        let root = await findMessage(db, parent.id, threadDiscordId);
         let replies = messages;
         if (parent.is_forum) {
           const starter = messages.find(m => m.discordId === threadDiscordId) || byTime(messages)[0];
           if (!root) {
             if (!starter) return;
             await copyFilesOf(parent.id, [starter]);
-            const title = sanitizeText(String(channelData.name || '').trim().replace(/\s+/g, ' ').slice(0, 120)) || 'Untitled';
+            const title = sanitizeText(plain(String(channelData.name || '')).trim().replace(/\s+/g, ' ').slice(0, 120)) || 'Untitled';
             const tags = Array.isArray(channelData.tags) && channelData.tags.length ? JSON.stringify(channelData.tags.slice(0, 5)) : null;
-            const r = insertMsg.run(
-              parent.id, (starter.content || '').trim() || title, toTs(starter.timestamp), starter.author || 'Unknown',
-              starter.authorAvatar || null, null, threadDiscordId, null, title, tags
+            root = await db.prepare(INSERT_MESSAGE).get(
+              parent.id, plain(starter.content || '').trim() || title, toTs(starter.timestamp), plain(starter.author) || 'Unknown',
+              plain(starter.authorAvatar) || null, null, threadDiscordId, null, title, tags
             );
-            root = { id: r.lastInsertRowid };
             stats.messagesImported++;
           }
           if (starter) job.messagesDone++;
@@ -690,11 +687,10 @@ module.exports = function registerImport(deps) {
         } else if (!root) {
           const first = byTime(messages)[0];
           if (!first) return;
-          const r = insertMsg.run(
-            parent.id, `🧵 ${sanitizeText(String(channelData.name || '').slice(0, 100)) || 'Thread'}`, toTs(first.timestamp),
-            first.author || 'Unknown', first.authorAvatar || null, null, threadDiscordId, null, null, null
+          root = await db.prepare(INSERT_MESSAGE).get(
+            parent.id, `🧵 ${sanitizeText(plain(String(channelData.name || '')).slice(0, 100)) || 'Thread'}`, toTs(first.timestamp),
+            plain(first.author) || 'Unknown', plain(first.authorAvatar) || null, null, threadDiscordId, null, null, null
           );
-          root = { id: r.lastInsertRowid };
         }
         await importMessages(parent.id, replies, { threadId: root.id });
         stats.threadsImported++;
@@ -704,30 +700,30 @@ module.exports = function registerImport(deps) {
       // Reusing it makes re-importing (or importing a second overlapping
       // export) idempotent: new messages are appended, duplicates are
       // skipped, and native Haven messages are untouched.
-      const channelFor = db.transaction((sel, channelData) => {
+      const channelFor = (sel, channelData) => transactionSteps(db, function* (tx) {
         const discordChannelId = channelData.discordId || null;
         if (discordChannelId) {
-          const existing = channelByDiscordId.get(discordChannelId);
+          const existing = yield tx.prepare('SELECT id FROM channels WHERE discord_channel_id = ?').get(discordChannelId);
           if (existing) {
             stats.channelsReused++;
             return existing.id;
           }
         }
-        const channelName = [...(sel.name || channelData.name)].slice(0, 50).join('');
-        const code = generateUniqueChannelCode(db, generateChannelCode);
+        const channelName = [...plain(sel.name || channelData.name)].slice(0, 50).join('');
         // A Discord forum (or media channel) becomes a Haven forum with the
         // same tags; its posts come in as topics (#5772).
         const isForum = channelData.kind === 'forum' || channelData.kind === 'media';
         const forumTags = isForum && Array.isArray(channelData.tags) && channelData.tags.length
           ? JSON.stringify(channelData.tags.slice(0, 20).map(name => ({ name })))
           : null;
-        const chResult = db.prepare(
-          'INSERT INTO channels (name, code, created_by, topic, discord_channel_id, is_forum, forum_tags) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).run(channelName, code, user.id, channelData.topic || '', discordChannelId, isForum ? 1 : 0, forumTags);
+        const { id } = yield* insertChannel(tx, {
+          name: channelName, created_by: user.id, topic: plain(channelData.topic) || '',
+          discord_channel_id: discordChannelId, is_forum: isForum ? 1 : 0, forum_tags: forumTags,
+        }, newCode);
         // Auto-join the importing admin
-        db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(chResult.lastInsertRowid, user.id);
+        yield tx.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, user.id);
         stats.channelsCreated++;
-        return chResult.lastInsertRowid;
+        return id;
       });
 
       // Channels first, so a thread finds its parent already in Haven.
@@ -749,11 +745,11 @@ module.exports = function registerImport(deps) {
       for (const { sel, channelData } of entries) {
         let parent = null;
         if (channelData.kind === 'thread' && channelData.parentId) {
-          parent = channelByDiscordId.get(channelData.parentId);
+          parent = await channelByDiscordId.get(channelData.parentId);
           // Without it in Haven, the thread gets a channel of its own.
         }
         if (parent) await importThread(parent, channelData);
-        else await importMessages(channelFor(sel, channelData), channelData.messages);
+        else await importMessages(await channelFor(sel, channelData), channelData.messages);
         job.channelsDone++;
       }
 

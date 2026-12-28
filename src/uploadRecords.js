@@ -5,11 +5,10 @@
 // for either backend (src/db/transactionSteps.js); `run` answers at once on
 // SQLite and with a promise on PostgreSQL.
 
-const { runSync, runAsync } = require('./db/transactionSteps');
+const { run } = require('./db/transactionSteps');
 const storage = require('./storage');
 
 const { isSafeUploadRelPath } = storage;
-const run = (db, steps) => (db.kind === 'postgres' ? runAsync : runSync)(steps);
 
 // The largest upload for this person, in MB: the server setting, raised by
 // any server role that says so. The admin too: a server owner who lowers the
