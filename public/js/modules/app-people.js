@@ -177,7 +177,7 @@ _bindPeople() {
     if (!userItem) return;
     const userId = parseInt(userItem.dataset.userId);
     if (isNaN(userId) || userId === this.user.id) return;
-    this.socket.emit('start-dm', { targetUserId: userId });
+    this._startDm(userId);
   });
 
   // ── Right-click user → Invite to channel ──

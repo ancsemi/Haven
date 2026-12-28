@@ -25,7 +25,7 @@ class NotificationManager {
     this.leaveVolume = this._loadPref('haven_notif_leave_volume', 0.8);
     // Mute, unmute and deafen cues have their own level; until it is set
     // they play at the general volume, as they always did.
-    this.cueVolume = this._loadPref('haven_notif_cue_volume', this.volume);
+    this.cueVolume = this._loadPref('haven_notif_cue_volume', null);
     this.sounds = {
       // A pick saved before #5757 went under the 'message' key, which nothing
       // read back; it still counts until a new pick is saved.
@@ -235,7 +235,7 @@ class NotificationManager {
   _playCue(sound) {
     if (!sound || sound === 'none') return;
     const origVol = this.volume;
-    this.volume = this.cueVolume;
+    this.volume = this.cueVolume ?? this.volume;
     this._playSound(sound);
     this.volume = origVol;
   }

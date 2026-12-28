@@ -69,7 +69,9 @@ test('a page only counts as read while someone is looking, and a phone needs a r
   assert.match(src('app-attention.js'), /_isPhoneDevice\(\)\) return Date\.now\(\) - \(this\._lastInputAt \|\| 0\) < PHONE_LOOK_MS/);
   assert.match(src('app-socket-channels.js'), /const isActivelyViewing = this\._isActivelyViewing\(\);/);
   assert.match(src('app-socket-channels.js'), /data\.channelCode === this\._activeDMPip && this\._isActivelyViewing\(\)/);
-  assert.match(src('app-channel-unread.js'), /if \(!this\._isActivelyViewing\(\) \|\| !code/);
+  assert.match(src('app-channel-unread.js'), /_clearSeenUnread\(\) \{\s*if \(!this\._isActivelyViewing\(\)\) return;/);
+  // The feed scrolls by itself when a message arrives: not a touch.
+  assert.doesNotMatch(src('app-attention.js'), /'wheel', 'scroll'/);
   // The server hears it from the attention module only, not straight from
   // document.hidden, which a locked phone gets wrong.
   assert.doesNotMatch(src('app-socket.js'), /'visibility-change', \{ visible: !document\.hidden \}/);

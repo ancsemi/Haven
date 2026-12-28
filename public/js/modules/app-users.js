@@ -108,7 +108,7 @@ _renderOnlineUsers(users) {
       this._showToast(t('users.opening_dm', { name: targetName }), 'info');
       btn.disabled = true;
       btn.style.opacity = '0.5';
-      this.socket.emit('start-dm', { targetUserId: targetId });
+      this._startDm(targetId);
       // Re-enable after a timeout in case no response
       setTimeout(() => { btn.disabled = false; btn.style.opacity = ''; }, 5000);
     });
@@ -1038,7 +1038,7 @@ _showProfilePopup(profile) {
   if (dmBtnEl) {
     dmBtnEl.addEventListener('click', () => {
       const targetId = parseInt(dmBtnEl.dataset.dmUid);
-      this.socket.emit('start-dm', { targetUserId: targetId });
+      this._startDm(targetId);
       this._closeProfilePopup();
       this._showToast(t('users.opening_dm', { name: profile.displayName }), 'info');
     });

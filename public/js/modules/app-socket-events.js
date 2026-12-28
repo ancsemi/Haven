@@ -244,7 +244,7 @@ _listenFeatureEvents() {
     }
     // The "Message [User]" button and right-click → DM funnel through here:
     // the floating window, or the full view if Settings > Chat says so.
-    this._openDmPreferred?.(data.code);
+    this._dmOpenedByServer?.(data);
     // Scroll the DM channel into view in the sidebar
     const dmEl = document.querySelector(`.channel-item[data-code="${data.code}"]`);
     if (dmEl) dmEl.scrollIntoView({ behavior: this._scrollBehavior(), block: 'nearest' });
