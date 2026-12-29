@@ -25,6 +25,11 @@ _isPhoneDevice() {
 
 _isActivelyViewing() {
   if (document.hidden) return false;
+  // Desktop says whether this page is the one on screen in the window in
+  // front. Keyboard focus is not the same thing there: the menu bar, or the
+  // frame behind the page, can hold it while the chat is being read.
+  const inFront = window.havenDesktop?.inFront?.();
+  if (typeof inFront === 'boolean') return inFront;
   if (this._isPhoneDevice()) return Date.now() - (this._lastInputAt || 0) < PHONE_LOOK_MS;
   // A window behind another one, or minimised, is not being read, so the
   // open chat still notifies (#6036). Desktop versions before 1.4.38 did not
@@ -67,6 +72,7 @@ _setupAttention() {
   });
   window.addEventListener('focus', changed);
   window.addEventListener('blur', changed);
+  window.addEventListener('haven-in-front', changed);
   onInput();
 },
 

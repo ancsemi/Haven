@@ -26,6 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ### Fixed
 - Shippy Container and the other games no longer freeze for a moment when the chat is busy. A game window now runs apart from the chat page (over HTTPS).
+- With the next Haven Desktop, messages arriving in the chat you have open no longer show as unread until you click in it.
 - With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
 - A floating DM loses its unread badge when you come back and read it.
 - A phone no longer marks a new message read just because the chat scrolled by itself.
