@@ -41,7 +41,8 @@ import SoundMethods from './modules/app-sounds.js?v=4.33.7933';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
-import ContextMethods  from './modules/app-context.js?v=4.34.7104';
+import ContextMethods  from './modules/app-context.js?v=4.34.7105';
+import GameWindowMethods from './modules/app-game-window.js?v=4.34.7105';
 import ChannelMethods  from './modules/app-channels.js?v=4.34.7002';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
@@ -671,6 +672,7 @@ Object.assign(HavenApp.prototype,
   EmojiSearchMethods,
   BotMethods,
   ContextMethods,
+  GameWindowMethods,
   ChannelMethods,
   ChannelContextMethods,
   ChannelOrganizeMethods,
