@@ -24,6 +24,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- Shippy Container and the other games no longer freeze for a moment when the chat is busy. A game window now runs apart from the chat page (over HTTPS).
 - With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
 - A floating DM loses its unread badge when you come back and read it.
 - A phone no longer marks a new message read just because the chat scrolled by itself.

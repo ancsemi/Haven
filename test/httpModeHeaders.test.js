@@ -99,3 +99,12 @@ test('the Flash player comes from Haven itself, not a CDN', async () => {
   const h = await head('/games/ruffle/ruffle.js');
   assert.match(h['content-type'] || '', /javascript/, 'the pinned player is served');
 });
+
+test('game pages run apart from the chat page, and only they do', async () => {
+  for (const p of ['/games/flappy.html', '/games/flappy', '/games/flash.html', '/games/io-games.html']) {
+    assert.equal((await head(p))['cross-origin-opener-policy'], 'same-origin', p);
+  }
+  for (const p of ['/', '/games/flappy.js']) {
+    assert.equal((await head(p))['cross-origin-opener-policy'], undefined, p);
+  }
+});
