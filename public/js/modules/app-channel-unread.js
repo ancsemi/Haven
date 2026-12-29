@@ -600,6 +600,7 @@ _resyncDesktopBadgeOnFocus() {
     try { this._updateDesktopBadge(); } catch (err) { console.warn('[Channels] _updateDesktopBadge failed', err); }
   };
   window.addEventListener('focus', resync);
+  window.addEventListener('haven-in-front', resync);
   document.addEventListener('visibilitychange', resync);
   // A click or key press in the page means someone is looking at it, even
   // when the window never lost focus as far as the page could tell.
