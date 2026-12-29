@@ -33,6 +33,11 @@ function transactionSteps(db, work, { readOnly = false } = {}) {
 
 // PostgreSQL may retry a write when a competing transaction changes the rows
 // or range that authorized it. Deliver socket effects only after this resolves.
+// The competing one can still be saving when this one is turned away, and
+// would turn it away again, so each retry waits a little longer.
+const RETRIES = 6;
+const retryDelay = attempt => new Promise(resolve => setTimeout(resolve, (5 + Math.random() * 10) * 2 ** attempt));
+
 async function serializableSteps(db, work) {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -41,8 +46,9 @@ async function serializableSteps(db, work) {
         return yield* work(tx);
       });
     } catch (err) {
-      if (attempt >= 3 || (err.code !== '40001' && err.code !== '40P01')) throw err;
+      if (attempt >= RETRIES || (err.code !== '40001' && err.code !== '40P01')) throw err;
     }
+    await retryDelay(attempt);
   }
 }
 
