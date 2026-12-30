@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
+## [4.35.0] - Unreleased
+
+### Fixed
+- Opening the Activity screen of the phone app on a server with many channels no longer shows "Slow down: too many requests" or drops the message you send right after (reported by Malevolent_Q).
+
 ## [4.34.0] - Unreleased
 
 ### Added

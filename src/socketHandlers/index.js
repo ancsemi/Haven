@@ -2502,6 +2502,9 @@ function setupSocketHandlers(io, db, opts = {}) {
     const BROWSE_EVENTS = new Set([
       'enter-channel', 'get-messages', 'mark-read', 'get-channel-members',
       'request-voice-users', 'get-voice-counts', 'get-channels',
+      // The phone app asks for these once per channel when its Activity
+      // screen opens, which used up the allowance that sending relies on.
+      'get-channel-threads', 'get-forum-unread', 'get-pinned-messages',
     ]);
 
     // Read-only key lookups, limited by the 'keys' bucket so a group DM full
