@@ -160,11 +160,27 @@ test('moderators find deletes and edits in the Message Logs, and preserve and wi
 
   assert.deepStrictEqual(await h.ask(A, 'set-message-log-preserved', { id: entry.id, preserved: true }), { ok: true });
   assert.deepStrictEqual(await h.ask(C, 'get-my-preserved-count', {}), { count: 1 });
+
+  // The admin deletes a preserved one for good; nobody else can.
+  const second = await say(C, room.code, 'take this down');
+  C.emit('delete-message', { messageId: second, channelCode: room.code });
+  await wait(200);
+  const saved = async () => (await h.ask(A, 'get-message-logs', { kind: 'deleted', userId: carl.id })).entries;
+  const extra = (await saved()).find((e) => e.messageId === second);
+  await h.ask(A, 'set-message-log-preserved', { id: extra.id, preserved: true });
+  const mod = (await h.ask(A, 'get-roles', {})).roles.find((r) => r.name === 'Mod');
+  assert.ok((await h.ask(A, 'assign-role', { userId: carl.id, roleId: mod.id })).success);
+  assert.match((await h.ask(C, 'delete-message-log-entry', { id: extra.id })).error, /Only the admin/);
+  assert.deepStrictEqual(await h.ask(A, 'delete-message-log-entry', { id: extra.id }), { ok: true });
+  assert.match((await h.ask(A, 'delete-message-log-entry', { id: extra.id })).error, /gone/);
+  assert.match((await h.ask(A, 'delete-message-log-entry', {})).error, /gone/);
+  assert.deepStrictEqual((await saved()).map((e) => e.messageId), [said]);
+
   const wiped = await h.ask(A, 'wipe-member-message-logs', { userId: carl.id });
   assert.ok(wiped.ok && wiped.removed >= 1, JSON.stringify(wiped));
   assert.deepStrictEqual(await h.ask(C, 'get-my-preserved-count', {}), { count: 0 });
   const audit = (await h.ask(A, 'get-audit-log', { userId: carl.id })).rows.map((r) => r.action);
-  assert.ok(audit.includes('message_log_preserve') && audit.includes('message_log_wipe'), audit.join());
+  assert.ok(audit.includes('message_log_preserve') && audit.includes('message_log_wipe') && audit.includes('message_log_delete'), audit.join());
 });
 
 test('a ban that leaves a placeholder logs only the banned member\'s messages as deleted', async () => {
