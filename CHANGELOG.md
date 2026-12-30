@@ -24,6 +24,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- Security fixes. Everyone running a Haven server should update to this version.
+- Joining a channel, or being invited to one, no longer adds you to its sub-channels whose join code is hidden. People are added to those by name, as with private ones.
 - Shippy Container and the other games no longer freeze for a moment when the chat is busy. A game window now runs apart from the chat page (over HTTPS).
 - With the next Haven Desktop, messages arriving in the chat you have open no longer show as unread until you click in it.
 - With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
