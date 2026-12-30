@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - "Delete forever" on an entry in the Message Logs, for when a member asks for something to be removed for good. It takes the saved message, its earlier versions and its files, preserved or not. Only the admin has it, and the audit log records it (asked for by MutantRabbit767).
 
 ### Fixed
+- A self-destructing message now always goes when its time is up. Now and then it could stay up to 30 seconds longer.
 - Signing in with a password on a server reached over plain http no longer stops at "connection error".
 - Opening the Activity screen of the phone app on a server with many channels no longer shows "Slow down: too many requests" or drops the message you send right after (reported by Malevolent_Q).
 
