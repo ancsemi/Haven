@@ -8,6 +8,10 @@ const registerChannelSettings = require('./channelSettings');
 const registerChannelFunctions = require('./channelFunctions');
 const directMessages = require('../db/directMessages');
 
+// Joining a channel brings its public sub-channels along. One with a hidden
+// code is closed like a private one: people are added to it by name.
+const NOT_HIDDEN = "COALESCE(code_visibility, 'public') != 'private'";
+
 module.exports = function register(socket, ctx) {
   const {
     io, db, state, userHasPermission, getUserEffectiveLevel,
@@ -258,7 +262,7 @@ module.exports = function register(socket, ctx) {
           // Sub-channels: never grant private subs via invite. When a
           // default-channels allowlist is set, only grant subs whose
           // parent is on the list (matches admin intent).
-          const subs = db.prepare('SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(parent.id);
+          const subs = db.prepare(`SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0 AND ${NOT_HIDDEN}`).all(parent.id);
           for (const sub of subs) {
             insertMember.run(sub.id, socket.user.id);
             joinedChannelIds.push(sub.id);
@@ -415,7 +419,7 @@ module.exports = function register(socket, ctx) {
     const gateOk = (ch) => socket.user.isAdmin || ctx.roleGateAllows(socket.user.id, ch);
     if (!channel.parent_channel_id) {
       const subs = db.prepare(
-        'SELECT id, code, role_gate FROM channels WHERE parent_channel_id = ? AND is_private = 0'
+        `SELECT id, code, role_gate FROM channels WHERE parent_channel_id = ? AND is_private = 0 AND ${NOT_HIDDEN}`
       ).all(channel.id);
       const insertSub = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
       subs.forEach(sub => {
@@ -840,7 +844,7 @@ module.exports = function register(socket, ctx) {
     if (alreadyMember) return socket.emit('error-msg', `${targetUser.username} is already in #${channel.name}`);
     db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(channelId, targetUserId);
     if (!channel.parent_channel_id) {
-      const subs = db.prepare('SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(channel.id);
+      const subs = db.prepare(`SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0 AND ${NOT_HIDDEN}`).all(channel.id);
       const insertSub = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
       subs.forEach(sub => insertSub.run(sub.id, targetUserId));
     }
@@ -863,7 +867,7 @@ module.exports = function register(socket, ctx) {
     for (const ts of targetSockets) {
       if (gateFor(gatedRow)) ts.join(`channel:${channel.code}`);
       if (!channel.parent_channel_id) {
-        const subs = db.prepare('SELECT id, code, role_gate FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(channel.id);
+        const subs = db.prepare(`SELECT id, code, role_gate FROM channels WHERE parent_channel_id = ? AND is_private = 0 AND ${NOT_HIDDEN}`).all(channel.id);
         subs.forEach(sub => { if (gateFor(sub)) ts.join(`channel:${sub.code}`); });
       }
       ts.emit('channels-list', getEnrichedChannels(targetUserId, ts.user.isAdmin, (room) => ts.join(room)));

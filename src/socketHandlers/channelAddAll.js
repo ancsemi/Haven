@@ -129,8 +129,9 @@ module.exports = function register(socket, ctx) {
       FROM users u LEFT JOIN bans b ON b.user_id = u.id WHERE u.id = ?`);
     const insert = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
     // A top-level channel brings its public sub-channels along, as an invite does.
+    // One with a hidden code is not public: people are added to it by name.
     const subs = channel.parent_channel_id ? []
-      : db.prepare('SELECT id FROM channels WHERE parent_channel_id = ? AND is_private = 0').all(channel.id);
+      : db.prepare("SELECT id FROM channels WHERE parent_channel_id = ? AND is_private = 0 AND COALESCE(code_visibility, 'public') != 'private'").all(channel.id);
     db.transaction(() => {
       for (const id of ids) {
         const u = lookup.get(id);
