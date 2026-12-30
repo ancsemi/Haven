@@ -87,6 +87,7 @@ module.exports = function registerServerTemplate(deps) {
       const effects = runtime.settingEffects;
       require('../automod').invalidate();
       runtime.syncRoleGateMemberships();
+      runtime.leaveLostGates();
       runtime.broadcastChannelLists();
       // Holders of a role the template created or changed get their new
       // permissions now, as when a role is edited in Settings.

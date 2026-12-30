@@ -32,8 +32,9 @@ module.exports = function register(socket, ctx) {
   // ── Helper: apply role-linked channel access ────────────
   function applyRoleChannelAccess(roleId, userId, direction) {
     const role = db.prepare('SELECT link_channel_access FROM roles WHERE id = ?').get(roleId);
-    if (!role || !role.link_channel_access) return;
+    if (!role || !role.link_channel_access) return [];
 
+    const lostIds = [];
     const col = direction === 'grant' ? 'grant_on_promote' : 'revoke_on_demote';
     // Never a DM, whatever an older version let someone store.
     const channelRows = db.prepare(
@@ -48,7 +49,9 @@ module.exports = function register(socket, ctx) {
       const codeOf = db.prepare('SELECT code FROM channels WHERE id = ?');
       const lost = [];
       channelRows.forEach(r => {
-        if (del.run(r.channel_id, userId).changes) lost.push(codeOf.get(r.channel_id)?.code);
+        if (!del.run(r.channel_id, userId).changes) return;
+        lostIds.push(r.channel_id);
+        lost.push(codeOf.get(r.channel_id)?.code);
       });
       // Out of the rooms and calls too, or the live feed carries on.
       const holder = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
@@ -60,6 +63,7 @@ module.exports = function register(socket, ctx) {
         s.emit('channels-list', getEnrichedChannels(userId, s.user.isAdmin, (room) => s.join(room)));
       }
     }
+    return lostIds;
   }
 
   // Expose on ctx so other modules can use it if needed
@@ -67,12 +71,14 @@ module.exports = function register(socket, ctx) {
 
   // Live refresh for people whose roles changed (roleRefresh.js). Made once
   // in index.js; a handler set up on its own (tests) makes its own.
-  const { roleGrantsSeeAll, pushChannelList, syncSeeAllMemberships, pushUserRoleState, refreshRoleHolders } = ctx.roleRefresh || createRoleRefresh(ctx);
+  const { roleGrantsSeeAll, pushChannelList, syncSeeAllMemberships, pushUserRoleState, refreshRoleHolders, leaveLostGates } = ctx.roleRefresh || createRoleRefresh(ctx);
 
   // Same, plus a member-list refresh everywhere (role badges/ordering change).
   function refreshUserRoles(userId) {
     pushUserRoleState(userId);
     pushUploadCap(userId);
+    // Before the gates: a row it takes back may be one a gate gives again.
+    syncSeeAllMemberships(userId);
     syncRoleGateRooms(userId);
     // Only the member lists this person appears in: rebuilding every channel's
     // list on each change let anyone keep the whole server rebuilding.
@@ -102,6 +108,55 @@ module.exports = function register(socket, ctx) {
     const lost = gated.filter(ch => !ctx.roleGateAllows(userId, ch)).map(ch => ch.code);
     ctx.liveAccess?.cutOff(userId, lost, 'This channel needs a role you do not hold');
     pushChannelList(userId);
+  }
+
+  // A role that is about to be deleted takes back the channels it is set to
+  // take back on demotion, from everyone who holds it.
+  // Without an id, every role goes, as in a reset: the automatic ones are
+  // made again for everyone, so what those opened stays. A channel another
+  // role the person keeps also opens stays too.
+  function revokeLinkedAccess(roleId = null) {
+    const going = roleId ? 'ur.role_id = ?' : 'r.auto_assign = 0';
+    const kept = roleId ? 'r2.id != ?' : 'r2.auto_assign = 1';
+    const rows = db.prepare(`
+      SELECT DISTINCT rca.channel_id, c.code, ur.user_id
+      FROM role_channel_access rca
+      JOIN roles r ON r.id = rca.role_id AND r.link_channel_access = 1
+      JOIN channels c ON c.id = rca.channel_id AND c.is_dm = 0
+      JOIN user_roles ur ON ur.role_id = rca.role_id
+      JOIN users u ON u.id = ur.user_id AND u.is_admin = 0
+      WHERE rca.revoke_on_demote = 1 AND ${going} AND NOT EXISTS (
+        SELECT 1 FROM user_roles ur2
+        JOIN roles r2 ON r2.id = ur2.role_id AND r2.link_channel_access = 1 AND ${kept}
+        JOIN role_channel_access rca2 ON rca2.role_id = r2.id AND rca2.channel_id = rca.channel_id AND rca2.grant_on_promote = 1
+        WHERE ur2.user_id = ur.user_id
+      )
+    `).all(...(roleId ? [roleId, roleId] : []));
+    const del = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?');
+    const lost = new Map();
+    const channelIds = new Set();
+    db.transaction(() => {
+      for (const r of rows) {
+        if (!del.run(r.channel_id, r.user_id).changes) continue;
+        channelIds.add(r.channel_id);
+        if (!lost.has(r.user_id)) lost.set(r.user_id, []);
+        lost.get(r.user_id).push(r.code);
+      }
+    })();
+    for (const [userId, codes] of lost) ctx.liveAccess?.cutOff(userId, codes, 'You no longer have access to this channel');
+    ctx.rotateHiddenCodes?.([...channelIds]);
+  }
+
+  // Whether this person may lift a denial: one they could lift on the
+  // Permissions tab, or one that came from the role form (set_by) and was set
+  // by them or someone who does not outrank them. Any other does not go away
+  // with a role they may revoke.
+  function mayLiftDenial({ permission, set_by: setBy }) {
+    if (socket.user.isAdmin) return true;
+    if (setBy && (setBy === socket.user.id || getUserEffectiveLevel(setBy) <= getUserEffectiveLevel(socket.user.id))) return true;
+    if (!canManagePermPanel(socket) || ADMIN_ONLY_PERMS.includes(permission)) return false;
+    const mine = getUserGlobalPermissions(socket.user.id);
+    return mine.includes('*') || mine.includes(permission);
   }
 
   // ── Self-assign roles (role menus) ──────────────────────
@@ -179,7 +234,6 @@ module.exports = function register(socket, ctx) {
       applyRoleChannelAccess(roleId, userId, 'revoke');
       db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').run(userId, roleId);
       db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS NULL AND allowed = 1').run(userId, roleId);
-      syncSeeAllMemberships(userId);
     } else return false;
     refreshUserRoles(userId);
     return true;
@@ -845,8 +899,15 @@ module.exports = function register(socket, ctx) {
     const holderNames = db.prepare(`
       SELECT DISTINCT COALESCE(u.display_name, u.username) AS name FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_id = ?
     `).all(roleId).map(r => r.name).slice(0, 50);
-    const deletedSeeAll = roleGrantsSeeAll(roleId);
+    revokeLinkedAccess(roleId);
+    const denials = db.prepare('SELECT id, user_id, permission, set_by FROM user_role_perms WHERE role_id = ? AND channel_id IS NULL AND allowed = 0').all(roleId)
+      .filter(d => !mayLiftDenial(d));
     db.prepare('DELETE FROM user_roles WHERE role_id = ?').run(roleId);
+    // Denials this person could not lift move to another role the member has.
+    for (const d of denials) {
+      const other = primaryServerRole(d.user_id);
+      if (other) db.prepare('UPDATE user_role_perms SET role_id = ? WHERE id = ?').run(other.id, d.id);
+    }
     db.prepare('DELETE FROM role_permissions WHERE role_id = ?').run(roleId);
     db.prepare('DELETE FROM role_channel_access WHERE role_id = ?').run(roleId);
     db.prepare('DELETE FROM roles WHERE id = ?').run(roleId);
@@ -860,7 +921,8 @@ module.exports = function register(socket, ctx) {
     // Gates changed, so who is a member through them may have too (#5649).
     try { ctx.syncRoleGateMemberships(); } catch (err) { console.error('role gate membership sync failed:', err.message); }
     broadcastChannelLists();
-    if (deletedSeeAll) for (const r of heldBy) syncSeeAllMemberships(r.user_id);
+    for (const r of heldBy) syncSeeAllMemberships(r.user_id);
+    leaveLostGates(heldBy.map(r => r.user_id));
     // Its holders lost what it granted: they get their new set now, and a
     // bot streaming the audit log that lost View Audit Log stops.
     for (const r of heldBy) pushUserRoleState(r.user_id);
@@ -974,6 +1036,7 @@ module.exports = function register(socket, ctx) {
     if (!socket.user.isAdmin) return cb({ error: 'Only admins can reset roles' });
 
     try {
+      revokeLinkedAccess();
       db.exec('DELETE FROM user_role_perms');
       db.exec('DELETE FROM user_roles');
       db.exec('DELETE FROM role_permissions');
@@ -996,6 +1059,12 @@ module.exports = function register(socket, ctx) {
           SELECT u.id, ?, NULL, NULL FROM users u
         `).run(ar.id);
       }
+
+      // The channels the old roles opened close with them.
+      for (const r of db.prepare('SELECT DISTINCT user_id FROM channel_members WHERE auto_all_channels = 1').all()) syncSeeAllMemberships(r.user_id);
+      ctx.syncRoleGateMemberships();
+      leaveLostGates();
+      broadcastChannelLists();
 
       for (const [code] of channelUsers) { emitOnlineUsers(code); }
       // Every role was just torn down and rebuilt, so every connected user's
@@ -1085,12 +1154,13 @@ module.exports = function register(socket, ctx) {
       ).run(userId, roleId, channelId, socket.user.id, assignLevel !== role.level ? assignLevel : null);
 
       if (data.customPerms && Array.isArray(data.customPerms)) {
-        if (channelId) {
-          db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id = ?').run(userId, roleId, channelId);
-        } else {
-          db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').run(userId, roleId);
-        }
         const rolePerms = db.prepare('SELECT permission FROM role_permissions WHERE role_id = ? AND allowed = 1').all(roleId).map(r => r.permission);
+        // A denial this person could not lift stays, whatever the form says.
+        const kept = new Set();
+        for (const o of db.prepare('SELECT id, permission, allowed, set_by FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS ?').all(userId, roleId, channelId)) {
+          if (o.allowed === 0 && !mayLiftDenial(o)) { kept.add(o.permission); continue; }
+          db.prepare('DELETE FROM user_role_perms WHERE id = ?').run(o.id);
+        }
         // Sanitize: drop unknown perms, drop admin-only perms unless caller
         // is admin, and drop any perm the caller doesn't currently hold.
         // This prevents a non-admin promoter from escalating perms via a
@@ -1115,12 +1185,12 @@ module.exports = function register(socket, ctx) {
             if (!customPerms.includes(p)) customPerms.push(p);
           }
         }
-        const added = customPerms.filter(p => !rolePerms.includes(p));
-        const removed = rolePerms.filter(p => !customPerms.includes(p));
+        const added = customPerms.filter(p => !rolePerms.includes(p) && !kept.has(p));
+        const removed = rolePerms.filter(p => !customPerms.includes(p) && !kept.has(p));
         if (added.length > 0 || removed.length > 0) {
-          const insertStmt = db.prepare('INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed) VALUES (?, ?, ?, ?, ?)');
-          for (const p of added) insertStmt.run(userId, roleId, channelId, p, 1);
-          for (const p of removed) insertStmt.run(userId, roleId, channelId, p, 0);
+          const insertStmt = db.prepare('INSERT INTO user_role_perms (user_id, role_id, channel_id, permission, allowed, set_by) VALUES (?, ?, ?, ?, ?, ?)');
+          for (const p of added) insertStmt.run(userId, roleId, channelId, p, 1, socket.user.id);
+          for (const p of removed) insertStmt.run(userId, roleId, channelId, p, 0, socket.user.id);
         }
       }
 
@@ -1183,16 +1253,16 @@ module.exports = function register(socket, ctx) {
     const holds = db.prepare(`SELECT 1 FROM user_roles WHERE user_id = ? AND role_id = ? AND ${channelId ? 'channel_id = ?' : 'channel_id IS NULL'}`)
       .get(...[userId, roleId, channelId].filter(v => v !== null));
     if (!holds) return cb({ error: 'They do not have that role' });
-    applyRoleChannelAccess(roleId, userId, 'revoke');
+    const lostChannels = applyRoleChannelAccess(roleId, userId, 'revoke');
 
     // The per-person overrides that came with the role go with it; left
-    // behind, they kept granting (or denying) its permissions without it.
-    if (channelId) {
-      db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id = ?').run(userId, roleId, channelId);
-      db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id = ?').run(userId, roleId, channelId);
-    } else {
-      db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').run(userId, roleId);
-      db.prepare('DELETE FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS NULL').run(userId, roleId);
+    // behind, they kept granting (or denying) its permissions without it. A
+    // denial stays when the person revoking could not lift it themselves:
+    // another role may give that permission, and it was denied on purpose.
+    db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ? AND channel_id IS ?').run(userId, roleId, channelId);
+    for (const o of db.prepare('SELECT id, permission, allowed, set_by FROM user_role_perms WHERE user_id = ? AND role_id = ? AND channel_id IS ?').all(userId, roleId, channelId)) {
+      if (o.allowed === 0 && !mayLiftDenial(o)) continue;
+      db.prepare('DELETE FROM user_role_perms WHERE id = ?').run(o.id);
     }
 
     const target = db.prepare('SELECT COALESCE(display_name, username) as username FROM users WHERE id = ?').get(userId);
@@ -1209,7 +1279,7 @@ module.exports = function register(socket, ctx) {
     }
 
     refreshUserRoles(userId);
-    syncSeeAllMemberships(userId);
+    ctx.rotateHiddenCodes?.(lostChannels);
   });
 
   // ── Role channel access ─────────────────────────────────
