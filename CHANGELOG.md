@@ -9,9 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ## [4.35.0] - Unreleased
 
 ### Added
+- Sign in with your browser: Haven Desktop's sign-in page has a button that opens your server in your own browser, where your password manager works. You confirm there, and type the 6 digit code it shows into the app. Your encrypted DMs unlock in the app too, and the server never sees the key. Your other devices are told about the new sign-in, the audit log records it, and the admin account confirms its password first. With Haven Desktop 1.10 and older, use the Copy link button there. Admins can turn it off in Settings > Admin > Security.
 - "Delete forever" on an entry in the Message Logs, for when a member asks for something to be removed for good. It takes the saved message, its earlier versions and its files, preserved or not. Only the admin has it, and the audit log records it (asked for by MutantRabbit767).
 
 ### Fixed
+- Signing in with a password on a server reached over plain http no longer stops at "connection error".
 - Opening the Activity screen of the phone app on a server with many channels no longer shows "Slow down: too many requests" or drops the message you send right after (reported by Malevolent_Q).
 
 ## [4.34.0] - Unreleased

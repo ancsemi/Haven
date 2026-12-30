@@ -1622,6 +1622,13 @@ app.get('/api/games', (req, res) => {
   }
 });
 
+// ── Sign in through the browser ──
+require('./src/routes/browserSignIn')({
+  app, auth: require('./src/auth'),
+  getDb: () => require('./src/database').getDb(),
+  getIo: () => io,
+});
+
 // ── Game leaderboards ──
 require('./src/routes/highScores')({
   app, verifyToken, userHasPermission,

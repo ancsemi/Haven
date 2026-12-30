@@ -74,7 +74,7 @@ import MessageContentMethods from './modules/app-message-content.js?v=4.33.7922'
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
 import ThreadMethods from './modules/app-threads.js?v=4.32.7700';
-import AdminMethods    from './modules/app-admin.js?v=4.32.7601';
+import AdminMethods    from './modules/app-admin.js?v=4.35.7300';
 import BrandingMethods from './modules/app-branding.js?v=4.33.7921';
 import MembersAdminMethods from './modules/app-members-admin.js?v=4.34.7104';
 import AutocompleteMethods from './modules/app-autocomplete.js?v=4.32.7704';
@@ -83,6 +83,7 @@ import DiscordImportMethods from './modules/app-discord-import.js?v=4.33.7933';
 import RoleMethods from './modules/app-roles.js?v=4.32.7702';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.32.7702';
 import ModerationMethods from './modules/app-moderation.js?v=4.32.7600';
+import BrowserSignInMethods from './modules/app-browser-sign-in.js?v=4.35.7300';
 import MessageLogMethods from './modules/app-message-logs.js?v=4.35.7200';
 import PlatformMethods from './modules/app-platform.js?v=4.34.7102';
 import SearchMethods   from './modules/app-search.js?v=4.32.7600';
@@ -526,6 +527,7 @@ class HavenApp {
     this._setupReplyPing();
     this._setupCategoryLayoutPicker();
     this._setupDebugSection();
+    this._setupBrowserSignIn();
     this._setupLightbox();
     this._setupImageZoom();
     this._setupMediaGrid();
@@ -708,6 +710,7 @@ Object.assign(HavenApp.prototype,
   RoleAssignMethods,
   ModerationMethods,
   MessageLogMethods,
+  BrowserSignInMethods,
   PlatformMethods,
   SearchMethods,
   FerryMethods,

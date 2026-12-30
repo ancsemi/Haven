@@ -22,14 +22,14 @@ function hasLocalPassword(user) {
 }
 
 // Null when the admin passed, or the reason they did not.
-async function checkAdminReauth(db, userId, { password, code, ip } = {}) {
+async function checkAdminReauth(db, userId, { password, code, ip, nothingToAsk } = {}) {
   const auth = require('./auth');
   const user = db.prepare('SELECT id, username, password_hash, totp_enabled, totp_secret FROM users WHERE id = ?').get(userId);
   if (!user) return 'Account not found';
   // An SSO account has no password here and cannot turn on two-factor, so
   // there would be nothing to ask for and a stolen session would be enough.
   if (!hasLocalPassword(user) && !(user.totp_enabled && user.totp_secret)) {
-    return 'Backups and restores need an admin account with a password. Sign in with the local admin account to do this.';
+    return nothingToAsk || 'Backups and restores need an admin account with a password. Sign in with the local admin account to do this.';
   }
   if (hasLocalPassword(user)) {
     if (typeof password !== 'string' || !password) return 'Enter your password';
@@ -70,4 +70,4 @@ function takeTicket(ticket, purpose) {
   return entry;
 }
 
-module.exports = { checkAdminReauth, issueTicket, takeTicket };
+module.exports = { checkAdminReauth, hasLocalPassword, issueTicket, takeTicket };
