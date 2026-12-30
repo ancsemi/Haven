@@ -9,7 +9,7 @@ module.exports = function createRoleRefresh(ctx) {
   const {
     io, db, state, userHasPermission, getUserEffectiveLevel,
     getUserPermissions, getUserGlobalPermissions, getUserRoles,
-    emitOnlineUsers, getEnrichedChannels, onRolesChanged
+    emitOnlineUsers, getEnrichedChannels, onRolesChanged, roleGateAllows
   } = ctx;
 
   // ── Helper: live-refresh for 'view_all_channels' ────────
@@ -42,7 +42,7 @@ module.exports = function createRoleRefresh(ctx) {
     if (userHasPermission(userId, 'view_all_channels')) return;
 
     const losing = db.prepare(`
-      SELECT c.code FROM channel_members cm
+      SELECT c.id, c.code FROM channel_members cm
       JOIN channels c ON c.id = cm.channel_id
       WHERE cm.user_id = ? AND cm.auto_all_channels = 1
     `).all(userId);
@@ -50,14 +50,32 @@ module.exports = function createRoleRefresh(ctx) {
 
     db.prepare('DELETE FROM channel_members WHERE user_id = ? AND auto_all_channels = 1').run(userId);
 
-    // Leaving the rooms matters as much as the rows do: a socket still in
-    // channel:<code> keeps receiving live messages from a channel the user can
-    // no longer open.
+    // Leaving the rooms and calls matters as much as the rows do: a socket
+    // still in channel:<code> keeps receiving live messages from a channel the
+    // user can no longer open. They also know its code, so a hidden one changes.
+    if (ctx.liveAccess) ctx.liveAccess.cutOff(userId, losing.map(ch => ch.code));
+    ctx.rotateHiddenCodes?.(losing.map(ch => ch.id));
     for (const [, s] of io.sockets.sockets) {
       if (s.user && s.user.id === userId) {
         losing.forEach(ch => s.leave(`channel:${ch.code}`));
         s.emit('channels-list', getEnrichedChannels(userId, s.user.isAdmin, (room) => s.join(room)));
       }
+    }
+  }
+
+  // Takes people out of the rooms and calls of channels whose required roles
+  // they do not hold, when the gates or the roles changed under them. The
+  // membership rows are already settled, and only people connected now have
+  // anything to leave.
+  function leaveLostGates(userIds = null) {
+    const gated = db.prepare('SELECT id, code, role_gate FROM channels WHERE role_gate IS NOT NULL').all();
+    if (!gated.length) return;
+    const online = new Map();
+    for (const [, s] of io.sockets.sockets) if (s.user && !s.user.isBot) online.set(s.user.id, !!s.user.isAdmin);
+    for (const id of new Set(userIds || online.keys())) {
+      if (!online.has(id) || online.get(id)) continue;
+      const lost = gated.filter(ch => !roleGateAllows(id, ch)).map(ch => ch.code);
+      ctx.liveAccess?.cutOff(id, lost, 'This channel needs a role you do not hold');
     }
   }
 
@@ -100,5 +118,5 @@ module.exports = function createRoleRefresh(ctx) {
     }
   }
 
-  return { roleGrantsSeeAll, pushChannelList, syncSeeAllMemberships, pushUserRoleState, refreshRoleHolders };
+  return { roleGrantsSeeAll, pushChannelList, syncSeeAllMemberships, pushUserRoleState, refreshRoleHolders, leaveLostGates };
 };

@@ -965,6 +965,8 @@ function initDatabase() {
       allowed INTEGER NOT NULL DEFAULT 1
     )
   `);
+  // Who set it on the role form; empty for one set on the Permissions tab.
+  addColumn('user_role_perms', 'set_by', 'INTEGER DEFAULT NULL');
 
   // ── Migration: push notification subscriptions ──────────
   db.exec(`
