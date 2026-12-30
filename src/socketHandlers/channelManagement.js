@@ -144,9 +144,14 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
       return message('Only admins can delete channels');
     }
     if (!roomCode(raw) || !ch) return;
-    if (ch.is_dm || (pg && !(yield* canReach(tx, actor, perms, ch)))) return message('Channel not found');
+    if (ch.is_dm || (!ownTemp && !(yield* canReach(tx, actor, perms, ch)))) return message('Channel not found');
     const children = yield tx.prepare('SELECT id, code, name, role_gate, is_dm FROM channels WHERE parent_channel_id = ?' +
       (pg ? ' AND is_dm = 0 ORDER BY id FOR UPDATE' : '')).all(ch.id);
+    // Its sub-channels go with it, messages and all, so the person deleting
+    // has to be able to open each of them.
+    for (const child of children) {
+      if (!(yield* canReach(tx, actor, perms, child))) return message('This channel has sub-channels you are not in, so only the admin can delete it');
+    }
     return yield* remove(tx, actor, ch, children, false);
   });
 
@@ -156,7 +161,7 @@ function registerChannelManagement(socket, ctx, { action, canReach, auditSetting
     const ch = yield tx.prepare('SELECT * FROM channels WHERE code = ?' + lock).get(code);
     if (!ch?.parent_channel_id || (pg && ch.is_dm)) return message('Sub-channel not found');
     if (!actor.isAdmin && (!(yield messageChannelMember(tx, ch.id, actor.id)) ||
-        (pg && !(yield perms.roleGateAllows(actor.id, ch))) ||
+        !(yield perms.roleGateAllows(actor.id, ch)) ||
         (!(yield perms.userHasPermission(actor.id, 'delete_channel', ch.id)) &&
          !(yield perms.userHasPermission(actor.id, 'manage_sub_channels', ch.parent_channel_id))))) {
       return message("You don't have permission to delete sub-channels");

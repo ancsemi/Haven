@@ -25,8 +25,8 @@ module.exports = function register(socket, ctx) {
     userHasPermission(user.id, 'create_channel', parentId || null);
   const canManageSubsScoped = (parentId) =>
     !parentId || user.isAdmin || userHasPermission(user.id, 'manage_sub_channels', parentId);
-  const isMember = (channelId) =>
-    user.isAdmin || !!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, user.id);
+  const canOpen = (row) =>
+    user.isAdmin || (!!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(row.id, user.id) && ctx.roleGateAllows(user.id, row));
 
   socket.on('apply-channel-layout', (data, cb) => {
     const reply = typeof cb === 'function' ? cb : () => { /* caller did not ask for an answer */ };
@@ -35,7 +35,7 @@ module.exports = function register(socket, ctx) {
     if (changes.length > MAX_CHANGES) return reply({ error: 'Too many changes at once' });
 
     try {
-      const rows = db.prepare('SELECT id, code, name, parent_channel_id, category, position FROM channels WHERE is_dm = 0').all();
+      const rows = db.prepare('SELECT id, code, name, parent_channel_id, category, position, role_gate FROM channels WHERE is_dm = 0').all();
       const byCode = new Map(rows.map(r => [r.code, r]));
       const byId = new Map(rows.map(r => [r.id, r]));
 
@@ -68,9 +68,11 @@ module.exports = function register(socket, ctx) {
       const refuse = (row, why) => reply({ error: `"${row.name}": ${why}` });
       for (const p of planned) {
         const { row, parentId } = p;
-        if (!isMember(row.id)) return refuse(row, "you don't have access to this channel");
+        if (!canOpen(row)) return refuse(row, "you don't have access to this channel");
         const moving = parentId !== (row.parent_channel_id || null);
         if (moving) {
+          const from = row.parent_channel_id && byId.get(row.parent_channel_id);
+          if (from && !canOpen(from)) return refuse(row, "you don't have access to the channel it is under");
           if (parentId !== null) {
             const parent = byId.get(parentId);
             if (parentId === row.id) return refuse(row, 'a channel cannot go under itself');
@@ -78,7 +80,7 @@ module.exports = function register(socket, ctx) {
             if ([...finalParent].some(([id, pid]) => pid === row.id && id !== row.id)) {
               return refuse(row, 'it has sub-channels, so it cannot become one');
             }
-            if (!isMember(parentId)) return refuse(row, `you don't have access to "${parent.name}"`);
+            if (!canOpen(parent)) return refuse(row, `you don't have access to "${parent.name}"`);
           }
           // Promoting, or taking a top-level channel under a parent, changes
           // the server's structure (create_channel). Both parents involved
