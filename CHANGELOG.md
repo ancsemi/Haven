@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
-## [4.34.0] - Unreleased
+## [4.34.0] - 2026-12-30
 
 ### Added
 - Co-hosted forum posts (#6042). In a post's Edit window its author can pick up to 10 members of the channel as co-hosts, who can then change the text, title and tags. The open topic shows when it was last edited and by whom, and a co-host's name appears on the post once they have edited it. Closing, deleting and the NSFW mark stay with the author and the moderators, a co-host can step down from the post's right-click menu, and two people editing at once are told instead of one overwriting the other.
@@ -27,7 +27,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Security fixes. Everyone running a Haven server should update to this version.
 - Joining a channel, or being invited to one, no longer adds you to its sub-channels whose join code is hidden. People are added to those by name, as with private ones.
 - Shippy Container and the other games no longer freeze for a moment when the chat is busy. A game window now runs apart from the chat page (over HTTPS).
-- With the next Haven Desktop, messages arriving in the chat you have open no longer show as unread until you click in it.
+- With Haven Desktop 1.11.0, messages arriving in the chat you have open no longer show as unread until you click in it.
 - With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
 - A floating DM loses its unread badge when you come back and read it.
 - A phone no longer marks a new message read just because the chat scrolled by itself.
