@@ -52,7 +52,7 @@ module.exports = function register(socket, ctx) {
   // Who deleted, for bots that hear of deletes (src/messageLog.js).
   const actingPerson = () => ({ id: socket.user.id, username: socket.user.username, displayName: socket.user.displayName });
   const readPositions = createReadPositions(db);
-  const { youngAccountWait, refuseYoungAccount } = require('./postingWait')(socket, ctx);
+  const { refuseYoungAccount } = require('./postingWait')(socket, ctx);
   // The upload tags this person may use in a channel: those not limited to a
   // role, and those limited to one they hold there (src/uploadTagRoles.js).
   const tagAccessIn = (channelId) => tagAccess(db, {
