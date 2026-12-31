@@ -7,6 +7,8 @@
 // and neither is a bot with no maker on record.
 
 const automod = require('./automod');
+const { sqlite } = require('./db/dialect');
+const { run } = require('./db/transactionSteps');
 const { stripRoleMentions } = require('./socketHandlers/helpers');
 
 // Addresses loaded through the media proxy, and values nobody reads.
@@ -21,30 +23,47 @@ function textsIn(value, out = [], depth = 0) {
 }
 
 // Returns { error, status } when the post is refused, else { content } with
-// the text to store. `runtime` is the socket layer's permission functions.
-function applyWebhookRules(db, runtime, webhook, { content = '', extra = [], threadId = null }) {
+// the text to store; on PostgreSQL, a promise of it. `runtime` is the socket
+// layer's permission functions. On PostgreSQL they are made here instead, to
+// read through the caller's transaction.
+function applyWebhookRules(db, runtime, webhook, post) {
+  const permissions = runtime && db.kind === 'postgres' ? require('./socketHandlers/asyncPermissions')(db) : runtime;
+  return run(db, rules(db, permissions, webhook, post));
+}
+
+// Why AutoMod refuses this text, or null.
+function* automodRefusal(db, text, maker, effectiveLevel) {
+  const about = { surface: 'message', markdown: true, effectiveLevel };
+  if (db.kind === 'postgres') {
+    // No settings are kept in memory there.
+    const { postingSettings, textRefusal } = require('./socketHandlers/postgresPosting');
+    return yield textRefusal(db, text, { isAdmin: false, createdAt: maker.created_at }, yield postingSettings(db), about);
+  }
+  const verdict = automod.checkText(text, { ...about, userId: maker.id, isAdmin: false, createdAt: maker.created_at });
+  return verdict && !verdict.ok ? verdict.message : null;
+}
+
+function* rules(db, runtime, webhook, { content = '', extra = [], threadId = null }) {
   if (!webhook.created_by) return { content };
-  const maker = db.prepare('SELECT id, is_admin, created_at FROM users WHERE id = ?').get(webhook.created_by);
+  const maker = yield db.prepare('SELECT id, is_admin, created_at FROM users WHERE id = ?').get(webhook.created_by);
   if (maker?.is_admin) return { content };
   if (!maker || !runtime) return { status: 503, error: 'The server is not ready to check this bot yet' };
   const may = (permission) => runtime.userHasPermission(maker.id, permission, webhook.channel_id);
 
-  if (db.prepare("SELECT 1 FROM mutes WHERE user_id = ? AND expires_at > datetime('now') LIMIT 1").get(maker.id)) {
+  if (yield db.prepare(`SELECT 1 FROM mutes WHERE user_id = ? AND expires_at > ${(db.sql || sqlite).now()} LIMIT 1`).get(maker.id)) {
     return { status: 403, error: 'The person who made this bot is timed out' };
   }
   if (threadId) {
-    const topic = db.prepare('SELECT m.closed, c.is_forum FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(threadId);
-    if (topic?.is_forum && topic.closed && !may('delete_message')) return { status: 403, error: 'This topic is closed' };
+    const topic = yield db.prepare('SELECT m.closed, c.is_forum FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(threadId);
+    if (topic?.is_forum && topic.closed && !(yield may('delete_message'))) return { status: 403, error: 'This topic is closed' };
   }
-  const verdict = automod.checkText([content, ...textsIn(extra)].filter(Boolean).join('\n'), {
-    userId: maker.id, isAdmin: false, createdAt: maker.created_at, surface: 'message', markdown: true,
-    effectiveLevel: runtime.getUserEffectiveLevel(maker.id, webhook.channel_id),
-  });
-  if (verdict && !verdict.ok) return { status: 403, error: verdict.message };
+  const refused = yield* automodRefusal(db, [content, ...textsIn(extra)].filter(Boolean).join('\n'), maker,
+    yield runtime.getUserEffectiveLevel(maker.id, webhook.channel_id));
+  if (refused) return { status: 403, error: refused };
 
-  if (content.includes('@') && !may('mention_everyone')) {
+  if (content.includes('@') && !(yield may('mention_everyone'))) {
     content = stripRoleMentions(content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'),
-      db.prepare('SELECT name FROM roles').all().map(r => r.name));
+      (yield db.prepare('SELECT name FROM roles').all()).map(r => r.name));
   }
   return { content };
 }

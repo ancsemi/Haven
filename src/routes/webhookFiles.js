@@ -61,24 +61,26 @@ function removeTemp(file) {
   }
 }
 
-module.exports = function createWebhookFiles({ uploadStorage, uploadDiskGuard, findWebhook, getDb, verifyAdminFromDb, userHasPermission, recordUploadOwnership }) {
-  function serverCapMb() {
-    const mb = parseInt(getDb().prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get()?.value, 10);
+module.exports = function createWebhookFiles({ uploadStorage, uploadDiskGuard, findWebhook, getDb, mayUpload, recordUploadOwnership }) {
+  async function setting(key) {
+    return (await getDb().prepare('SELECT value FROM server_settings WHERE key = ?').get(key))?.value;
+  }
+  async function serverCapMb() {
+    const mb = parseInt(await setting('max_upload_mb'), 10);
     return Number.isFinite(mb) && mb > 0 ? mb : 25;
   }
 
   // Middleware for a multipart post. The bot is looked up before any file is
   // read, so an unknown token never gets to write to disk.
-  function parse(req, res, next) {
-    const webhook = findWebhook(req.params.token);
+  async function parse(req, res, next) {
+    const webhook = await findWebhook(req.params.token);
     if (!webhook) return res.status(404).json({ error: 'Webhook not found or inactive' });
     const ownerId = webhook.created_by;
-    const ownerMayUpload = Number.isInteger(ownerId)
-      && (verifyAdminFromDb({ id: ownerId }) || userHasPermission(ownerId, 'upload_files'));
+    const ownerMayUpload = Number.isInteger(ownerId) && await mayUpload({ id: ownerId });
     if (!ownerMayUpload) return res.status(403).json({ error: 'The person who made this bot is not allowed to upload files' });
 
+    const capMb = await serverCapMb();
     uploadDiskGuard(req, res, () => {
-      const capMb = serverCapMb();
       const upload = multer({
         storage: uploadStorage,
         limits: { fileSize: capMb * 1024 * 1024 + 1, files: MAX_FILES, fields: 12, fieldSize: 64 * 1024, parts: MAX_FILES + 12 },
@@ -122,7 +124,7 @@ module.exports = function createWebhookFiles({ uploadStorage, uploadDiskGuard, f
   // the format the app shows (a picture's address, or a file card), or an
   // { error } when one is refused, in which case nothing is kept.
   async function store(files, webhook) {
-    const blockedList = getDb().prepare("SELECT value FROM server_settings WHERE key = 'blocked_upload_extensions'").get()?.value;
+    const blockedList = await setting('blocked_upload_extensions');
     const planned = [];
     for (const file of files) {
       const name = displayName(file.originalname);
@@ -150,7 +152,7 @@ module.exports = function createWebhookFiles({ uploadStorage, uploadDiskGuard, f
       }
       await storage.admitUpload(p.file, p.finalName);
       p.file._admitted = true;
-      recordUploadOwnership(webhook.created_by, p.finalName, p.file.size, 'channel');
+      await recordUploadOwnership(webhook.created_by, p.finalName, p.file.size, 'channel');
       const url = `/uploads/${p.finalName}`;
       lines.push(p.image ? url : `[file:${p.name}](${url}|${formatSize(p.file.size)})`);
     }

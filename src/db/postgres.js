@@ -157,6 +157,12 @@ class PostgresDatabase {
     }
   }
 
+  // While refused, new queries fail as on a closed connection; ones that
+  // already run go on. A restore uses it (postgres/backup.js).
+  refuse(on) {
+    if (!this._closing) this._closed = on;
+  }
+
   close() {
     if (!this._closing) {
       this._closed = true;

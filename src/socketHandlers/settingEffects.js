@@ -2,7 +2,7 @@
 
 // What saving a server setting sets off besides the write itself: the live
 // update to clients and the follow-ups some settings need. Made once by
-// setupSocketHandlers and shared by the settings screen (admin.js) and
+// setupSocketHandlers (and by the PostgreSQL preview) and shared by the settings screen (admin.js) and
 // server template imports, so neither leaves clients with a stale view.
 
 // Secrets are stored next to ordinary settings. The Discord bridge's bot
@@ -34,11 +34,15 @@ function createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onRe
   // domain lists or the automod settings change, so a client's copy cannot
   // sit stale and quietly allow something the admin has just blocked.
   function broadcastLinkPolicy() {
+    const send = policy => { io.except('bot-sockets').emit('link-policy', policy); };
+    // Clients would keep enforcing the old link policy until they reconnect.
+    const failed = err => console.error('link policy broadcast failed:', err.message);
     try {
-      io.except('bot-sockets').emit('link-policy', automod.linkPolicy());
+      // On PostgreSQL the policy comes with a promise.
+      const policy = automod.linkPolicy();
+      return typeof policy.then === 'function' ? policy.then(send).catch(failed) : send(policy);
     } catch (err) {
-      // Clients would keep enforcing the old link policy until they reconnect.
-      console.error('link policy broadcast failed:', err.message);
+      failed(err);
     }
   }
 
@@ -58,7 +62,7 @@ function createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onRe
     // an admin toggle takes effect on the very next message. (v3.42.0)
     if (key.startsWith('automod_')) {
       automod.invalidate();
-      broadcastLinkPolicy();
+      return broadcastLinkPolicy();
     }
 
     if (key === 'member_visibility') {

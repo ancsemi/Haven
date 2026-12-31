@@ -1,5 +1,6 @@
 // ── Permission system helpers (factory, closes over db) ──
 const roleGate = require('../roleGate');
+const { transactionSteps } = require('../db/transactionSteps');
 const nameColor = require('../nameColor');
 const { memberRoles } = require('../db/memberRoles');
 const { runSync } = require('../db/transactionSteps');
@@ -227,41 +228,10 @@ module.exports = function createPermissions(db) {
     return roleGate.roleGateAllows(db, userId, channel);
   }
 
-  // ── Required roles are membership (#5649) ───────────────
-  // Whoever passes a channel's gate is a member of it; a row the gate added
-  // goes away when they stop passing. Rows added by hand are left alone (the
-  // gate still hides the channel from them while they lack the roles).
-  // Returns the rows that changed, so the socket layer can move people in
-  // and out of the rooms. Pass channelId or userId to narrow it.
-  // Guests get only the channels the admin opened to them, and a banned
-  // account is put in nothing.
-  const GATE_USERS = 'SELECT id, is_admin, is_guest, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users';
-  function syncRoleGateMemberships({ channelId = null, userId = null } = {}) {
-    const chans = channelId
-      ? db.prepare('SELECT id, code, role_gate FROM channels WHERE id = ? AND is_dm = 0').all(channelId)
-      : db.prepare('SELECT id, code, role_gate FROM channels WHERE role_gate IS NOT NULL AND is_dm = 0').all();
-    if (!chans.length) return [];
-    const users = userId
-      ? db.prepare(`${GATE_USERS} WHERE id = ?`).all(userId)
-      : db.prepare(GATE_USERS).all();
-    const ins = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id, via_role_gate) VALUES (?, ?, 1)');
-    const del = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ? AND via_role_gate = 1');
-    const changes = [];
-    const run = db.transaction(() => {
-      for (const ch of chans) {
-        const gate = parseRoleGate(ch.role_gate);
-        for (const u of users) {
-          if (u.is_admin) continue;
-          if (gate && !u.is_guest && !u.banned && roleGateAllows(u.id, ch)) {
-            if (ins.run(ch.id, u.id).changes) changes.push({ userId: u.id, channelId: ch.id, code: ch.code, joined: true });
-          } else if (del.run(ch.id, u.id).changes) {
-            changes.push({ userId: u.id, channelId: ch.id, code: ch.code, joined: false });
-          }
-        }
-      }
-    });
-    run();
-    return changes;
+  // Whoever passes a channel's gate is a member of it (src/roleGate.js).
+  // Returns the rows that changed. Pass channelId or userId to narrow it.
+  function syncRoleGateMemberships(only) {
+    return transactionSteps(db, tx => roleGate.syncGateMemberships(tx, only));
   }
 
   // ── Per-role upload cap ─────────────────────────────────

@@ -352,4 +352,4 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   };
 }
 
-module.exports = { createPostgresPosting, postingSettings, checkText };
+module.exports = { createPostgresPosting, postingSettings, textRefusal, checkText };

@@ -21,41 +21,41 @@
 // An ephemeral message (a negative id, kept in memory by src/botComponents.js)
 // changes the same way, on the screen of the person it was sent to.
 
+const { getDb } = require('../database');
+const { run, transactionSteps, inOrder } = require('../db/transactionSteps');
+const { sanitizeText } = require('../socketHandlers/helpers');
+const { applyWebhookRules } = require('../webhookRules');
 const botComponents = require('../botComponents');
+const { Refusal, answered, audienceOf, tell } = require('./webhookRequest');
 
-module.exports = function registerWebhookEdit({ app, express, webhookLimiter, getWebhookByToken, getIo, sanitizeText, getMessageLog, applyRules }) {
-  app.patch('/api/webhooks/:token/messages/:messageId', webhookLimiter, express.json({ limit: '64kb' }), (req, res) => {
-    const { getDb } = require('../database');
-    const db = getDb();
+module.exports = function registerWebhookEdit({ app, express, webhookLimiter, findWebhook, getRuntime, getIo }) {
+  // Checks the edit and returns what it changes: the new text (undefined when
+  // it stays) and the new embeds and buttons (null when they stay).
+  function* check(db, token, mid, body) {
+    const webhook = yield findWebhook(token, db);
+    if (!webhook) throw new Refusal(404, 'Webhook not found or inactive');
+    if (!Number.isSafeInteger(mid) || mid === 0) throw new Refusal(400, 'Invalid message ID');
 
-    const webhook = getWebhookByToken(req.params.token);
-    if (!webhook) return res.status(404).json({ error: 'Webhook not found or inactive' });
-
-    const mid = parseInt(req.params.messageId, 10);
-    if (!Number.isInteger(mid) || mid === 0) return res.status(400).json({ error: 'Invalid message ID' });
-
-    const parts = botComponents.clean(req.body);
-    if (parts.error) return res.status(400).json({ error: parts.error });
+    const parts = botComponents.clean(body);
+    if (parts.error) throw new Refusal(400, parts.error);
     const changesParts = parts.embeds !== null || parts.components !== null;
-    const hasContent = !!req.body && 'content' in req.body;
-    const raw = hasContent && typeof req.body.content === 'string' ? req.body.content.trim() : '';
-    let content = sanitizeText(raw);
-    if (content.length > 4000 || (!content && !changesParts)) return res.status(400).json({ error: 'Content required (max 4000 chars)' });
+    const hasContent = !!body && 'content' in body;
+    const content = sanitizeText(hasContent && typeof body.content === 'string' ? body.content.trim() : '');
+    if (content.length > 4000 || (!content && !changesParts)) throw new Refusal(400, 'Content required (max 4000 chars)');
 
     const kept = mid < 0 ? botComponents.getEphemeral(mid) : null;
-    if (mid < 0 && kept?.webhookId !== webhook.id) return res.status(404).json({ error: 'Ephemeral message not found or expired' });
+    if (mid < 0 && kept?.webhookId !== webhook.id) throw new Refusal(404, 'Ephemeral message not found or expired');
     const msg = kept
       ? { content: kept.content, is_webhook: 1, webhook_id: webhook.id }
-      : db.prepare('SELECT id, content, is_webhook, webhook_id, is_archived FROM messages WHERE id = ? AND channel_id = ?').get(mid, webhook.channel_id);
-    if (!msg) return res.status(404).json({ error: 'Message not found in this channel' });
-    if (!(msg.is_webhook && msg.webhook_id === webhook.id)) {
-      return res.status(403).json({ error: 'This bot can only edit its own messages' });
-    }
+      : yield db.prepare(`SELECT m.id, m.content, m.is_webhook, m.webhook_id, m.is_archived FROM messages m
+          WHERE m.id = ? AND m.channel_id = ?${db.sql.lock('noKeyUpdate', 'm')}`).get(mid, webhook.channel_id);
+    if (!msg) throw new Refusal(404, 'Message not found in this channel');
+    if (!(msg.is_webhook && msg.webhook_id === webhook.id)) throw new Refusal(403, 'This bot can only edit its own messages');
     // Protected means kept as it was, the same as for a person's edit.
-    if (msg.is_archived) return res.status(409).json({ error: 'This message is protected. Unprotect it first.' });
+    if (msg.is_archived) throw new Refusal(409, 'This message is protected. Unprotect it first.');
 
     // What the message keeps: its text and parts, unless this edit replaces them.
-    const before = kept || botComponents.get(db, mid);
+    const before = kept || (yield botComponents.get(db, mid));
     const next = {
       embeds: parts.embeds !== null ? parts.embeds : (before.embeds || []),
       components: parts.components !== null ? parts.components : (before.components || []),
@@ -63,45 +63,43 @@ module.exports = function registerWebhookEdit({ app, express, webhookLimiter, ge
     // "content": "" with parts clears the text, as on Discord.
     const editsText = hasContent && (!!content || changesParts);
     if (!(editsText ? content : msg.content) && !next.embeds.length && !next.components.length) {
-      return res.status(400).json({ error: 'The message would be left empty' });
+      throw new Refusal(400, 'The message would be left empty');
     }
     // Edited text follows the same rules as posted text (src/webhookRules.js).
-    const ruled = applyRules(db, webhook, { content, extra: [parts.embeds, parts.components] });
-    if (ruled.error) return res.status(ruled.status).json({ error: ruled.error });
-    content = ruled.content;
-    if (kept) {
-      if (getIo()) botComponents.changeEphemeral(getIo(), kept, { content: editsText ? content : undefined, ...(changesParts ? next : {}) });
+    const ruled = yield applyWebhookRules(db, getRuntime(), webhook, { content, extra: [parts.embeds, parts.components] });
+    if (ruled.error) throw new Refusal(ruled.status, ruled.error);
+    return { webhook, kept, content: editsText ? ruled.content : undefined, parts: changesParts ? next : null };
+  }
+
+  function* save(tx, token, mid, body) {
+    const edit = yield* check(tx, token, mid, body);
+    const { webhook, content, parts } = edit;
+    const log = getRuntime()?.messageLog;
+    const logged = content !== undefined ? log?.captureEdit(webhook.channel_id, mid) : null;
+    if (content !== undefined) yield tx.prepare(`UPDATE messages SET content = ?, edited_at = ${tx.sql.now()} WHERE id = ?`).run(content, mid);
+    if (parts) yield botComponents.record(tx, mid, parts);
+    return { ...edit, logged, audience: yield* audienceOf(tx, getRuntime(), webhook) };
+  }
+
+  app.patch('/api/webhooks/:token/messages/:messageId', webhookLimiter, express.json({ limit: '64kb' }), answered(async (req, res) => {
+    const db = getDb();
+    const io = getIo();
+    const mid = parseInt(req.params.messageId, 10);
+    if (mid < 0) {
+      const { kept, content, parts } = await run(db, check(db, req.params.token, mid, req.body));
+      if (io) botComponents.changeEphemeral(io, kept, { content, ...parts });
       return res.json({ success: true, message_id: mid });
     }
-
-    const logged = editsText ? getMessageLog?.()?.captureEdit(webhook.channel_id, mid) : null;
-    try {
-      db.transaction(() => {
-        if (editsText) db.prepare("UPDATE messages SET content = ?, edited_at = datetime('now') WHERE id = ?").run(content, mid);
-        if (changesParts) botComponents.record(db, mid, next);
-      })();
-    } catch (err) {
-      console.error('Bot edit message error:', err);
-      return res.status(500).json({ error: 'Failed to edit message' });
-    }
-    getMessageLog?.()?.edited(logged, content);
-
-    const io = getIo();
-    if (webhook.channel_code && io) {
-      const room = io.to(`channel:${webhook.channel_code}`);
-      if (editsText) {
-        room.emit('message-edited', {
-          channelCode: webhook.channel_code,
-          messageId: mid,
-          userId: null,
-          content,
-          editedAt: new Date().toISOString()
-        });
+    // On PostgreSQL, changes to one message are announced in the order they were saved.
+    await inOrder(getRuntime()?.messageChanges, mid, async () => {
+      const { webhook, content, parts, logged, audience } = await transactionSteps(db, tx => save(tx, req.params.token, mid, req.body));
+      const where = { channelCode: webhook.channel_code, messageId: mid };
+      if (content !== undefined) {
+        getRuntime()?.messageLog?.edited(logged, content);
+        tell(io, audience, 'message-edited', { ...where, userId: null, content, editedAt: new Date().toISOString() });
       }
-      if (changesParts) {
-        room.emit('message-bot-parts', { channelCode: webhook.channel_code, messageId: mid, embeds: next.embeds, components: next.components });
-      }
-    }
+      if (parts) tell(io, audience, 'message-bot-parts', { ...where, ...parts });
+    });
     res.json({ success: true, message_id: mid });
-  });
+  }, 'Failed to edit message'));
 };

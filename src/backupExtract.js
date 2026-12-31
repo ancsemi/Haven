@@ -10,7 +10,12 @@ const path = require('path');
 // or crashes the server (#5436). Resolves with the parsed manifest. Rejects with
 // an Error whose .status is 400 for a bad/partial backup, or a generic error
 // (treated as 500) for IO problems.
-function extractFullBackup(zipPath, stagedDb, stagedUploads, onProgress) {
+//
+// `database` is the kind of the server the backup is for. For 'postgres' the
+// database is one file per table (src/db/postgres/backup.js) and stagedDb is
+// the folder they go into.
+const TABLE_FILE = /^postgres\/(?:tables\.json|[a-z][a-z0-9_]{0,62}\.jsonl)$/;
+function extractFullBackup(zipPath, stagedDb, stagedUploads, onProgress, database = 'sqlite') {
   const yauzl = require('yauzl');
   const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
 
@@ -54,16 +59,21 @@ function extractFullBackup(zipPath, stagedDb, stagedUploads, onProgress) {
           // database is swapped in, and the uploads folder is only replaced
           // when the backup has one. A channels/users/settings-only backup
           // has no database to restore from (#5660).
-          const dbEntry = find('haven.db');
-          if (!dbEntry) throw bad('This backup has no database in it (Messages was unticked when it was made), so it cannot be restored here. Make the backup with Messages ticked; Uploaded files is optional.');
+          const tableEntries = entries.filter(e => TABLE_FILE.test(e.fileName));
+          const other = database === 'postgres' ? find('haven.db') : manifest.database === 'postgres' && tableEntries.length;
+          if (other) {
+            const [made, here] = database === 'postgres' ? ['SQLite', 'PostgreSQL'] : ['PostgreSQL', 'SQLite'];
+            throw bad(`This backup was made on a server that uses ${made}. This server uses ${here}, so it cannot be restored here.`);
+          }
+          const dbEntries = database === 'postgres' ? (find('postgres/tables.json') ? tableEntries : []) : [find('haven.db')].filter(Boolean);
+          if (!dbEntries.length) throw bad('This backup has no database in it (Messages was unticked when it was made), so it cannot be restored here. Make the backup with Messages ticked; Uploaded files is optional.');
 
-          // Progress accounting: total = the DB clone + every upload file
+          // Progress accounting: total = the database + every upload file
           // (uncompressed bytes). Emitted (throttled to ~400ms) via onProgress
           // so the admin's restore UI can show a real extraction bar instead of
           // an opaque multi-minute wait on large backups (#5438).
           const uploadEntries = entries.filter(e => e.fileName.startsWith('uploads/') && !e.fileName.endsWith('/'));
-          const bytesTotal = (dbEntry.uncompressedSize || 0) +
-            uploadEntries.reduce((sum, e) => sum + (e.uncompressedSize || 0), 0);
+          const bytesTotal = [...dbEntries, ...uploadEntries].reduce((sum, e) => sum + (e.uncompressedSize || 0), 0);
           let bytesDone = 0;
           let lastEmit = 0;
           const emitProgress = (force) => {
@@ -75,9 +85,16 @@ function extractFullBackup(zipPath, stagedDb, stagedUploads, onProgress) {
           };
           emitProgress(true);
 
-          // Stage the DB clone (streamed from the zip to disk).
-          await streamEntryToFile(zipfile, dbEntry, stagedDb);
-          bytesDone += dbEntry.uncompressedSize || 0;
+          // Stage the database (streamed from the zip to disk).
+          if (database === 'postgres') {
+            fs.rmSync(stagedDb, { recursive: true, force: true });
+            fs.mkdirSync(stagedDb, { mode: 0o700 });
+          }
+          for (const entry of dbEntries) {
+            await streamEntryToFile(zipfile, entry, database === 'postgres' ? path.join(stagedDb, path.posix.basename(entry.fileName)) : stagedDb);
+            bytesDone += entry.uncompressedSize || 0;
+            emitProgress(false);
+          }
           emitProgress(true);
 
           // Stage uploads, one entry at a time, with a path-traversal guard so a

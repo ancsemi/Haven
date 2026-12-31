@@ -26,7 +26,10 @@ const registerMessageStats = require('./messageStats');
 const { createActivity } = require('../activity');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
-const { runAsync } = require('../db/transactionSteps');
+const { showBots } = require('../botMessages');
+const { runAsync, transactionSteps } = require('../db/transactionSteps');
+const { syncGateMemberships } = require('../roleGate');
+const createRoleNews = require('./postgresRoleNews');
 const { registerRoleViews } = require('./roleViews');
 const registerBadges = require('./badges');
 const registerChannelTypes = require('./channelTypes');
@@ -64,7 +67,7 @@ const registerCalendar = require('./calendar');
 const automod = require('../automod');
 const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
-function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
+function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPolicyChange = () => {} } = {}) {
   const permissions = createPermissions(db);
   const readPositions = createReadPositions(db);
   const presence = createPostgresPresence(io, db, permissions, () => activity);
@@ -92,7 +95,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     members: { sessionToken: generateTokenAsync, refresh: refreshMember, refreshAccount, announceRename },
     state: { activity },
   };
-  const settingEffects = createSettingEffects({ io, automod, channelUsers: new Map(), logAudit });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -340,6 +342,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   io.on('connection', socket => {
     let queue = Promise.resolve();
     const handlers = new Set();
+    if (socket.user.isAdmin) socket.join('admins');
     function on(event, handler) {
       handlers.add(event);
       socket.on(event, (...args) => {
@@ -357,6 +360,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
             return;
           }
           socket.user.isAdmin = !!account.is_admin;
+          if (!socket.user.isAdmin) socket.leave('admins');
           return handler(...args);
         }).catch(err => {
           console.warn('[postgres-preview] ' + event + ' failed:', err.code || err.message);
@@ -475,6 +479,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         m.thread = threadMap.get(m.id) || null;
         m.reactions = await listReactions(db, m.id);
         m.pinned = !!await db.prepare('SELECT 1 FROM pinned_messages WHERE message_id = ?').get(m.id);
+        if (m.silent) m.silent = true; else delete m.silent;
         m.borderTransform = parseBorderTransform(m.border_transform);
         delete m.border_transform;
         m.animateProfile = m.animate_profile || 'trigger';
@@ -483,6 +488,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       }
       if (ch.is_forum) await runAsync(decorateTopics(db, ch, socket.user, messages));
       await decoratePolls(db, socket.user.id, messages);
+      await runAsync(showBots(db, ch.id, messages));
       const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
       const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
       socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
@@ -554,9 +560,24 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
       });
     }).catch(err => { console.warn('[postgres-preview] session setup failed:', err.code || err.message); socket.disconnect(true); });
   });
+
+  const openRooms = () => new Set(viewers.values());
+  const emitMembers = code => presence.emitMembers(code)
+    .catch(err => console.warn('[postgres-preview] member list refresh failed:', err.code || err.message));
+  // What a saved setting sets off, from the member defaults or a server template.
+  const settingEffects = createSettingEffects({
+    io, logAudit, onReferrerPolicyChange, emitOnlineUsers: emitMembers,
+    automod: { linkPolicy, invalidate() { /* no settings are kept in memory here */ } },
+    channelUsers: { *[Symbol.iterator]() { for (const code of openRooms()) yield [code]; } },
+  });
+  const { refreshRoleHolders } = createRoleNews({ io, db, permissions, openRooms, emitMembers, broadcastChannelLists });
+  const syncRoleGateMemberships = only => transactionSteps(db, tx => syncGateMemberships(tx, only));
+
   return {
     state: { channelUsers: viewers }, activity: null,
-    logAudit, broadcastChannelLists,
+    logAudit, broadcastChannelLists, roomAudience,
+    settingEffects, refreshRoleHolders, syncRoleGateMemberships,
+    messageChanges: messageActions.pending, inThreadOrder: threads.inThreadOrder,
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;
