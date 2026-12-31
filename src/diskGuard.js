@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const { DATA_DIR } = require('./paths');
+const { runSync, runAsync } = require('./db/transactionSteps');
 
 // Reserve, in MB. Sized so a busy server still has room for the database, the
 // WAL, and a vacuum, without taking a meaningful bite out of a small VPS disk.
@@ -80,22 +81,21 @@ function _warnLow(free) {
  * allows, so the question is "could the biggest permitted file still fit
  * without eating the reserve", not "is there a byte spare right now".
  */
-function _maxUploadBytes() {
-  try {
-    const { getDb } = require('./database');
-    const db = getDb();
-    const row = db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get();
-    let cap = parseInt(row?.value, 10) || 25;
-    try { cap = Math.max(cap, parseInt(db.prepare('SELECT MAX(max_upload_mb) AS m FROM roles').get()?.m, 10) || 0); } catch { /* no per-role caps readable: the server-wide cap is the margin */ }
-    return cap * 1024 * 1024;
-  } catch {
-    return 25 * 1024 * 1024;
-  }
+function* maxUploadSteps(db) {
+  const row = yield db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get();
+  let cap = parseInt(row?.value, 10) || 25;
+  try { cap = Math.max(cap, parseInt((yield db.prepare('SELECT MAX(max_upload_mb) AS m FROM roles').get())?.m, 10) || 0); } catch { /* no per-role caps readable: the server-wide cap is the margin */ }
+  return cap * 1024 * 1024;
 }
+const DEFAULT_MAX = 25 * 1024 * 1024;
+function _maxUploadBytes() {
+  try { return runSync(maxUploadSteps(require('./database').getDb())); } catch { return DEFAULT_MAX; }
+}
+const maxUploadBytesAsync = () => runAsync(maxUploadSteps(require('./database').getDb())).catch(() => DEFAULT_MAX);
 
 function guardUploads() {
-  return (req, res, next) => {
-    if (hasHeadroom(_maxUploadBytes())) return next();
+  return async (req, res, next) => {
+    if (hasHeadroom(await maxUploadBytesAsync())) return next();
     const free = freeBytes();
     if (free !== null) _warnLow(free);
     return res.status(507).json({

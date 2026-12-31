@@ -594,26 +594,33 @@ function start(database) {
     failed INTEGER NOT NULL DEFAULT 0,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
   )`);
+  begin(runSweep);
+}
+
+/** For new uploads only, without the sweep of older files (PostgreSQL). */
+function startUploads() { begin(() => {}); }
+
+function begin(sweep) {
   fs.mkdirSync(HELD_DIR, { recursive: true });
   try { removeLeftovers(); } catch (err) { console.warn('[privacy] Could not clear leftovers:', err.message); }
   const ready = () => {
     const v = tools.toolInfo();
     console.log(`🔒 Privacy pass ready (exiftool ${v.exiftool}, ffmpeg ${v.ffmpeg})`);
-    runSweep();
+    sweep();
   };
   if (tools.locateTools()) return ready();
   reportMissing();
-  runSweep();
-  watchForTools();
+  sweep();
+  watchForTools(sweep);
 }
 
-function watchForTools() {
+function watchForTools(sweep) {
   // Installing the tools should not need a restart.
   toolRecheck = setInterval(() => {
     if (!tools.locateTools()) return;
     clearInterval(toolRecheck); toolRecheck = null;
     console.log('🔒 Privacy pass tools found; videos and every photo format are cleaned from now on.');
-    runSweep();
+    sweep();
   }, 5 * 60 * 1000);
   toolRecheck.unref?.();
 }
@@ -628,6 +635,6 @@ function heldState(rel) {
 }
 
 module.exports = {
-  start, diskStorage, admitFile, cleanFile, inspect, correctExt, heldState,
+  start, startUploads, diskStorage, admitFile, cleanFile, inspect, correctExt, heldState,
   setProgressEmitter, PrivacyError, toolsReady: tools.toolsReady,
 };

@@ -1,14 +1,14 @@
 'use strict';
 
 // Profiles, for both backends: the profile card, and what a member changes on
-// their own (name, bio, links, birthday, picture shape, animation, border
-// fit, hidden badges) plus the private nicknames they give others. Queries
+// their own (name, bio, links, colors, birthday, picture, its shape,
+// animation and border, hidden badges) plus the private nicknames they give others. Queries
 // live in src/db/userProfiles.js and src/db/userPreferences.js.
 //
 // ctx.members is what differs per backend: signing a session token and
 // telling the people around this member (users.js, postgresPreview.js).
 
-const { sanitizeText, normalizeDisplayName, cleanProfileLinks, parseBorderTransform } = require('./helpers');
+const { sanitizeText, normalizeDisplayName, cleanProfileLinks, cleanHexColor, cleanProfileTheme, isValidUploadPath, parseBorderTransform } = require('./helpers');
 const { deliverSteps, inOrder } = require('../db/transactionSteps');
 const { badgesForProfile, getBadge, setBadgeHidden } = require('../badges');
 const { nameRefusal } = require('../blockedNames');
@@ -97,7 +97,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
         pastNames: await profile.pastNames(db, row.id),
         // Profile card shows game AND music on separate lines; the sidebar
         // collapses to one. Both read the same privacy-filtered object.
-        activity: card.online && ctx.state?.activity ? ctx.state.activity.getPublicActivity(row.id) : null,
+        activity: card.online && ctx.state?.activity ? await ctx.state.activity.getPublicActivity(row.id) : null,
       };
       socket.emit('user-profile', payload);
       cb(payload);
@@ -197,6 +197,47 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       socket.emit('profile-links-updated', { links });
     };
   });
+
+  // Banner color: an exact #rrggbb, or null to go back to the avatar's
+  // color. Anything else is refused rather than quietly reset.
+  change('set-banner-color', function* (tx, data) {
+    const color = data.color === null ? null : cleanHexColor(data.color);
+    if (data.color !== null && !color) return refuse('Invalid banner color');
+    yield profile.setBannerColor(tx, socket.user.id, color);
+    return () => {
+      updateOwnSockets({ bannerColor: color });
+      socket.emit('banner-color-updated', { color });
+    };
+  });
+
+  // Profile theme: two exact #rrggbb colors, top and bottom, or both null to
+  // turn it off. Anything else is refused.
+  change('set-profile-theme', function* (tx, data) {
+    const off = data.top === null && data.bottom === null;
+    const theme = off ? null : cleanProfileTheme(data.top, data.bottom);
+    if (!off && !theme) return refuse('Invalid profile theme');
+    yield profile.setProfileTheme(tx, socket.user.id, theme);
+    return () => {
+      updateOwnSockets({ profileTheme: theme });
+      socket.emit('profile-theme-updated', { theme });
+    };
+  });
+
+  // Avatar, and the border over it, broadcast so live views pick them up
+  // without a reconnect. The upload saved it already; what was saved is what
+  // goes out.
+  for (const picture of ['avatar', 'border']) {
+    change('set-' + picture, function* (tx) {
+      const row = yield profile.readProfile(tx, socket.user.id);
+      if (!row) return;
+      const url = isValidUploadPath(row[picture]) ? row[picture] : null;
+      return () => {
+        updateOwnSockets({ [picture]: url });
+        console.log(`[Profile] ${socket.user.username} broadcast ${picture}: ${url || '(removed)'}`);
+        return members.refresh(socket, { [picture]: url });
+      };
+    });
+  }
 
   // A birthday is set once and can never be changed. Hiding it keeps the date
   // and only takes it off the profile and member lists; Hide birth year

@@ -6,7 +6,7 @@ const path = require('path');
 const { verifyTokenAsync, generateTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
-const { parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
+const { cleanHexColor, cleanProfileTheme, parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
@@ -16,6 +16,14 @@ const { createPostgresPresence, channelMembers } = require('./postgresPresence')
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
 const registerPreferences = require('./preferences');
+const registerMemberRename = require('./memberRename');
+const registerNameColor = require('./nameColor');
+const registerAppActivity = require('./appActivity');
+const registerGameActivity = require('./gameActivity');
+const registerMemberDefaults = require('./memberDefaults');
+const registerBlockedNames = require('./blockedNames');
+const registerMessageStats = require('./messageStats');
+const { createActivity } = require('../activity');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
 const { runAsync } = require('../db/transactionSteps');
@@ -31,10 +39,11 @@ const registerForumUnread = require('./forumUnread');
 const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const registerReadMarkers = require('./readMarkers');
+const registerTags = require('./tags');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
-const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
+const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS, createSettingEffects } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
@@ -53,7 +62,10 @@ const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const permissions = createPermissions(db);
   const readPositions = createReadPositions(db);
-  const presence = createPostgresPresence(io, db, permissions);
+  const presence = createPostgresPresence(io, db, permissions, () => activity);
+  // Games and apps members report themselves. Its pollers are never started:
+  // linked accounts (Steam, Spotify, Last.fm) are outside this preview.
+  const activity = createActivity({ db, onChange: userId => { refreshAccount(userId); } });
   const logAudit = entry => writeAudit(db, entry);
   const posting = createPostgresPosting(io, db, readPositions, channelMembers);
   const messageActions = createPostgresMessageActions(io, db, channelMembers, roomAudience);
@@ -65,14 +77,17 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const channelSettings = {
     io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
   };
+  const tagChanges = new Map();
   const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
   const calendar = { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks, calendarChanges: new Map() };
   const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
   const profiles = {
     io, db, logAudit, postingChecks: posting.postingChecks, profileChanges: new Map(),
     memberView: { canOpenProfile: (user, targetId) => runAsync(opensProfile(db, permissions, user, targetId)) },
-    members: { sessionToken: generateTokenAsync, refresh: refreshMember, announceRename },
+    members: { sessionToken: generateTokenAsync, refresh: refreshMember, refreshAccount, announceRename },
+    state: { activity },
   };
+  const settingEffects = createSettingEffects({ io, automod, channelUsers: new Map(), logAudit });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -101,9 +116,13 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   }
 
   // Update this member in the lists of the rooms and DMs they are in.
-  async function refreshMember(socket) {
+  function refreshMember(socket) {
+    return refreshAccount(socket.user.id, socket.currentChannel);
+  }
+
+  async function refreshAccount(userId, extraCode) {
     try {
-      await presence.refreshUser(socket.user.id, socket.currentChannel);
+      await presence.refreshUser(userId, typeof extraCode === 'string' ? extraCode : null);
     } catch (err) {
       console.warn('[postgres-preview] profile presence refresh failed:', err.code || err.message);
     }
@@ -186,6 +205,17 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   }, 60000);
   expiryTimer.unref();
 
+  // The picker and tag writes each have their own per-account budget on
+  // top of the shared event limit, as in the SQLite socket handler.
+  function tagFlood(userId, bucket) {
+    const key = userId + ':' + bucket;
+    const now = Date.now();
+    const recent = (floods.get(key) || []).filter(at => now - at < 10000);
+    if (recent.length >= 20) return true;
+    recent.push(now);
+    floods.set(key, recent);
+    return false;
+  }
   const floods = new Map();
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
@@ -204,6 +234,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
         isAdmin: !!row.is_admin, isGuest: !!row.is_guest, pwv: row.password_version || 1,
         avatar: row.avatar || null, avatar_shape: row.avatar_shape || 'circle',
         border: row.border || null, borderTransform: parseBorderTransform(row.border_transform),
+        bannerColor: cleanHexColor(row.banner_color), profileTheme: cleanProfileTheme(row.profile_theme_top, row.profile_theme_bottom),
         animate_profile: row.animate_profile || 'trigger', ...status,
         createdAt: row.created_at, isSso: !!row.oidc_subject, e2ePassphrase: !!row.e2e_passphrase,
         bio: row.bio || '', profileLinks: profileLinksFromRow(row.profile_links), birthday: row.birthday || null, birthdaySetAt: row.birthday_set_at || null,
@@ -434,7 +465,14 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     });
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerProfiles(socket, profiles, on);
-    registerPreferences(socket, { db }, on);
+    registerPreferences(socket, { db, emitOnlineUsers: () => refreshMember(socket) }, on);
+    registerMemberRename(socket, profiles, on);
+    registerNameColor(socket, profiles, on);
+    registerAppActivity(socket, profiles, on);
+    registerGameActivity(socket, profiles, on);
+    registerMemberDefaults(socket, { io, db, settingEffects }, on);
+    registerBlockedNames(socket, { db, logAudit }, on);
+    registerMessageStats(socket, { db, postingChecks: posting.postingChecks }, on);
     registerEncryptionKeys(socket, { io, db }, on);
     registerRoleViews(socket, on, db, permissions);
     registerBadges(socket, { db, logAudit }, on);
@@ -454,6 +492,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerForumTopics(socket, { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks }, on);
     registerTopicCohosts(socket, { io, db, roomAudience }, on);
     registerPolls(socket, polls, on);
+    registerTags(socket, {
+      io, db, logAudit, roomAudience, tagChanges, floodCheck: bucket => tagFlood(socket.user.id, bucket),
+    }, on);
     registerReadMarkers(socket, { io, db }, on);
     registerCalendar(socket, calendar, on);
     registerBootstrapReads(socket, on);
