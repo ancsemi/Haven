@@ -9,7 +9,6 @@ const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const topicCohosts = require('../topicCohosts');
 const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
-const { getActiveTokenizer, minQueryChars, buildMatchQuery } = require('../searchIndex');
 const selfDestruct = require('../selfDestruct');
 const { applyTagsToMessage, applyTagsToFiles, fileTags, messageTags, setMessageTags, normalizeTagName, escapeLike, extractUploadPath, extractUploadPaths, effectiveLimits } = require('../uploadTags');
 const forumBlog = require('../forumBlog');
@@ -22,6 +21,8 @@ const forumUnread = require('../forumUnread');
 const threadNotify = require('../threadNotify');
 const protectedMessages = require('../protectedMessages');
 const mediaGroup = require('../mediaGroup');
+const messageFiles = require('../messageFiles');
+const { UPLOAD_PATH_RE, UPLOAD_PATH_EXACT_RE } = messageFiles;
 const { sizeCeiling, sizeRefusal, isGroupEnvelope, isPairEnvelope, editNeedsOriginalImage } = require('../messageLimits');
 const { REPLY_CONTEXT_SELECT, insertMessage, getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
 const { reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
@@ -41,7 +42,6 @@ const { groupHistoryFloor } = require('../groupHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
 const { advanceThreadRead, openThreadRead } = createReadPositions;
-const { mentionsMeCondition } = require('../mentionFilter');
 
 module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel, getChannelRoleChain,
@@ -103,30 +103,14 @@ module.exports = function register(socket, ctx) {
     return db.prepare("SELECT value FROM server_settings WHERE key = 'max_attachments'").get()?.value;
   }
 
-  const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
-  const UPLOAD_PATH_EXACT_RE = /^\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)$/;
-
-
   // Thread replies go with the message they hang from (ON DELETE CASCADE), so
   // a forum topic takes its replies, and a blog gallery every picture, with
   // it. Their files go too, each author's own, the same rule as any delete
   // (#5783). Read the replies before the delete; release after it.
   function repliesUnder(ids) {
-    const out = [];
-    const q = db.prepare('SELECT user_id, content FROM messages WHERE thread_id = ?');
-    for (const id of ids) out.push(...q.all(id));
-    return out;
+    return ids.flatMap(id => messageFiles.repliesUnder(db, id));
   }
-  async function releaseReplyUploads(replies) {
-    for (const r of replies) {
-      if (!Number.isInteger(r.user_id)) continue;
-      const rels = [];
-      UPLOAD_PATH_RE.lastIndex = 0;
-      let m;
-      while ((m = UPLOAD_PATH_RE.exec(r.content || '')) !== null) rels.push(m[1]);
-      for (const rel of releasableUploads(db, rels, [r.user_id])) await storage.softDelete(rel);
-    }
-  }
+  const releaseReplyUploads = replies => messageFiles.releaseReplyFiles(db, replies);
 
   // ── Get message history ─────────────────────────────────
   // What a bot account sent along with its text, checked; nothing for anyone
@@ -480,392 +464,6 @@ module.exports = function register(socket, ctx) {
       pinnedCount: db.prepare('SELECT COUNT(*) as cnt FROM pinned_messages WHERE channel_id = ? AND message_id > ?').get(channel.id, floor).cnt,
       ...(around ? { around: center } : {}),
       ...(threadReply ? { threadReply } : {})
-    });
-  });
-
-  // ── Search messages (global FTS5 across the user's channels) ─────────────
-  // Global by default: scoped to every non-DM channel the user is a member of,
-  // re-checked server-side on every query so results can never include content
-  // they can't access. in:#channel narrows to one channel; from:/has: filter on
-  // top. Paginated 25/page with a total count. DMs are searched client-side
-  // (E2E), so they never reach here. (search-overhaul phase 2)
-  const SEARCH_PAGE_SIZE = 25;
-  socket.on('search-messages', (data) => {
-    if (!data || typeof data !== 'object') return;
-    let query = typeof data.query === 'string' ? data.query.trim().slice(0, 300) : '';
-    if (!query) return;
-
-    // Per-account rate limit on the expensive FTS path. On trip we tell the
-    // client to stop its spinner and keep the results it already has; the
-    // toast text is rendered client-side for translation. (search-overhaul)
-    if (floodCheck('search')) {
-      return socket.emit('search-throttled', { token: data.token });
-    }
-
-    const tokenizer = getActiveTokenizer();
-    const page = (Number.isInteger(data.page) && data.page > 0) ? data.page : 1;
-    const sort = ['newest', 'oldest', 'relevant'].includes(data.sort) ? data.sort : 'newest';
-    // Opaque token echoed back so the client can drop stale (out-of-order) responses.
-    const token = data.token;
-
-    // ── Parse filters out of the query text ──
-    const filters = { from: null, in: null, has: null, pinned: null, before: null, after: null, during: null, tag: null, mentions: null };
-    query = query.replace(/\bfrom:(\S+)/gi, (_, v) => { filters.from = v; return ''; });
-    // tag: supports a quoted value so multi-word tags work (tags allow spaces);
-    // the filter picker and clickable message tags append the quoted form.
-    query = query.replace(/\btag:"([^"]+)"|\btag:(\S+)/gi, (_, quoted, bare) => { filters.tag = quoted || bare; return ''; });
-    // A leading # means "this is a channel code" (unambiguous, what the filter
-    // picker appends); without it, in: is treated as a channel name.
-    query = query.replace(/\bin:(#?)(\S+)/gi, (_, hash, v) => { filters.in = v; filters.inIsCode = !!hash; return ''; });
-    query = query.replace(/\bhas:(\S+)/gi, (_, v) => { filters.has = v.toLowerCase(); return ''; });
-    query = query.replace(/\bpinned:(\S+)/gi, (_, v) => { filters.pinned = v.toLowerCase(); return ''; });
-    query = query.replace(/\bbefore:(\S+)/gi, (_, v) => { filters.before = v; return ''; });
-    query = query.replace(/\bafter:(\S+)/gi, (_, v) => { filters.after = v; return ''; });
-    query = query.replace(/\bduring:(\S+)/gi, (_, v) => { filters.during = v; return ''; });
-    // mentions:me lists messages that @mention you or reply to you (the @ button).
-    query = query.replace(/\bmentions:me\b/gi, () => { filters.mentions = 'me'; return ''; });
-    query = query.trim();
-
-    // Only keep well-formed YYYY-MM-DD dates; drop anything else silently.
-    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-    ['before', 'after', 'during'].forEach(k => { if (filters[k] && !DATE_RE.test(filters[k])) filters[k] = null; });
-
-    const empty = { results: [], total: 0, page: 1, query: data.query, filters, token };
-    const conditions = [];
-    const params = [];
-
-    // ── Free-text MATCH (tokenizer-aware; skipped when there's no text) ──
-    let usesFts = false;
-    if (query.length > 0) {
-      if (query.length < minQueryChars(tokenizer)) return socket.emit('search-results', empty);
-      const matchExpr = buildMatchQuery(query, tokenizer);
-      if (matchExpr) { conditions.push('messages_fts MATCH ?'); params.push(matchExpr); usesFts = true; }
-    }
-
-    // Never dump the whole corpus: require free text or at least one filter.
-    const anyFilter = filters.from || filters.has || filters.in || filters.pinned ||
-                      filters.before || filters.after || filters.during || filters.tag || filters.mentions;
-    if (!usesFts && !anyFilter) {
-      return socket.emit('search-results', empty);
-    }
-
-    // ── Access scope: non-DM channels the user belongs to ──
-    if (filters.in) {
-      // #code resolves by unique code (unambiguous); a bare name resolves by
-      // name, which is not unique so it takes the first match.
-      const target = filters.inIsCode
-        ? db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(filters.in)
-        : db.prepare('SELECT id FROM channels WHERE name = ? COLLATE NOCASE AND is_dm = 0').get(filters.in);
-      if (!target) return socket.emit('search-results', empty);
-      if (!hasChannelAccess(target.id)) return socket.emit('search-results', empty);
-      conditions.push('m.channel_id = ?');
-      params.push(target.id);
-    } else {
-      const reachable = db.prepare(`
-        SELECT c.id, c.role_gate FROM channel_members cm
-        JOIN channels c ON c.id = cm.channel_id
-        WHERE cm.user_id = ? AND c.is_dm = 0
-      `).all(socket.user.id)
-        .filter(ch => socket.user.isAdmin || ctx.roleGateAllows(socket.user.id, ch))
-        .map(ch => ch.id);
-      if (!reachable.length) return socket.emit('search-results', empty);
-      conditions.push(`m.channel_id IN (${reachable.map(() => '?').join(',')})`);
-      params.push(...reachable);
-    }
-
-    // ── from:username filter ──
-    if (filters.from) {
-      conditions.push('(u.username = ? COLLATE NOCASE OR u.display_name = ? COLLATE NOCASE)');
-      params.push(filters.from, filters.from);
-    }
-
-    // ── has: filter (URL-pattern LIKE on content) ──
-    if (filters.has) {
-      switch (filters.has) {
-        case 'image':
-          conditions.push("(m.content LIKE '%/uploads/%.png%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.jpg%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.jpeg%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.gif%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.webp%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.svg%' ESCAPE '\\')");
-          break;
-        case 'file':
-          conditions.push("m.content LIKE '%/uploads/%' ESCAPE '\\'");
-          break;
-        case 'link':
-          conditions.push("(m.content LIKE '%http://%' ESCAPE '\\' OR m.content LIKE '%https://%' ESCAPE '\\')");
-          break;
-        case 'video':
-          conditions.push("(m.content LIKE '%/uploads/%.mp4%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.webm%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.mov%' ESCAPE '\\' OR m.content LIKE '%youtube.com%' ESCAPE '\\' OR m.content LIKE '%youtu.be%' ESCAPE '\\')");
-          break;
-        case 'audio':
-          conditions.push("(m.content LIKE '%/uploads/%.mp3%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.wav%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.ogg%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.m4a%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.flac%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.aac%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.opus%' ESCAPE '\\' OR m.content LIKE '%/uploads/%.weba%' ESCAPE '\\')");
-          break;
-      }
-    }
-
-    // ── pinned: filter ──
-    if (filters.pinned === 'true') {
-      conditions.push('m.id IN (SELECT message_id FROM pinned_messages)');
-    }
-
-    // ── tag: filter (non-strict, case-folded PREFIX match on an attachment
-    // tag) ── The value need not be a confirmed vocabulary tag; a typed prefix
-    // like "do" matches "dog", so partial queries still surface results. A
-    // message matches if any of its attachment tags starts with the value.
-    if (filters.tag) {
-      const norm = normalizeTagName(filters.tag);
-      if (!norm) return socket.emit('search-results', empty);
-      conditions.push("m.id IN (SELECT at.message_id FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id WHERE ut.name_norm LIKE ? ESCAPE '\\')");
-      params.push(escapeLike(norm.norm) + '%');
-    }
-
-    // ── mentions:me filter (src/mentionFilter.js) ──
-    if (filters.mentions) {
-      const me = db.prepare('SELECT username FROM users WHERE id = ?').get(socket.user.id);
-      const cond = me && mentionsMeCondition(socket.user.id, me.username);
-      if (!cond) return socket.emit('search-results', empty);
-      conditions.push(cond.sql);
-      params.push(...cond.params);
-    }
-
-    // ── date filters (created_at). during: is the whole named day. ──
-    if (filters.after)  { conditions.push('m.created_at >= ?'); params.push(filters.after); }
-    if (filters.before) { conditions.push('m.created_at < ?');  params.push(filters.before); }
-    if (filters.during) { conditions.push("m.created_at >= ? AND m.created_at < date(?, '+1 day')"); params.push(filters.during, filters.during); }
-
-    // FTS queries join through messages_fts so bm25() is available for ranking.
-    // Channels are joined so each result carries the channel it came from (the
-    // results now span channels, and the client jumps into that channel).
-    const fromSql = (usesFts
-      ? 'messages_fts JOIN messages m ON m.id = messages_fts.rowid LEFT JOIN users u ON m.user_id = u.id'
-      : 'messages m LEFT JOIN users u ON m.user_id = u.id')
-      + ' LEFT JOIN channels c ON c.id = m.channel_id';
-    const orderSql = sort === 'oldest' ? 'm.created_at ASC'
-      : (sort === 'relevant' && usesFts) ? 'bm25(messages_fts)'
-      : 'm.created_at DESC';
-    const whereSql = conditions.join(' AND ');
-
-    let results = [];
-    let total = 0;
-    try {
-      total = db.prepare(`SELECT count(*) AS n FROM ${fromSql} WHERE ${whereSql}`).get(...params).n;
-      results = db.prepare(`
-        SELECT m.id, m.content, m.created_at,
-               COALESCE(u.display_name, u.username, '[Deleted User]') AS username, u.id AS user_id,
-               c.name AS channel_name, c.code AS channel_code
-        FROM ${fromSql}
-        WHERE ${whereSql}
-        ORDER BY ${orderSql}
-        LIMIT ${SEARCH_PAGE_SIZE} OFFSET ?
-      `).all(...params, (page - 1) * SEARCH_PAGE_SIZE);
-    } catch (e) {
-      console.warn('[search] query failed:', e.message);
-      return socket.emit('search-results', empty);
-    }
-
-    results.forEach(r => {
-      if (r.created_at && !r.created_at.endsWith('Z')) r.created_at = utcStamp(r.created_at);
-    });
-
-    // Thread reply counts for this page's results. A result is a thread parent
-    // when other messages carry thread_id = its id. One grouped COUNT over the
-    // 25 ids (same idiom as the channel loader) drives a display-only badge on
-    // the client. (search-overhaul phase 3)
-    const resultIds = results.map(r => r.id);
-    if (resultIds.length) {
-      const ph = resultIds.map(() => '?').join(',');
-      const counts = db.prepare(
-        `SELECT thread_id, COUNT(*) AS n FROM messages WHERE thread_id IN (${ph}) GROUP BY thread_id`
-      ).all(...resultIds);
-      const countMap = new Map(counts.map(c => [c.thread_id, c.n]));
-      results.forEach(r => { r.thread_count = countMap.get(r.id) || 0; });
-
-      // Attachment tags for this page, so results render the same Tags footer as
-      // the channel view (and its chips are clickable). One deduped list per row.
-      const tagMap = new Map();
-      db.prepare(`
-        SELECT at.message_id, ut.name
-        FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
-        WHERE at.message_id IN (${ph}) ORDER BY ut.name_norm
-      `).all(...resultIds).forEach(row => {
-        if (!tagMap.has(row.message_id)) tagMap.set(row.message_id, []);
-        const arr = tagMap.get(row.message_id);
-        if (!arr.includes(row.name)) arr.push(row.name);
-      });
-      results.forEach(r => { const tg = tagMap.get(r.id); if (tg && tg.length) r.attachmentTags = tg; });
-    }
-
-    socket.emit('search-results', { results, total, page, query: data.query, filters, token });
-  });
-
-  // Tell the client the minimum query length for the active tokenizer (trigram
-  // needs 3 chars; word tokenizers 2) so the input gate matches the server.
-  socket.emit('search-config', { minChars: minQueryChars(), tokenizer: getActiveTokenizer() });
-
-  // ── Channel media gallery (#5350) ───────────────────────
-  // Returns categorized media + links from all messages in a channel.
-  // Photos / videos / audio / files come from /uploads/ URLs and the
-  // [file:name](/uploads/path) markdown wrapper. Links are http(s)://
-  // URLs in message bodies that don't point at /uploads/.
-  socket.on('get-channel-media', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const channel = db.prepare('SELECT id, is_dm, is_group FROM channels WHERE code = ?').get(code);
-    if (!channel) return;
-
-    const member = hasChannelAccess(channel.id);
-    if (!member && (!socket.user.isAdmin || channel.is_dm)) {
-      return socket.emit('error-msg', 'Not a member of this channel');
-    }
-
-    // Pull every message in this channel that mentions /uploads/ or http(s)://
-    // Cap at 5000 to avoid pathological loads on giant channels.
-    const rows = db.prepare(`
-      SELECT m.id, m.content, m.created_at, m.original_name,
-             m.persona_id, m.persona_username, m.persona_avatar,
-             COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username,
-             u.id as user_id
-      FROM messages m LEFT JOIN users u ON m.user_id = u.id
-      WHERE m.channel_id = ? AND m.id > ?
-        AND m.thread_id IS NULL
-        AND (m.content LIKE '%/uploads/%' ESCAPE '\\' OR m.content LIKE '%http://%' ESCAPE '\\' OR m.content LIKE '%https://%' ESCAPE '\\')
-      ORDER BY m.created_at DESC, m.id DESC
-      LIMIT 5000
-    `).all(channel.id, groupHistoryFloor(db, channel, socket.user.id));
-
-    const photos = [];
-    const videos = [];
-    const audios = [];
-    const files  = [];
-    const links  = [];
-
-    const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp|svg|avif)(?:$|[?#|])/i;
-    const VID_EXT = /\.(mp4|webm|mov|m4v|mkv|ogv)(?:$|[?#|])/i;
-    const AUD_EXT = /\.(mp3|wav|ogg|m4a|flac|aac|opus|weba)(?:$|[?#|])/i;
-
-    // [file:Original Name](/uploads/...|size) markdown wrapper
-    // File attachments use [file:name](url|size) format; capture url + size separately
-    const fileLinkRe = /\[file:([^\]]+)\]\((\/uploads\/[^)|\s]+)(?:\|([^)]*))?\)/g;
-    // bare /uploads/ URL (image markdown ![alt](/uploads/x) or plain path)
-    const uploadRe   = /(?:!\[[^\]]*\]\(([^)\s]+)\)|(\/uploads\/[^\s)]+))/g;
-    // http(s):// URLs (anywhere in content)
-    const httpRe     = /(https?:\/\/[^\s<>"']+)/gi;
-
-    // Resolve a /uploads/<name> path to a byte size from the media index.
-    // Memoized per request so a popular file is looked up once. Returns 0
-    // when the file is missing or the name is not a plain upload name.
-    const sizeCache = new Map();
-    const safeName = /^[\w\-.]+$/;
-    const liveBytes = db.prepare("SELECT bytes FROM media_objects WHERE rel_path = ? AND state = 'live'");
-    const sizeOf = (url) => {
-      if (!url || !url.startsWith('/uploads/')) return 0;
-      if (sizeCache.has(url)) return sizeCache.get(url);
-      const name = url.slice('/uploads/'.length);
-      if (!safeName.test(name)) { sizeCache.set(url, 0); return 0; }
-      let s = 0;
-      try { s = liveBytes.get(name)?.bytes || 0; } catch { /* index unreadable: counts as 0 bytes */ }
-      sizeCache.set(url, s);
-      return s;
-    };
-
-    for (const row of rows) {
-      const ts = row.created_at && !row.created_at.endsWith('Z') ? utcStamp(row.created_at) : row.created_at;
-      const seen = new Set(); // dedupe URLs within a single message
-      const baseEntry = (url, name, sizeHint) => {
-        let size = 0;
-        if (typeof sizeHint === 'number' && sizeHint > 0) size = sizeHint;
-        else if (typeof sizeHint === 'string' && /^\d+$/.test(sizeHint)) size = parseInt(sizeHint, 10);
-        else size = sizeOf(url);
-        return {
-          message_id: row.id,
-          url,
-          name: name || row.original_name || url.split('/').pop(),
-          size,
-          created_at: ts,
-          username: row.username,
-          user_id: row.user_id,
-        };
-      };
-
-      // 1) [file:name](url|size) wrappers
-      let m;
-      const content = row.content || '';
-      while ((m = fileLinkRe.exec(content)) !== null) {
-        const name = m[1];
-        const url  = m[2];
-        const sizeHint = m[3];
-        if (seen.has(url)) continue;
-        seen.add(url);
-        const entry = baseEntry(url, name, sizeHint);
-        if      (IMG_EXT.test(url)) photos.push(entry);
-        else if (VID_EXT.test(url)) videos.push(entry);
-        else if (AUD_EXT.test(url)) audios.push(entry);
-        else                        files.push(entry);
-      }
-      fileLinkRe.lastIndex = 0;
-
-      // 2) bare /uploads/ URLs / image markdown
-      while ((m = uploadRe.exec(content)) !== null) {
-        const rawUrl = m[1] || m[2];
-        if (!rawUrl || !rawUrl.startsWith('/uploads/')) continue;
-        // Strip trailing |size suffix that file attachments embed in the URL slot
-        const url = rawUrl.replace(/\|[^)]*$/, '');
-        if (seen.has(url)) continue;
-        seen.add(url);
-        const entry = baseEntry(url);
-        if      (IMG_EXT.test(url)) photos.push(entry);
-        else if (VID_EXT.test(url)) videos.push(entry);
-        else if (AUD_EXT.test(url)) audios.push(entry);
-        else                        files.push(entry);
-      }
-      uploadRe.lastIndex = 0;
-
-      // 3) http(s):// links, excluding /uploads/ (already counted above as
-      //    relative paths) and exclude raw image/video CDN links being
-      //    used as inline media (those are covered by link-preview, but
-      //    for the gallery we still treat them as 'link' to avoid noise).
-      while ((m = httpRe.exec(content)) !== null) {
-        const url = m[1].replace(/[)\].,!?]+$/, '');
-        if (seen.has(url)) continue;
-        // Skip same-origin /uploads (already captured)
-        if (/\/uploads\//i.test(url)) continue;
-        seen.add(url);
-        links.push(baseEntry(url, url));
-      }
-      httpRe.lastIndex = 0;
-    }
-
-    // Attach upload tags to each media entry so the gallery can filter by tag
-    // and show chips. Tags key on (message_id, rel_path); links have no backing
-    // /uploads/ file so they never carry tags. One batched query for the page.
-    const withUrls = [...photos, ...videos, ...audios, ...files];
-    const mediaMsgIds = [...new Set(withUrls.map(e => e.message_id))];
-    if (mediaMsgIds.length) {
-      const ph = mediaMsgIds.map(() => '?').join(',');
-      const tagRows = db.prepare(
-        `SELECT at.message_id, at.rel_path, ut.name
-           FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
-          WHERE at.message_id IN (${ph})
-          ORDER BY ut.name_norm`
-      ).all(...mediaMsgIds);
-      const tagIndex = new Map();
-      for (const r of tagRows) {
-        const key = `${r.message_id}|${r.rel_path}`;
-        if (!tagIndex.has(key)) tagIndex.set(key, []);
-        tagIndex.get(key).push(r.name);
-      }
-      for (const e of withUrls) {
-        const tags = tagIndex.get(`${e.message_id}|${e.url}`);
-        if (tags && tags.length) e.tags = tags;
-      }
-    }
-
-    socket.emit('channel-media', {
-      channelCode: code,
-      photos,
-      videos,
-      audios,
-      files,
-      links,
     });
   });
 
@@ -1262,19 +860,8 @@ module.exports = function register(socket, ctx) {
       if (roleStripped !== content) content = roleStripped;
     }
 
-    // Every line is read, not just the first, now that several uploads can
-    // share a message with text above them (#5799).
-    if (channel.text_enabled === 0) {
-      if (!mediaGroup.isMediaOnly(content) || channel.media_enabled === 0) {
-        return socket.emit('error-msg', 'Text messages are disabled in this channel');
-      }
-    }
-
-    if (channel.media_enabled === 0 && !socket.user.isAdmin) {
-      if (mediaGroup.hasMedia(content)) {
-        return socket.emit('error-msg', 'Media uploads are disabled in this channel');
-      }
-    }
+    const _switchWhy = messageFiles.switchRefusal(channel, content, socket.user);
+    if (_switchWhy) return socket.emit('error-msg', _switchWhy);
 
     // Bundled media: images/files attached alongside a text message are sent
     // as a separate socket event by the client. They've already consumed one
@@ -1487,18 +1074,8 @@ module.exports = function register(socket, ctx) {
       }
     }
 
-    // Encrypted DM files (#5699): the server cannot read an encrypted message
-    // to find the file it points at, so the sender names it. Only files this
-    // sender uploaded count, so nobody can get someone else's file removed.
-    let e2eFiles = null;
-    if (channel.is_dm && data.encrypted === true && Array.isArray(data.files)) {
-      const owns = db.prepare('SELECT 1 FROM upload_ownership WHERE rel_path = ? AND user_id = ?');
-      e2eFiles = data.files.slice(0, mediaGroup.MAX_GROUP_MEDIA)
-        .map(f => (typeof f === 'string' ? UPLOAD_PATH_EXACT_RE.exec(f) : null))
-        .map(m => (m ? m[1] : null))
-        .filter(rel => rel && isSafeUploadRelPath(rel) && owns.get(rel, socket.user.id));
-      e2eFiles = e2eFiles.length ? JSON.stringify([...new Set(e2eFiles)]) : null;
-    }
+    const e2eFiles = channel.is_dm && data.encrypted === true
+      ? runSync(messageFiles.sealedFiles(db, data.files, socket.user.id)) : null;
 
     try {
       const result = insertMessage(db, {
@@ -1867,178 +1444,6 @@ module.exports = function register(socket, ctx) {
     }, 10000);
   }
 
-  // ── Scheduled messages (#5638) ──────────────────────────
-  // Held on the server, so they go out whether or not the sender is online.
-  // Not for DMs: those are encrypted in the browser, and a message parked
-  // here in plain text would defeat that.
-  const SCHEDULE_MAX_DAYS = 30;
-  const SCHEDULE_MAX_PENDING = 25;
-  function parseSendAt(raw) {
-    const ts = Date.parse(typeof raw === 'string' ? raw : '');
-    if (!Number.isFinite(ts)) return null;
-    if (ts < Date.now() + 15000 || ts > Date.now() + SCHEDULE_MAX_DAYS * 86400000) return null;
-    return new Date(ts).toISOString();
-  }
-  // Only channels they can still open: the row outlives a removal until it
-  // comes due, and it would hand them the channel's new code.
-  function scheduledList(userId) {
-    return db.prepare(`
-      SELECT s.id, s.content, s.send_at, s.channel_id, c.code AS channelCode, c.name AS channelName
-      FROM scheduled_messages s JOIN channels c ON c.id = s.channel_id
-      WHERE s.user_id = ? ORDER BY s.send_at ASC
-    `).all(userId).filter(r => hasChannelAccess(r.channel_id)).map(r => ({ id: r.id, content: r.content, sendAt: r.send_at, channelCode: r.channelCode, channelName: r.channelName }));
-  }
-  function scheduleMaxChars() {
-    return parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_message_chars'").get()?.value) || 2000;
-  }
-  // A scheduled message may carry files like a live one: the typed text is
-  // held to the limit, with room for the upload lines, and the channel has
-  // to take media. Why it cannot be queued, or null.
-  function scheduleRefusal(content, channel, isAdmin) {
-    const why = sizeRefusal(content, channel, { maxChars: scheduleMaxChars(), maxAttachments: maxAttachmentsSetting() });
-    if (why) return why;
-    const media = mediaGroup.hasMedia(content);
-    if (channel.text_enabled === 0 && !(media && mediaGroup.isMediaOnly(content))) return 'Text messages are disabled in this channel';
-    if (media && channel.media_enabled === 0 && !isAdmin) return 'Media uploads are disabled in this channel';
-    return null;
-  }
-
-  socket.on('schedule-message', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    if (!data || typeof data !== 'object') return cb({ error: 'Invalid request' });
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!/^[a-f0-9]{8}$/i.test(code)) return cb({ error: 'Invalid channel' });
-    if (!isString(data.content, 1, sizeCeiling(scheduleMaxChars()))) return cb({ error: 'Nothing to send, or the message is too long' });
-    const sendAt = parseSendAt(data.sendAt);
-    if (!sendAt) return cb({ error: `Pick a time in the future, up to ${SCHEDULE_MAX_DAYS} days away` });
-    const channel = db.prepare('SELECT id, is_dm, read_only, text_enabled, media_enabled FROM channels WHERE code = ?').get(code);
-    if (!channel) return cb({ error: 'Channel not found' });
-    if (channel.is_dm) return cb({ error: 'Scheduled sends are not available in direct messages' });
-    const refusal = scheduleRefusal(data.content.trim(), channel, socket.user.isAdmin);
-    if (refusal) return cb({ error: refusal });
-    if (!hasChannelAccess(channel.id)) return cb({ error: 'Not a member of this channel' });
-    if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) return cb({ error: 'This channel is read-only' });
-    const mute = activeMuteNotice(socket.user.id);
-    if (mute) return cb({ error: mute });
-    const wait = youngAccountWait(channel.id);
-    if (wait) return cb({ error: wait.message, newAccountWait: wait.minutes });
-    const content = pingSafe(sanitizeText(data.content.trim()), socket.user.id, channel.id);
-    if (!content) return cb({ error: 'Nothing to send' });
-    // The same checks a live send gets, at the moment it is queued.
-    if (enforceAutomod(content, { surface: 'message', channelId: channel.id, markdown: true })) return cb({ error: 'That message was blocked' });
-    const pending = db.prepare('SELECT COUNT(*) AS c FROM scheduled_messages WHERE user_id = ?').get(socket.user.id).c;
-    if (pending >= SCHEDULE_MAX_PENDING) return cb({ error: `You already have ${SCHEDULE_MAX_PENDING} messages waiting to send` });
-    try {
-      const r = db.prepare('INSERT INTO scheduled_messages (user_id, channel_id, content, send_at) VALUES (?, ?, ?, ?)').run(socket.user.id, channel.id, content, sendAt);
-      cb({ success: true, id: r.lastInsertRowid, sendAt, items: scheduledList(socket.user.id) });
-    } catch (err) {
-      console.error('schedule-message error:', err);
-      cb({ error: 'Failed to schedule the message' });
-    }
-  });
-
-  socket.on('get-scheduled-messages', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : (typeof data === 'function' ? data : () => {});
-    try { cb({ items: scheduledList(socket.user.id) }); } catch { cb({ items: [] }); }
-  });
-
-  socket.on('update-scheduled-message', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    if (!data || typeof data !== 'object' || !isInt(data.id)) return cb({ error: 'Invalid request' });
-    const row = db.prepare('SELECT id, channel_id FROM scheduled_messages WHERE id = ? AND user_id = ?').get(data.id, socket.user.id);
-    if (!row || !hasChannelAccess(row.channel_id)) return cb({ error: 'That scheduled message is gone' });
-    if (!isString(data.content, 1, sizeCeiling(scheduleMaxChars()))) return cb({ error: 'Nothing to send, or the message is too long' });
-    const sendAt = parseSendAt(data.sendAt);
-    if (!sendAt) return cb({ error: `Pick a time in the future, up to ${SCHEDULE_MAX_DAYS} days away` });
-    const content = sanitizeText(data.content.trim());
-    if (!content) return cb({ error: 'Nothing to send' });
-    const chRow = db.prepare('SELECT id, is_dm, text_enabled, media_enabled FROM channels WHERE id = ?').get(row.channel_id);
-    const refusal = chRow ? scheduleRefusal(content, chRow, socket.user.isAdmin) : 'Channel not found';
-    if (refusal) return cb({ error: refusal });
-    if (enforceAutomod(content, { surface: 'edit', channelId: row.channel_id, markdown: true })) return cb({ error: 'That message was blocked' });
-    db.prepare('UPDATE scheduled_messages SET content = ?, send_at = ? WHERE id = ?').run(content, sendAt, row.id);
-    cb({ success: true, items: scheduledList(socket.user.id) });
-  });
-
-  socket.on('cancel-scheduled-message', (data, callback) => {
-    const cb = typeof callback === 'function' ? callback : () => {};
-    if (!data || typeof data !== 'object' || !isInt(data.id)) return cb({ error: 'Invalid request' });
-    db.prepare('DELETE FROM scheduled_messages WHERE id = ? AND user_id = ?').run(data.id, socket.user.id);
-    cb({ success: true, items: scheduledList(socket.user.id) });
-  });
-
-  // How long until this person may post here again under slow mode, in ms.
-  function scheduledSlowWait(userId, channelId) {
-    const row = db.prepare('SELECT slow_mode_interval FROM channels WHERE id = ?').get(channelId);
-    if (!row || !(row.slow_mode_interval > 0)) return 0;
-    if (db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId)?.is_admin || getUserEffectiveLevel(userId, channelId) >= 25) return 0;
-    return (slowModeTracker.get(`slow:${userId}:${channelId}`) || 0) + row.slow_mode_interval * 1000 - Date.now();
-  }
-
-  // Every 15 seconds, post whatever has come due. Membership is checked
-  // again at send time, so leaving a channel drops what was queued for it.
-  if (!global.__havenScheduleSweep) {
-    global.__havenScheduleSweep = setInterval(() => {
-      let due = [];
-      try {
-        due = db.prepare(`
-          SELECT s.id, s.user_id, s.channel_id, s.content, c.code, c.name AS channel_name
-          FROM scheduled_messages s JOIN channels c ON c.id = s.channel_id
-          WHERE s.send_at <= ? ORDER BY s.send_at ASC LIMIT 20
-        `).all(new Date().toISOString());
-      } catch (err) { console.error('[schedule-sweep] query error:', err.message); return; }
-      for (const row of due) {
-        try {
-          // Slow mode counts these like any other post: one too soon waits.
-          const wait = scheduledSlowWait(row.user_id, row.channel_id);
-          if (wait > 0) {
-            db.prepare('UPDATE scheduled_messages SET send_at = ? WHERE id = ?').run(new Date(Date.now() + wait).toISOString(), row.id);
-            continue;
-          }
-          db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(row.id);
-          const author = db.prepare('SELECT id, username, display_name, avatar, avatar_shape, border, border_transform, animate_profile, is_admin FROM users WHERE id = ?').get(row.user_id);
-          const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(row.channel_id, row.user_id);
-          if (!author || !member) continue;
-          // The rules at the moment it goes out, not when it was queued: a
-          // ban or a mute since then, a channel gone read-only, text-off or
-          // media-off, required roles lost, or mention_everyone taken away
-          // all count.
-          if (db.prepare('SELECT 1 FROM bans WHERE user_id = ?').get(author.id)) continue;
-          if (activeMuteNotice(author.id)) continue;
-          const chNow = db.prepare('SELECT id, read_only, text_enabled, media_enabled, role_gate FROM channels WHERE id = ?').get(row.channel_id);
-          if (!chNow) continue;
-          const media = mediaGroup.hasMedia(row.content);
-          if (chNow.text_enabled === 0 && !(media && mediaGroup.isMediaOnly(row.content))) continue;
-          if (media && chNow.media_enabled === 0 && !author.is_admin) continue;
-          if (!author.is_admin && chNow.read_only === 1 && !userHasPermission(author.id, 'read_only_override', chNow.id)) continue;
-          if (!author.is_admin && !ctx.roleGateAllows(author.id, chNow)) continue;
-          // A scheduled "@silent" message goes out silent too.
-          const sched = takeSilent(row.content);
-          const sendContent = pingSafe(sched.content, author.id, chNow.id);
-          slowModeTracker.set(`slow:${row.user_id}:${row.channel_id}`, Date.now());
-          const result = db.prepare('INSERT INTO messages (channel_id, user_id, content, silent) VALUES (?, ?, ?, ?)').run(row.channel_id, row.user_id, sendContent, sched.silent ? 1 : 0);
-          const message = {
-            id: result.lastInsertRowid, content: sendContent, created_at: new Date().toISOString(),
-            username: author.display_name || author.username, user_id: author.id,
-            avatar: author.avatar || null, avatar_shape: author.avatar_shape || 'circle',
-            border: author.border || null, borderTransform: parseBorderTransform(author.border_transform),
-            animateProfile: author.animate_profile || 'trigger',
-            reply_to: null, replyContext: null, reactions: [], edited_at: null, thread: null,
-            silent: sched.silent ? true : undefined
-          };
-          io.to(`channel:${row.code}`).emit('new-message', { channelCode: row.code, message });
-          sendPushNotifications(row.channel_id, row.code, row.channel_name, author.id, message.username, sendContent, { silent: sched.silent });
-          fireWebhookCallbacks(row.channel_id, row.code, message);
-          for (const [, s] of io.sockets.sockets) {
-            if (s.user && s.user.id === author.id) s.emit('scheduled-message-sent', { id: row.id, channelCode: row.code, channelName: row.channel_name });
-          }
-        } catch (err) {
-          console.error('[schedule-sweep] send error:', err.message);
-        }
-      }
-    }, 15000);
-  }
-
   // ── Typing indicator ────────────────────────────────────
   // The channel on screen, or a DM or group chat you are in: those are typed
   // in from the pop-out too, without being the channel on screen.
@@ -2262,25 +1667,12 @@ module.exports = function register(socket, ctx) {
     // waiting for this one, so let it move on to the next, or sleep.
     if (msg.destruct_at) selfDestruct.forget(msg.destruct_at);
 
-    const toRelease = [];
-    const uploadRe = UPLOAD_PATH_RE;
-    uploadRe.lastIndex = 0;
-    let m;
-    while ((m = uploadRe.exec(msg.content || '')) !== null) toRelease.push(m[1]);
-
-    // For E2E DMs, the message content is encrypted ciphertext, so the
-    // upload regex above can't find attachments. The client (which has the
-    // decrypted content) passes the URLs in `data.attachments`. (#5299)
-    // Either way, only the author's own attachments go (releasableUploads).
-    if (channel.is_dm && Array.isArray(data.attachments)) {
-      for (const url of data.attachments.slice(0, 50)) {
-        if (typeof url !== 'string') continue;
-        const match = url.match(UPLOAD_PATH_EXACT_RE);
-        if (!match || !isSafeUploadRelPath(match[1])) continue;
-        toRelease.push(match[1]);
-      }
-    }
-    for (const rel of releasableUploads(db, toRelease, [msg.user_id])) await storage.softDelete(rel);
+    // For E2E DMs, the message content is encrypted ciphertext, so its text
+    // names no files. The client (which has the decrypted content) passes the
+    // URLs in `data.attachments`. (#5299)
+    const toRelease = messageFiles.pathsIn(msg.content);
+    if (channel.is_dm) toRelease.push(...messageFiles.namedPaths(data.attachments));
+    await messageFiles.releaseFiles(db, toRelease, msg.user_id);
 
     io.to(`channel:${code}`).emit('message-deleted', {
       channelCode: code,
@@ -2527,12 +1919,8 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'This channel is read-only');
     }
     // The channel's text and media switches, as send-message applies them.
-    if (tChannelRow && tChannelRow.text_enabled === 0 && (!mediaGroup.isMediaOnly(content) || tChannelRow.media_enabled === 0)) {
-      return socket.emit('error-msg', 'Text messages are disabled in this channel');
-    }
-    if (tChannelRow && tChannelRow.media_enabled === 0 && mediaGroup.hasMedia(content) && !socket.user.isAdmin) {
-      return socket.emit('error-msg', 'Media uploads are disabled in this channel');
-    }
+    const tSwitchWhy = tChannelRow && messageFiles.switchRefusal(tChannelRow, content, socket.user);
+    if (tSwitchWhy) return socket.emit('error-msg', tSwitchWhy);
 
     if (refuseYoungAccount(channel.id)) return;
     content = sanitizeText(content);

@@ -1280,6 +1280,9 @@ CREATE INDEX idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT N
 
 CREATE INDEX idx_messages_thread ON messages(thread_id) WHERE thread_id IS NOT NULL;
 
+-- Word search. src/db/messageSearch.js asks with this same expression.
+CREATE INDEX idx_messages_words ON messages USING GIN (to_tsvector('simple', regexp_replace(normalize(regexp_replace(normalize(content, NFD), '[\u0300-\u036f]', '', 'g'), NFC), '[\u0001-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u007f]+', ' ', 'g')));
+
 CREATE INDEX idx_mod_cases_user ON mod_cases(user_id, created_at DESC);
 
 CREATE INDEX idx_message_log_author ON message_log(author_id);

@@ -75,6 +75,28 @@ test('a removed member does not learn the new code from their mutes or scheduled
   assert.ok(!knows(bob, after));
 });
 
+test('someone who lost a channel\'s role no longer sees or edits what they scheduled there', async () => {
+  const id = await channel('gatedlater');
+  const bob = await person('bob');
+  await join(bob, id);
+  // Straight into the database: the admin's requests are counted.
+  const key = Number(f.db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Later', 5, 'server')").run().lastInsertRowid);
+  f.db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)').run(bob.id, key);
+  f.db.prepare('UPDATE channels SET role_gate = ? WHERE id = ?').run(JSON.stringify({ mode: 'any', roles: [key] }), id);
+  const sendAt = new Date(Date.now() + 86400000).toISOString();
+  const made = await h.ask(bob.sock, 'schedule-message', { code: channelRow(id).code, content: 'later', sendAt });
+  assert.ok(made.success, JSON.stringify(made));
+  assert.deepStrictEqual(made.items.map((i) => i.id), [made.id]);
+  f.db.prepare('DELETE FROM user_roles WHERE user_id = ? AND role_id = ?').run(bob.id, key);
+  assert.deepStrictEqual((await h.ask(bob.sock, 'get-scheduled-messages', {})).items, []);
+  assert.match((await h.ask(bob.sock, 'update-scheduled-message', { id: made.id, content: 'x', sendAt })).error, /gone/);
+  // Taking it back is still theirs to do.
+  assert.ok((await h.ask(bob.sock, 'cancel-scheduled-message', { id: made.id })).success);
+  assert.ok(!f.db.prepare('SELECT 1 FROM scheduled_messages WHERE id = ?').get(made.id));
+  // New members join open channels, so do not leave a gated one behind.
+  f.db.prepare('UPDATE channels SET role_gate = NULL WHERE id = ?').run(id);
+});
+
 test('a removed member\'s voice bot is cut off before the code changes', async () => {
   const id = await channel('botroom', { hidden: true });
   const maker = await person('maker');
