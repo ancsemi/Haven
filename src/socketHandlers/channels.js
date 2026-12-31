@@ -11,7 +11,7 @@ const directMessages = require('../db/directMessages');
 module.exports = function register(socket, ctx) {
   const {
     io, db, state, userHasPermission, getUserEffectiveLevel,
-    broadcastChannelLists, getEnrichedChannels, getEnrichedChannelsAsync, emitOnlineUsers, emitDmPresence, resetPresenceSync,
+    broadcastChannelLists, emitOnlineUsers,
     handleVoiceLeave, broadcastVoiceUsers, generateUniqueSharedCode,
     logAudit, enforceAutomod,
     rotateChannelCode, botAudioManager
@@ -23,7 +23,7 @@ module.exports = function register(socket, ctx) {
   const { refuseYoungAccount } = require('./postingWait')(socket, ctx);
   // New one to one conversations per hour: NEW_DMS_PER_HOUR (helpers.js).
   // Existing conversations are not counted.
-  const { channelUsers, voiceUsers, activeMusic, musicQueues } = state;
+  const { voiceUsers, activeMusic, musicQueues } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
   // One entry per changed channel setting: which setting, and what it is now.
   const auditChannel = (channelId, setting, value) => {
@@ -54,25 +54,6 @@ module.exports = function register(socket, ctx) {
     if (!ch || !db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channelId, socket.user.id)) return false;
     return ctx.roleGateAllows(socket.user.id, ch);
   };
-
-  // ── Get user's channels ─────────────────────────────────
-  socket.on('get-channels', async () => {
-    try {
-      const joinRoom = (room) => socket.join(room);
-      // SQLite answers right here with no await, so channels-list keeps its
-      // place ahead of the other replies in the client's startup burst.
-      const channels = db.async?.kind === 'sqlite' || !getEnrichedChannelsAsync
-        ? getEnrichedChannels(socket.user.id, socket.user.isAdmin, joinRoom, null, true)
-        : await getEnrichedChannelsAsync(socket.user.id, socket.user.isAdmin, joinRoom, null, true);
-      socket.emit('channels-list', channels);
-      // Now in every DM room: let partners know this user is here (#5574).
-      if (emitDmPresence) emitDmPresence(socket.user.id);
-      ctx.dmCalls?.snapshotFor(socket);
-    } catch (err) {
-      console.error('Channel list failed:', err.message);
-      socket.emit('error-msg', 'Could not load channels');
-    }
-  });
 
   registerChannelStructure(socket, ctx);
   registerChannelSettings(socket, {
@@ -174,58 +155,6 @@ module.exports = function register(socket, ctx) {
   });
 
   registerChannelMembership(socket, ctx);
-
-  // ── Switch active channel ───────────────────────────────
-  socket.on('enter-channel', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const ch = db.prepare('SELECT id, is_dm FROM channels WHERE code = ?').get(code);
-    if (!ch) return;
-    const isMember = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(ch.id, socket.user.id);
-    if (!isMember) {
-      if (socket.user.isAdmin && !ch.is_dm) {
-        db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(ch.id, socket.user.id);
-      } else {
-        return socket.emit('error-msg', 'Not a member of this channel');
-      }
-    }
-    // Entering joins the channel's live room, which is reading it, so its
-    // required roles apply here as they do to its history.
-    if (!socket.user.isAdmin && !ch.is_dm && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(ch.id))) {
-      return socket.emit('error-msg', 'This channel needs a role you do not hold');
-    }
-
-    if (socket.currentChannel && socket.currentChannel !== code) {
-      const prevUsers = channelUsers.get(socket.currentChannel);
-      if (prevUsers) {
-        prevUsers.delete(socket.user.id);
-        emitOnlineUsers(socket.currentChannel);
-      }
-    }
-
-    socket.currentChannel = code;
-    socket.join(`channel:${code}`);
-    // Opening a channel shows its member list from the next update, so that
-    // update has to be the whole list for this socket.
-    resetPresenceSync(socket, code);
-
-    if (!channelUsers.has(code)) channelUsers.set(code, new Map());
-    channelUsers.get(code).set(socket.user.id, {
-      id: socket.user.id,
-      username: socket.user.displayName,
-      socketId: socket.id,
-      status: socket.user.status || 'online',
-      statusText: socket.user.statusText || '',
-      avatar: socket.user.avatar || null,
-      avatar_shape: socket.user.avatar_shape || 'circle'
-    });
-
-    emitOnlineUsers(code);
-  });
 
   // (#5389) Per-channel default role. Setting it auto-grants the role
   // (channel-scoped) to every existing member and every future joiner.

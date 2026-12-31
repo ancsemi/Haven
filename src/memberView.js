@@ -76,6 +76,38 @@ function* opensProfile(db, permissions, user, targetId, hiding = null) {
   return false;
 }
 
+/** May this person see who is in this channel? The admin and staff may,
+ *  and with the switch on, others only where they hold View Channel
+ *  Members. Fails closed. Steps for either backend; `hiding` as above. */
+function* viewsChannelMembers(db, permissions, user, channelId, hiding = null) {
+  if (!user) return false;
+  try {
+    const on = hiding ?? ((yield db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING))?.value === 'true');
+    if (!on || user.isAdmin) return true;
+    if (yield permissions.userHasPermission(user.id, 'view_channel_members', channelId)) return true;
+    for (const permission of STAFF_PERMS) {
+      if (yield permissions.userHasPermission(user.id, permission)) return true;
+    }
+  } catch (err) {
+    console.warn('[members] could not check who may see the member list, hiding it:', err.message);
+  }
+  return false;
+}
+
+/** A channel's members for @mention autocomplete and the member list. A ban
+ *  leaves channel_members alone on purpose, so an unban puts the person back
+ *  in exactly the channels they were in; banned accounts are left out here. */
+function mentionableMembers(db, channelId) {
+  return db.prepare(`
+    SELECT u.id, COALESCE(u.display_name, u.username) AS username, u.username AS "loginName",
+           CASE WHEN u.birthday_hidden = 0 THEN substr(u.birthday, 6) END AS birthday FROM users u
+    JOIN channel_members cm ON u.id = cm.user_id
+    LEFT JOIN bans b ON b.user_id = u.id
+    WHERE cm.channel_id = ? AND b.user_id IS NULL
+    ORDER BY COALESCE(u.display_name, u.username)
+  `).all(channelId);
+}
+
 function createMemberView({ db, userHasPermission, roleGateAllows }) {
   // Read once, then kept current by setHiding when the admin flips it.
   let hiding = null;
@@ -92,20 +124,9 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   }
   function setHiding(on) { hiding = !!on; }
 
-  function isStaff(user) {
-    return !!user.isAdmin || STAFF_PERMS.some(p => userHasPermission(user.id, p));
-  }
-
   /** May this person see who is in this channel? Fails closed. */
   function canViewChannelMembers(user, channelId) {
-    if (!user) return false;
-    if (!hidingOn()) return true;
-    try {
-      return !!user.isAdmin || userHasPermission(user.id, 'view_channel_members', channelId) || isStaff(user);
-    } catch (err) {
-      console.warn('[members] could not check who may see the member list, hiding it:', err.message);
-      return false;
-    }
+    return runSync(viewsChannelMembers(db, { userHasPermission }, user, channelId, hidingOn()));
   }
 
   /** The same answer for a connection's member list updates, which ask on
@@ -135,4 +156,4 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   return { canViewChannelMembers, forSocket, canSeeMember, canOpenProfile, setHiding };
 }
 
-module.exports = { createMemberView, opensProfile, ALLOWED_TTL_MS, SETTING };
+module.exports = { createMemberView, opensProfile, viewsChannelMembers, mentionableMembers, ALLOWED_TTL_MS, SETTING };
