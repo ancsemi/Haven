@@ -353,8 +353,14 @@ module.exports = function registerBackup(deps) {
     const entry = takeTicket(req.query.ticket, 'backup');
     if (!entry) return res.status(401).json({ error: 'This download link has expired. Start the backup again.' });
     // Still an admin, and not banned since the ticket was given out.
-    const admin = await require('../database').getDb()
-      .prepare('SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND NOT EXISTS (SELECT 1 FROM bans WHERE user_id = users.id)').get(entry.userId);
+    let admin;
+    try {
+      admin = await require('../database').getDb()
+        .prepare('SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND NOT EXISTS (SELECT 1 FROM bans WHERE user_id = users.id)').get(entry.userId);
+    } catch (err) {
+      console.error('[Backup] Could not check the admin:', err.message);
+      return res.status(500).json({ error: 'Backup failed' });
+    }
     if (!admin) return res.status(403).json({ error: 'Admin only' });
 
     // Resolve which sections to include

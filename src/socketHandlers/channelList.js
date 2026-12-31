@@ -136,12 +136,24 @@ module.exports = function createChannelLists({ db, userHasPermission, roleGateAl
   // ── getEnrichedChannels ─────────────────────────────────
   // `shared` (optional) carries per-channel answers that are the same for
   // every viewer, so a broadcast to thousands of people works them out once.
+  // The voice channel idle people are moved to is named by its code, so it is
+  // only named to people who can open it.
+  function hideClosedAfk(channels) {
+    const open = new Set(channels.map(ch => ch.code));
+    for (const ch of channels) {
+      if (ch.afk_sub_code && ch.afk_sub_code !== '__leave__' && !open.has(ch.afk_sub_code)) ch.afk_sub_code = null;
+    }
+  }
+
   function getEnrichedChannels(userId, isAdmin, joinRooms, shared = null, withMentions = false) {
     let channels = getChannelRows(userId, isAdmin);
 
     // A role gate hides the channel from anyone who fails it, membership or
     // not. Admins see everything, as they do for private channels.
-    if (!isAdmin) channels = channels.filter(ch => ch.is_dm || roleGateAllows(userId, ch));
+    if (!isAdmin) {
+      channels = channels.filter(ch => ch.is_dm || roleGateAllows(userId, ch));
+      hideClosedAfk(channels);
+    }
 
     if (channels.length > 0) {
       const channelIds = channels.map(c => c.id);
@@ -440,6 +452,7 @@ module.exports = function createChannelLists({ db, userHasPermission, roleGateAl
         if (ch.is_dm || await asyncPermissions.roleGateAllows(userId, ch)) visible.push(ch);
       }
       channels = visible;
+      hideClosedAfk(channels);
     }
 
     if (channels.length > 0) {

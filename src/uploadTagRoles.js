@@ -1,5 +1,7 @@
 'use strict';
 
+const { runAsync, runSync } = require('./db/transactionSteps');
+
 // Upload tags limited to a role (#5751). In Settings > Tags an admin can tie
 // a tag to a role, say an NSFW tag to the NSFW role people pick when they
 // join. Then only members who hold that role are offered the tag in the
@@ -20,9 +22,14 @@
 // channel and the ones above it, so a role given on a category counts in its
 // channels).
 function heldRoleIds(db, userId, channelIds = []) {
+  const steps = heldRoleSteps(db, userId, channelIds);
+  return db.kind === 'postgres' ? runAsync(steps) : runSync(steps);
+}
+
+function* heldRoleSteps(db, userId, channelIds) {
   const ids = (Array.isArray(channelIds) ? channelIds : []).filter(Number.isInteger);
   const scope = ids.length ? ` OR channel_id IN (${ids.map(() => '?').join(',')})` : '';
-  const rows = db.prepare(`SELECT role_id FROM user_roles WHERE user_id = ? AND (channel_id IS NULL${scope})`)
+  const rows = yield db.prepare(`SELECT role_id FROM user_roles WHERE user_id = ? AND (channel_id IS NULL${scope})`)
     .all(userId, ...ids);
   return new Set(rows.map(r => r.role_id));
 }
@@ -31,7 +38,8 @@ function heldRoleIds(db, userId, channelIds = []) {
 // unrestricted ones and those tied to a role they hold.
 function tagAccess(db, { userId, isAdmin = false, channelIds = [] } = {}) {
   if (isAdmin) return { all: true, held: new Set() };
-  return { all: false, held: heldRoleIds(db, userId, channelIds) };
+  const held = heldRoleIds(db, userId, channelIds);
+  return db.kind === 'postgres' ? held.then(ids => ({ all: false, held: ids })) : { all: false, held };
 }
 
 // Whether `access` lets someone use `tag` (a row carrying role_id). No access
@@ -54,13 +62,21 @@ function usableTagSql(access, alias = 'upload_tags') {
 
 // Admin: tie a tag to a role, or lift the limit with roleId null. Returns
 // { ok, tag } or { error } ('bad_request', 'not_found', 'no_role').
-function setTagRole(db, { tagId, roleId }) {
+function setTagRole(db, options) {
+  const steps = changeRole(db, options);
+  return db.kind === 'postgres' ? runAsync(steps) : runSync(steps);
+}
+
+function* changeRole(db, { tagId, roleId }) {
   if (!Number.isInteger(tagId)) return { error: 'bad_request' };
   if (roleId !== null && !Number.isInteger(roleId)) return { error: 'bad_request' };
-  const tag = db.prepare('SELECT id, name FROM upload_tags WHERE id = ?').get(tagId);
+  const tag = yield db.prepare('SELECT id, name FROM upload_tags WHERE id = ?' + (db.sql?.lock('update') || '')).get(tagId);
   if (!tag) return { error: 'not_found' };
-  if (roleId !== null && !db.prepare('SELECT 1 FROM roles WHERE id = ?').get(roleId)) return { error: 'no_role' };
-  db.prepare('UPDATE upload_tags SET role_id = ? WHERE id = ?').run(roleId, tagId);
+  if (roleId !== null) {
+    const role = yield db.prepare('SELECT 1 FROM roles WHERE id = ?' + (db.sql?.lock('share') || '')).get(roleId);
+    if (!role) return { error: 'no_role' };
+  }
+  yield db.prepare('UPDATE upload_tags SET role_id = ? WHERE id = ?').run(roleId, tagId);
   return { ok: true, tag: { id: tag.id, name: tag.name, roleId } };
 }
 

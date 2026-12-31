@@ -183,7 +183,7 @@ function lockAccountNames(db) {
 }
 
 function displayNameForUpdate(db, userId) {
-  return db.prepare('SELECT username, display_name, display_name_locked, password_version FROM users WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(userId);
+  return db.prepare('SELECT username, display_name, display_name_locked, password_version, is_admin FROM users WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(userId);
 }
 
 // Someone else's display name or login name. The login name counts even when
@@ -205,6 +205,13 @@ function setDisplayName(db, userId, name) {
   ];
   const run = ([sql, ...args]) => db.prepare(sql).run(...args);
   return db.kind === 'postgres' ? steps.reduce((done, step) => done.then(() => run(step)), Promise.resolve()) : steps.map(run).pop();
+}
+
+// (#5482) Locked while a moderator-set name is in force; null goes back to the
+// username and hands control back. Admins are never held to the lock (see
+// rename-user), so this can't strand anyone.
+function setModeratedName(db, userId, name) {
+  return db.prepare('UPDATE users SET display_name = ?, display_name_locked = ? WHERE id = ?').run(name, name === null ? 0 : 1, userId);
 }
 
 async function pastNames(db, userId) {
@@ -230,5 +237,5 @@ module.exports = {
   readProfile, profileServerRoles, profileChannel, profileChannelRoles, mergeProfileRoles, visibleProfileRoles, profileCard,
   avatarShape, animationMode, borderFit, setAvatarShape, setAnimationMode, setBorderFit, setBio, setBannerColor, setProfileTheme, setProfileLinks,
   cleanBirthday, birthdayForUpdate, birthdayChange, setBirthday,
-  lockAccountNames, displayNameForUpdate, conflictingDisplayName, setDisplayName, pastNames, dmPartners,
+  lockAccountNames, displayNameForUpdate, conflictingDisplayName, setDisplayName, setModeratedName, pastNames, dmPartners,
 };

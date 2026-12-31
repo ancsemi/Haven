@@ -157,6 +157,24 @@ async function lockTables(tx) {
   return tables;
 }
 
+// The tables a backup says it has. One that is damaged, or made by a newer
+// Haven, is refused before anything is emptied.
+async function listedTables(dir) {
+  const refuse = message => { throw Object.assign(new Error(message), { status: 400 }); };
+  let info;
+  try {
+    info = JSON.parse(await fs.promises.readFile(path.join(dir, 'tables.json'), 'utf8'));
+  } catch (err) {
+    console.warn('[Restore] Unreadable tables.json:', err.message);
+  }
+  const listed = info?.tables;
+  if (!listed || typeof listed !== 'object' || !Array.isArray(listed.users)) refuse('This backup is incomplete: its list of tables is missing');
+  if (!(info.schema <= VERSION)) refuse('This backup was made by a newer version of Haven. Update this server first');
+  const missing = Object.keys(listed).filter(name => !fs.existsSync(path.join(dir, path.basename(name) + '.jsonl')));
+  if (missing.length) refuse(`This backup is incomplete: ${missing.length} of its tables are missing`);
+  return listed;
+}
+
 /**
  * Replaces the contents of every table with the files in `dir`, inside the
  * caller's transaction, which has the tables from lockTables. Tables and
@@ -164,7 +182,7 @@ async function lockTables(tx) {
  * not have gets its default.
  */
 async function loadTables(tx, dir, tables) {
-  const listed = JSON.parse(await fs.promises.readFile(path.join(dir, 'tables.json'), 'utf8')).tables;
+  const listed = await listedTables(dir);
   await tx.exec(`TRUNCATE ${[...tables.keys()].map(quote).join(', ')}`);
   // Rows refer to each other across tables and within one, so the foreign
   // keys go on again, checking everything, once all rows are in.

@@ -6,7 +6,7 @@ const path = require('path');
 const { verifyTokenAsync, generateTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
-const { parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
+const { cleanHexColor, cleanProfileTheme, parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
 const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
 const { listReactions } = require('../db/messageReactions');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
@@ -16,6 +16,14 @@ const { createPostgresPresence, channelMembers } = require('./postgresPresence')
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
 const registerPreferences = require('./preferences');
+const registerMemberRename = require('./memberRename');
+const registerNameColor = require('./nameColor');
+const registerAppActivity = require('./appActivity');
+const registerGameActivity = require('./gameActivity');
+const registerMemberDefaults = require('./memberDefaults');
+const registerBlockedNames = require('./blockedNames');
+const registerMessageStats = require('./messageStats');
+const { createActivity } = require('../activity');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
 const { showBots } = require('../botMessages');
@@ -31,9 +39,15 @@ const registerAdminLists = require('./adminLists');
 const { topicList, forumTopics, decorateTopics } = require('./forumLists');
 const registerForumVotes = require('./forumVotes');
 const registerForumUnread = require('./forumUnread');
+const registerMessageSearch = require('./messageSearch');
+const registerChannelMedia = require('./channelMedia');
+const registerMessageNsfw = require('./messageNsfw');
+const registerDmReceipts = require('./dmReceipts');
+const registerScheduledMessages = require('./scheduledMessages');
 const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const registerReadMarkers = require('./readMarkers');
+const registerTags = require('./tags');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
@@ -43,6 +57,8 @@ const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
 const registerChannelStructure = require('./channelStructure');
+const registerChannelMembership = require('./channelMembership');
+const { rotateLiveChannelState } = require('../channelRotation');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
@@ -54,7 +70,10 @@ const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPolicyChange = () => {} } = {}) {
   const permissions = createPermissions(db);
   const readPositions = createReadPositions(db);
-  const presence = createPostgresPresence(io, db, permissions);
+  const presence = createPostgresPresence(io, db, permissions, () => activity);
+  // Games and apps members report themselves. Its pollers are never started:
+  // linked accounts (Steam, Spotify, Last.fm) are outside this preview.
+  const activity = createActivity({ db, onChange: userId => { refreshAccount(userId); } });
   const logAudit = entry => writeAudit(db, entry);
   const posting = createPostgresPosting(io, db, readPositions, channelMembers);
   const messageActions = createPostgresMessageActions(io, db, channelMembers, roomAudience);
@@ -66,20 +85,25 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   const channelSettings = {
     io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
   };
+  const tagChanges = new Map();
   const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
   const calendar = { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks, calendarChanges: new Map() };
   const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
   const profiles = {
     io, db, logAudit, postingChecks: posting.postingChecks, profileChanges: new Map(),
     memberView: { canOpenProfile: (user, targetId) => runAsync(opensProfile(db, permissions, user, targetId)) },
-    members: { sessionToken: generateTokenAsync, refresh: refreshMember, announceRename },
+    members: { sessionToken: generateTokenAsync, refresh: refreshMember, refreshAccount, announceRename },
+    state: { activity },
   };
+  const settingEffects = createSettingEffects({ io, automod, channelUsers: new Map(), logAudit });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
   let listBroadcastAgain = false;
   const groupState = { groupInviteLog: new Map() };
   const viewers = new Map();
+  const nsfwMarks = { io, db, logAudit, roomAudience, nsfwChanges: new Map() };
+  const scheduleSweep = registerScheduledMessages.startScheduleSweep({ io, db, roomAudience, postingChecks: posting.postingChecks });
   // Snapshot recipients while the room and its grants still exist. A stale
   // Socket.IO subscription alone does not grant access to forum or timer events.
   async function roomAudience(tx, room) {
@@ -102,9 +126,13 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   }
 
   // Update this member in the lists of the rooms and DMs they are in.
-  async function refreshMember(socket) {
+  function refreshMember(socket) {
+    return refreshAccount(socket.user.id, socket.currentChannel);
+  }
+
+  async function refreshAccount(userId, extraCode) {
     try {
-      await presence.refreshUser(socket.user.id, socket.currentChannel);
+      await presence.refreshUser(userId, typeof extraCode === 'string' ? extraCode : null);
     } catch (err) {
       console.warn('[postgres-preview] profile presence refresh failed:', err.code || err.message);
     }
@@ -124,10 +152,17 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     }
   }
 
-  async function linkPolicy() {
-    const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
+  async function linkPolicy(domains) {
+    domains ??= await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
     return automod.linkPolicyWithSettings(await postingSettings(db), domains);
   }
+
+  const adminLists = {
+    db, automod, linkPolicy, logAudit, automodChanges: new Map(),
+    async broadcastLinkPolicy(domains) {
+      io.except('bot-sockets').emit('link-policy', await linkPolicy(domains));
+    },
+  };
 
   function forgetRoom(code) {
     for (const [id, viewed] of viewers) {
@@ -139,6 +174,45 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     io.in('channel:' + code).socketsLeave('channel:' + code);
   }
 
+  function cutOff(userId, codes) {
+    for (const socket of io.sockets.sockets.values()) {
+      if (socket.user?.id !== userId) continue;
+      for (const code of codes) socket.leave('channel:' + code);
+      if (codes.includes(socket.currentChannel)) socket.currentChannel = null;
+      if (codes.includes(viewers.get(socket.id))) viewers.delete(socket.id);
+    }
+  }
+
+  // The people entitled to the channel move to its new code and are told it.
+  // A subscription that outlived its access stays behind.
+  function moveRoom({ channelId, oldCode, newCode }, audience) {
+    const entitled = new Set(audience);
+    for (const id of [...(io.sockets.adapter.rooms.get('channel:' + oldCode) || [])]) {
+      if (!entitled.has(id)) io.sockets.sockets.get(id)?.leave('channel:' + oldCode);
+    }
+    // Voice and bots, the rest of the live state, are not on this server yet.
+    rotateLiveChannelState(io, { streamViewers: new Map(), pendingVoiceLeave: new Map(), pendingTempDelete: new Map() }, channelId, oldCode, newCode);
+    for (const [id, code] of viewers) if (code === oldCode) viewers.set(id, newCode);
+    broadcastChannelLists();
+  }
+
+  async function refreshLists(userId) {
+    for (const socket of [...io.sockets.sockets.values()].filter(s => s.user?.id === userId)) {
+      try {
+        const account = await currentAccount(socket);
+        if (account) await sendChannelList(socket, !!account.is_admin);
+      } catch (err) {
+        console.warn('[postgres-preview] channel list refresh failed:', err.code || err.message);
+      }
+    }
+  }
+
+  const channelMembership = {
+    io, db, generateChannelCode, roomAudience, moveRoom, refreshLists, liveAccess: { cutOff },
+    emitOnlineUsers: code => presence.emitMembers(code)
+      .catch(err => console.warn('[postgres-preview] member list refresh failed:', err.code || err.message)),
+  };
+
   let activeSweep;
   const expiryTimer = setInterval(() => {
     if (activeSweep) return;
@@ -148,7 +222,28 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   }, 60000);
   expiryTimer.unref();
 
+  // The picker and tag writes each have their own per-account budget on
+  // top of the shared event limit, as in the SQLite socket handler.
+  function tagFlood(userId, bucket) {
+    const key = userId + ':' + bucket;
+    const now = Date.now();
+    const recent = (floods.get(key) || []).filter(at => now - at < 10000);
+    if (recent.length >= 20) return true;
+    recent.push(now);
+    floods.set(key, recent);
+    return false;
+  }
   const floods = new Map();
+  // Ten searches in ten seconds, as on SQLite.
+  const searches = new Map();
+  function searchLimited(userId) {
+    const now = Date.now();
+    const times = (searches.get(userId) || []).filter(at => now - at < 10000);
+    const limited = times.length >= 10;
+    if (!limited) times.push(now);
+    searches.set(userId, times);
+    return limited;
+  }
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
@@ -166,6 +261,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
         isAdmin: !!row.is_admin, isGuest: !!row.is_guest, pwv: row.password_version || 1,
         avatar: row.avatar || null, avatar_shape: row.avatar_shape || 'circle',
         border: row.border || null, borderTransform: parseBorderTransform(row.border_transform),
+        bannerColor: cleanHexColor(row.banner_color), profileTheme: cleanProfileTheme(row.profile_theme_top, row.profile_theme_bottom),
         animate_profile: row.animate_profile || 'trigger', ...status,
         createdAt: row.created_at, isSso: !!row.oidc_subject, e2ePassphrase: !!row.e2e_passphrase,
         bio: row.bio || '', profileLinks: profileLinksFromRow(row.profile_links), birthday: row.birthday || null, birthdaySetAt: row.birthday_set_at || null,
@@ -400,28 +496,45 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     });
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerProfiles(socket, profiles, on);
-    registerPreferences(socket, { db }, on);
+    registerPreferences(socket, { db, emitOnlineUsers: () => refreshMember(socket) }, on);
+    registerMemberRename(socket, profiles, on);
+    registerNameColor(socket, profiles, on);
+    registerAppActivity(socket, profiles, on);
+    registerGameActivity(socket, profiles, on);
+    registerMemberDefaults(socket, { io, db, settingEffects }, on);
+    registerBlockedNames(socket, { db, logAudit }, on);
+    registerMessageStats(socket, { db, postingChecks: posting.postingChecks }, on);
     registerEncryptionKeys(socket, { io, db }, on);
     registerRoleViews(socket, on, db, permissions);
     registerBadges(socket, { db, logAudit }, on);
     registerChannelTypes(socket, channelSettings, on);
     registerChannelSettings(socket, channelSettings, on);
     registerChannelFunctions(socket, channelSettings, on);
-    registerAdminLists(socket, { db, linkPolicy }, on);
+    registerAdminLists(socket, adminLists, on);
     registerChannelStructure(socket, {
       io, db, broadcastChannelLists, generateChannelCode, roomAudience, forgetRoom,
       creationTopicRefusal: posting.creationTopicRefusal,
     }, on);
+    registerChannelMembership(socket, channelMembership, on);
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
     registerForumVotes(socket, forumVotes, on);
+    registerMessageSearch(socket, { db, floodCheck: () => searchLimited(socket.user.id) }, on);
+    registerChannelMedia(socket, { db }, on);
+    registerMessageNsfw(socket, nsfwMarks, on);
+    registerScheduledMessages(socket, { io, db }, on);
     registerForumUnread(socket, { io, db }, on);
     registerForumTopics(socket, { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks }, on);
     registerTopicCohosts(socket, { io, db, roomAudience }, on);
     registerPolls(socket, polls, on);
+    registerTags(socket, {
+      io, db, logAudit, roomAudience, tagChanges, floodCheck: bucket => tagFlood(socket.user.id, bucket),
+    }, on);
     registerReadMarkers(socket, { io, db }, on);
     registerCalendar(socket, calendar, on);
     registerBootstrapReads(socket, on);
+    // After registerReadMarkers: a receipt tells what mark-read has saved.
+    registerDmReceipts(socket, { io, db }, on);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.
     for (const event of ['visibility-change','get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
@@ -469,6 +582,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;
+      await scheduleSweep.stop();
       viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close();
     },
   };

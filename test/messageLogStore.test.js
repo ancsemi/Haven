@@ -115,6 +115,20 @@ test('preserved files are never purged, and wiping a member takes everything of 
   assert.deepEqual(store.list(db).entries.map(e => e.messageId), [12]);
 });
 
+test('one entry can be deleted, preserved or not, and a file another entry lists stays listed', () => {
+  const { db, lobby, row } = setup();
+  store.recordDeletes(db, lobby, [row(10, '/uploads/a/one.png /uploads/a/both.png'), row(11, '/uploads/a/both.png')], { id: 9, username: 'mod' }, 'moderator');
+  const one = store.list(db).entries.find(e => e.messageId === 10).id;
+  store.setPreserved(db, one, { id: 9, username: 'mod' }, true);
+
+  const gone = store.removeEntry(db, one);
+  assert.equal(gone.row.message_id, 10);
+  assert.deepEqual(gone.released.sort(), ['a/both.png', 'a/one.png']);
+  assert.deepEqual(store.unlisted(db, gone.released), ['a/one.png']);
+  assert.deepEqual(store.list(db).entries.map(e => e.messageId), [11]);
+  assert.equal(store.removeEntry(db, one), null);
+});
+
 test('a reader sees only the channels given, filters by member or message, and pages go back in time', () => {
   const { db, row } = setup();
   for (let i = 0; i < 5; i++) store.recordDeletes(db, { id: 1, name: 'lobby' }, [row(30 + i, `m${i}`)], { id: 9, username: 'mod' }, 'moderator');

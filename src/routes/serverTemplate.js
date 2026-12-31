@@ -85,6 +85,8 @@ module.exports = function registerServerTemplate(deps) {
       const effects = runtime.settingEffects;
       require('../automod').invalidate();
       await runtime.syncRoleGateMemberships();
+      // PostgreSQL looks the audience up for every message: nobody has a room to leave.
+      runtime.leaveLostGates?.();
       runtime.broadcastChannelLists();
       // Holders of a role the template created or changed get their new
       // permissions now, as when a role is edited in Settings.

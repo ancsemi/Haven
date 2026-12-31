@@ -72,6 +72,7 @@ const registerRoles      = require('./roles');
 const registerAdmin      = require('./admin');
 const { createSettingEffects } = require('./settingEffects');
 const createRoleRefresh  = require('./roleRefresh');
+const { reachableChannelByCode } = require('./channelAccess');
 const registerFerry      = require('./ferry');
 const registerGroupE2E   = require('./groupE2E');
 const registerTags       = require('./tags');
@@ -97,6 +98,9 @@ const registerMoveToThread = require('./moveToThread');
 const registerChannelAddAll = require('./channelAddAll');
 const registerChannelMerge = require('./channelMerge');
 const registerMessageNsfw = require('./messageNsfw');
+const registerMessageSearch = require('./messageSearch');
+const registerChannelMedia = require('./channelMedia');
+const registerScheduledMessages = require('./scheduledMessages');
 const registerBlockedNames = require('./blockedNames');
 const registerAuditStream = require('./auditStream');
 const { createAuditStream } = require('../auditStream');
@@ -263,7 +267,11 @@ function setupSocketHandlers(io, db, opts = {}) {
   // What a saved server setting sets off: live updates and follow-ups.
   const settingEffects = createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit });
   // Live pushes to people whose roles or role permissions changed.
-  const roleRefresh = createRoleRefresh({ io, db, state, userHasPermission, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions, getUserRoles, emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream });
+  const roleRefresh = createRoleRefresh({
+    io, db, state, userHasPermission, getUserEffectiveLevel, getUserPermissions, getUserGlobalPermissions, getUserRoles,
+    emitOnlineUsers, getEnrichedChannels, onRolesChanged: checkBotAuditStream, rotateHiddenCodes, roleGateAllows,
+    get liveAccess() { return liveAccess; },
+  });
 
   // ── Voice relay (Large Server Setup) ─────────────────────
   // Off unless the admin turns it on. When its worker process goes away, the
@@ -1891,8 +1899,9 @@ function setupSocketHandlers(io, db, opts = {}) {
           if (lastActive && lastActive < cutoff) {
             const userSocket = io.sockets.sockets.get(user.socketId);
             if (!userSocket) continue;
-            if (afkConfig.afkSubCode === '__leave__') {
-              // Disconnect rather than move (#5801).
+            if (afkConfig.afkSubCode === '__leave__' || !reachableChannelByCode({ db, roleGateAllows }, userSocket.user, afkConfig.afkSubCode)) {
+              // Disconnect rather than move (#5801), or when the idle channel
+              // is one they cannot open.
               userSocket.emit('voice-afk-leave', { channelCode: code, minutes: afkConfig.timeout });
             } else {
               userSocket.emit('voice-afk-move', { channelCode: afkConfig.afkSubCode });
@@ -1997,7 +2006,23 @@ function setupSocketHandlers(io, db, opts = {}) {
     if (rows.length) broadcastChannelLists();
   }
 
+  // For people who lost channels with a role rather than by being removed.
+  // Only a channel with a hidden code can be joined again with it: a private
+  // one refuses codes, and an open one is open.
+  function rotateHiddenCodes(channelIds) {
+    let changed = false;
+    for (const id of channelIds || []) {
+      const ch = db.prepare("SELECT id, code FROM channels WHERE id = ? AND is_dm = 0 AND is_private = 0 AND code_visibility = 'private'").get(id);
+      if (!ch) continue;
+      try { rotateChannelCode(ch.id, ch.code); changed = true; } catch (err) { console.error('Code rotation after a role change failed:', err.message); }
+    }
+    if (changed) broadcastChannelLists();
+  }
+
   function rotateChannelCode(channelId, oldCode) {
+    // The rotation tells the channel's connected bots the new code, so a bot
+    // whose maker just lost the channel goes first, not at the next sweep.
+    reconcileBotVoiceAccess(io, db, state, revokeBotVoiceAccess);
     const newCode = generateUniqueSharedCode(oldCode);
     if (persistChannelCodeRotation(db, channelId, oldCode, newCode)) automod.invalidate();
     rotateLiveChannelState(io, state, channelId, oldCode, newCode);
@@ -2502,6 +2527,9 @@ function setupSocketHandlers(io, db, opts = {}) {
     const BROWSE_EVENTS = new Set([
       'enter-channel', 'get-messages', 'mark-read', 'get-channel-members',
       'request-voice-users', 'get-voice-counts', 'get-channels',
+      // The phone app asks for these once per channel when its Activity
+      // screen opens, which used up the allowance that sending relies on.
+      'get-channel-threads', 'get-forum-unread', 'get-pinned-messages',
     ]);
 
     // Read-only key lookups, limited by the 'keys' bucket so a group DM full
@@ -2821,7 +2849,7 @@ function setupSocketHandlers(io, db, opts = {}) {
       dropRelayUser, closeRelaySources,
       getEnrichedChannels, getEnrichedChannelsAsync, handleVoiceLeave, pruneStaleVoiceUsers,
       liveAccess,
-      broadcastStreamInfo, touchVoiceActivity, rotateChannelCode, rotatePrivateCodesAfterRemoval,
+      broadcastStreamInfo, touchVoiceActivity, rotateChannelCode, rotatePrivateCodesAfterRemoval, rotateHiddenCodes,
       // Push / webhooks
       sendPushNotifications, fireWebhookCallbacks, fireWebhookEvent, deliverBotInteraction, dmCalls,
       // Ferry (Discord bridge)
@@ -2897,6 +2925,11 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerChannelAddAll(socket, ctx);
     registerChannelMerge(socket, ctx);
     registerMessageNsfw(socket, ctx);
+    registerMessageSearch(socket, ctx);
+    registerChannelMedia(socket, ctx);
+    registerScheduledMessages(socket, ctx);
+    // One for the whole server, started by the first connection.
+    global.__havenScheduleSweep ??= registerScheduledMessages.startScheduleSweep(ctx);
     registerBlockedNames(socket, ctx);
     registerAuditStream(socket, ctx);
     registerMessageLog(socket, ctx);
@@ -3044,7 +3077,7 @@ function setupSocketHandlers(io, db, opts = {}) {
 
   // Handed back so server.js can mount the account-linking HTTP routes against
   // the same engine instance the socket layer is using.
-  return { kickFromChannel, activity, state, userHasPermission, getUserEffectiveLevel, rotatePrivateCodesAfterRemoval, broadcastChannelLists, syncRoleGateMemberships, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, sendPushNotifications, messageLog };
+  return { kickFromChannel, activity, state, userHasPermission, getUserEffectiveLevel, rotatePrivateCodesAfterRemoval, broadcastChannelLists, syncRoleGateMemberships, settingEffects, logAudit, roleGateAllows, refreshRoleHolders: roleRefresh.refreshRoleHolders, leaveLostGates: roleRefresh.leaveLostGates, sendPushNotifications, messageLog };
 }
 
 module.exports = { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext };

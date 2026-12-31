@@ -1016,6 +1016,10 @@
       "value": "0"
     },
     {
+      "key": "browser_sign_in",
+      "value": "true"
+    },
+    {
       "key": "published_themes",
       "value": "[]"
     },

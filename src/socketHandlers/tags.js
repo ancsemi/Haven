@@ -19,149 +19,162 @@
  * hit per keystroke, so it gets its own tight per-account flood bucket
  * (`tagSearch`) on top of the shared event budget; the composer also debounces.
  */
+const createPermissions = require('./asyncPermissions');
+const { emitRoom } = require('./channelManagement');
+const { transactionSteps, serializableSteps, deliverSteps, inOrder } = require('../db/transactionSteps');
 const {
   searchTags, MAX_TAG_LEN, effectiveLimits,
   listAllTags, createTag, renameTag, deleteTag,
 } = require('../uploadTags');
 const { tagAccess, setTagRole } = require('../uploadTagRoles');
 
-module.exports = function register(socket, ctx) {
-  const { db, io, floodCheck, userHasPermission, getChannelRoleChain } = ctx;
-  const tagName = (id) => db.prepare('SELECT name FROM upload_tags WHERE id = ?').get(id)?.name || null;
-  const auditTag = (action, name, details) => {
-    if (typeof ctx.logAudit === 'function') ctx.logAudit({ actor: socket.user, action, target_type: 'tag', target_name: name, details });
-  };
+module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
+  const { db, floodCheck } = ctx;
+  const pg = db.kind === 'postgres';
+  const permissionsFor = tx => pg ? createPermissions(tx) : ctx;
 
-  const canManageTags = () =>
-    socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags');
-
-  // Recompute and rebroadcast the tag footer of every message a mutation
-  // touched, so anyone with those messages on screen sees the rename/delete
-  // land live. `targets` is the [{ messageId, channelCode }] the uploadTags
-  // helper gathered by iterating the tag's attachment associations.
-  const readFull = db.prepare(
-    `SELECT ut.name FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
-      WHERE at.message_id = ? ORDER BY ut.name_norm`
-  );
-  const rebroadcastTargets = (targets) => {
-    for (const { messageId, channelCode } of targets || []) {
-      const tags = readFull.all(messageId).map(r => r.name);
-      io.to(`channel:${channelCode}`).emit('message-tags-updated', { channelCode, messageId, tags });
+  // Read the grants and the vocabulary from the same snapshot.
+  function read(work, respond, fallback) {
+    const failed = err => {
+      console.warn('[tags] read failed:', err.message);
+      respond(fallback);
+    };
+    let result;
+    try {
+      result = transactionSteps(db, work, { readOnly: true });
+    } catch (err) {
+      return failed(err);
     }
-  };
+    return pg ? result.then(respond, failed) : respond(result);
+  }
 
-  socket.on('search-upload-tags', (data, cb) => {
+  on('search-upload-tags', (data, cb) => {
     const respond = typeof cb === 'function' ? cb : () => {};
     if (!data || typeof data !== 'object') return respond({ tags: [] });
     const query = typeof data.query === 'string' ? data.query : '';
     if (query.length > MAX_TAG_LEN) return respond({ tags: [] });
-
     if (floodCheck('tagSearch')) return respond({ error: 'rate_limited', tags: [] });
 
-    try {
-      // Roles held in the channel being tagged count too, when the picker
-      // names one the searcher belongs to; otherwise only server-wide roles.
+    return read(function* (tx) {
+      // Channel and inherited roles count only for a member of this channel.
+      const userId = socket.user.id;
       let channelIds = [];
       if (typeof data.code === 'string' && /^[a-f0-9]{8}$/i.test(data.code)) {
-        const ch = db.prepare(
+        const ch = yield tx.prepare(
           'SELECT c.id FROM channels c JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = ? WHERE c.code = ?'
-        ).get(socket.user.id, data.code);
-        if (ch) channelIds = getChannelRoleChain(ch.id);
+        ).get(userId, data.code);
+        if (ch) channelIds = yield permissionsFor(tx).getChannelRoleChain(ch.id);
       }
-      const access = tagAccess(db, { userId: socket.user.id, isAdmin: !!socket.user.isAdmin, channelIds });
-      // Empty query browses the whole vocabulary (picker just opened); a typed
-      // query narrows by prefix. Both capped inside searchTags.
-      respond({ tags: searchTags(db, query, 100, access) });
-    } catch (e) {
-      // An empty list offers nothing, which is the safe answer here.
-      console.warn('[tags] search failed:', e.message);
-      respond({ tags: [] });
-    }
+      const user = yield tx.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
+      if (!user) return { tags: [] };
+      const access = yield tagAccess(tx, { userId, isAdmin: !!user.is_admin, channelIds });
+      return { tags: yield searchTags(tx, query, 100, access) };
+    }, respond, { tags: [] });
   });
 
-  // ── Admin Tags panel (Phase 4) ────────────────────────
-  socket.on('admin-list-tags', (data, cb) => {
+  on('admin-list-tags', (data, cb) => {
     const respond = typeof cb === 'function' ? cb : () => {};
-    if (!canManageTags()) return respond({ error: 'forbidden' });
-    try {
-      // The roles a tag can be limited to (#5751), for the panel's picker.
-      const roles = db.prepare('SELECT id, name FROM roles ORDER BY level DESC, name COLLATE NOCASE').all();
-      respond({ tags: listAllTags(db), roles });
-    } catch (e) {
-      console.warn('[tags] list failed:', e.message);
-      respond({ error: 'failed' });
-    }
+    return read(function* (tx) {
+      if (!(yield permissionsFor(tx).userHasPermission(socket.user.id, 'manage_tags'))) return { error: 'forbidden' };
+      const roles = yield tx.prepare('SELECT id, name FROM roles ORDER BY level DESC, LOWER(name)').all();
+      return { tags: yield listAllTags(tx), roles };
+    }, respond, { error: 'failed' });
   });
 
-  // Limit a tag to a role, or lift the limit with roleId null (#5751).
-  socket.on('admin-set-tag-role', (data, cb) => {
-    const respond = typeof cb === 'function' ? cb : () => {};
-    if (!canManageTags()) return respond({ error: 'forbidden' });
-    if (!data || typeof data !== 'object' || !Number.isInteger(data.tagId)) return respond({ error: 'bad_request' });
-    const roleId = data.roleId === null || data.roleId === undefined ? null : data.roleId;
-    if (roleId !== null && !Number.isInteger(roleId)) return respond({ error: 'bad_request' });
-    if (floodCheck('tagEdit')) return respond({ error: 'rate_limited' });
-    try {
-      const result = setTagRole(db, { tagId: data.tagId, roleId });
-      if (result && !result.error) {
-        const role = roleId ? db.prepare('SELECT name FROM roles WHERE id = ?').get(roleId)?.name : null;
-        auditTag('tag_update', tagName(data.tagId), { role: role || 'anyone' });
+  // A create and a rename can affect the same name. Order all vocabulary
+  // edits together so the live footers arrive in commit order.
+  function edit(event, valid, work) {
+    on(event, (data, callback) => {
+      const respond = typeof callback === 'function' ? callback : () => {};
+      const failed = err => {
+        console.warn('[tags] ' + event + ' failed:', err.message);
+        respond({ error: 'failed' });
+      };
+      let charged = false;
+      return inOrder(ctx.tagChanges, 'vocabulary', () => deliverSteps(db, function* (tx) {
+        if (!(yield permissionsFor(tx).userHasPermission(socket.user.id, 'manage_tags'))) return () => respond({ error: 'forbidden' });
+        if (!data || typeof data !== 'object' || !valid(data)) return () => respond({ error: 'bad_request' });
+        // A serialization retry rechecks permission but spends no second edit.
+        if (!charged && floodCheck('tagEdit')) return () => respond({ error: 'rate_limited' });
+        charged = true;
+        const result = yield* work(tx, data);
+        if (result.error) return () => respond(result);
+        return async () => {
+          const logged = ctx.logAudit?.({ actor: socket.user, target_type: 'tag', ...result.audit });
+          if (pg) await logged;
+          result.broadcast?.();
+          respond(result.reply);
+        };
+      }, failed, serializableSteps));
+    });
+  }
+
+  edit('admin-create-tag', () => true, function* (tx, data) {
+    const { maxLen } = yield effectiveLimits(tx);
+    const tag = yield createTag(tx, { name: data.name, userId: socket.user.id, maxLen });
+    if (tag.error) return tag;
+    return { reply: { ok: true, tag }, audit: { action: 'tag_create', target_name: tag.name } };
+  });
+
+  // A missing or null role lifts the limit (#5751).
+  const validRole = data => Number.isInteger(data.tagId) && (data.roleId == null || Number.isInteger(data.roleId));
+  edit('admin-set-tag-role', validRole, function* (tx, data) {
+    const roleId = data.roleId ?? null;
+    const reply = yield setTagRole(tx, { tagId: data.tagId, roleId });
+    if (reply.error) return reply;
+    const role = roleId == null ? null : yield tx.prepare('SELECT name FROM roles WHERE id = ?').get(roleId);
+    return {
+      reply,
+      audit: { action: 'tag_update', target_name: reply.tag.name, details: { role: role?.name || 'anyone' } },
+    };
+  });
+
+  // Capture the new footers in the edit transaction, then send them only
+  // after commit. On the preview, check current readers once per channel.
+  function* footers(tx, targets) {
+    const audiences = new Map();
+    const updates = [];
+    const readFull = tx.prepare(
+      `SELECT ut.name FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
+        WHERE at.message_id = ? ORDER BY ut.name_norm`
+    );
+    for (const target of targets) {
+      const { messageId, channelCode } = target;
+      if (ctx.roomAudience && !audiences.has(channelCode)) {
+        audiences.set(channelCode, yield ctx.roomAudience(tx, { ...target, code: channelCode }));
       }
-      respond(result);
-    } catch (e) {
-      console.warn('[tags] set role failed:', e.message);
-      respond({ error: 'failed' });
+      const audience = audiences.get(channelCode);
+      if (audience && !audience.length) continue;
+      const tags = (yield readFull.all(messageId)).map(row => row.name);
+      updates.push({ channelCode, messageId, tags });
     }
+    return () => {
+      for (const update of updates) {
+        emitRoom(ctx.io, update.channelCode, audiences.get(update.channelCode), 'message-tags-updated', update);
+      }
+    };
+  }
+
+  const hasTagId = data => Number.isInteger(data.tagId);
+  edit('admin-rename-tag', hasTagId, function* (tx, { tagId, newName }) {
+    const { maxLen } = yield effectiveLimits(tx);
+    const result = yield* renameTag(tx, { tagId, newName, maxLen });
+    if (result.error) return result;
+    const details = { renamedTo: newName.trim().slice(0, 60), merged: result.merged };
+    return {
+      reply: { ok: true, merged: result.merged },
+      audit: { action: 'tag_update', target_name: result.before, details },
+      broadcast: yield* footers(tx, result.targets),
+    };
   });
 
-  socket.on('admin-create-tag', (data, cb) => {
-    const respond = typeof cb === 'function' ? cb : () => {};
-    if (!canManageTags()) return respond({ error: 'forbidden' });
-    if (!data || typeof data !== 'object') return respond({ error: 'bad_request' });
-    if (floodCheck('tagEdit')) return respond({ error: 'rate_limited' });
-    try {
-      const { maxLen } = effectiveLimits(db);
-      const res = createTag(db, { name: data.name, userId: socket.user.id, maxLen });
-      if (res.error) return respond(res);
-      auditTag('tag_create', res.name);
-      respond({ ok: true, tag: { id: res.id, name: res.name } });
-    } catch (e) {
-      respond({ error: 'failed' });
-    }
-  });
-
-  socket.on('admin-rename-tag', (data, cb) => {
-    const respond = typeof cb === 'function' ? cb : () => {};
-    if (!canManageTags()) return respond({ error: 'forbidden' });
-    if (!data || typeof data !== 'object' || !Number.isInteger(data.tagId)) return respond({ error: 'bad_request' });
-    if (floodCheck('tagEdit')) return respond({ error: 'rate_limited' });
-    try {
-      const { maxLen } = effectiveLimits(db);
-      const before = tagName(data.tagId);
-      const res = renameTag(db, { tagId: data.tagId, newName: data.newName, maxLen });
-      if (res.error) return respond(res);
-      auditTag('tag_update', before, { renamedTo: String(data.newName || '').trim().slice(0, 60), merged: !!res.merged });
-      rebroadcastTargets(res.targets);
-      respond({ ok: true, merged: res.merged });
-    } catch (e) {
-      respond({ error: 'failed' });
-    }
-  });
-
-  socket.on('admin-delete-tag', (data, cb) => {
-    const respond = typeof cb === 'function' ? cb : () => {};
-    if (!canManageTags()) return respond({ error: 'forbidden' });
-    if (!data || typeof data !== 'object' || !Number.isInteger(data.tagId)) return respond({ error: 'bad_request' });
-    if (floodCheck('tagEdit')) return respond({ error: 'rate_limited' });
-    try {
-      const before = tagName(data.tagId);
-      const res = deleteTag(db, { tagId: data.tagId });
-      if (res.error) return respond(res);
-      auditTag('tag_delete', before);
-      rebroadcastTargets(res.targets);
-      respond({ ok: true });
-    } catch (e) {
-      respond({ error: 'failed' });
-    }
+  edit('admin-delete-tag', hasTagId, function* (tx, { tagId }) {
+    const result = yield* deleteTag(tx, { tagId });
+    if (result.error) return result;
+    return {
+      reply: { ok: true },
+      audit: { action: 'tag_delete', target_name: result.before },
+      broadcast: yield* footers(tx, result.targets),
+    };
   });
 };

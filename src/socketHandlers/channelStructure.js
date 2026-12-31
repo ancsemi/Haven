@@ -156,6 +156,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     if (!code || !['up', 'down'].includes(data.direction)) return;
     const channel = yield roomForSettings(tx, code);
     if (!channel) return;
+    if (!(yield* canReach(tx, actor, perms, channel))) return message('Channel not found');
     const parent = channel.parent_channel_id;
     if (!actor.isAdmin && !(parent && (yield perms.userHasPermission(actor.id, 'manage_sub_channels', parent))) &&
         !(yield perms.userHasPermission(actor.id, 'create_channel', parent || null))) {
@@ -175,7 +176,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     const parentCode = roomCode(data.newParentCode);
     const rooms = yield structure.reparentRooms(tx, code, parentCode);
     const channel = rooms.find(ch => ch.code === code);
-    if (!channel || (pg && !(yield* canReach(tx, actor, perms, channel)))) return message('Channel not found');
+    if (!channel || !(yield* canReach(tx, actor, perms, channel))) return message('Channel not found');
     const previous = channel.parent_channel_id;
     const promoting = data.newParentCode == null;
     if ((promoting || !previous) && !actor.isAdmin && !(yield perms.userHasPermission(actor.id, 'create_channel'))) {
@@ -185,7 +186,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     // parent also hands deletion rights to its managers.
     function* manages(parentId) {
       if (!parentId || actor.isAdmin) return true;
-      if (pg && parentId === previous) {
+      if (parentId === previous) {
         const source = yield tx.prepare('SELECT id, role_gate FROM channels WHERE id = ? AND is_dm = 0').get(parentId);
         if (!source || !(yield* canReach(tx, actor, perms, source))) return false;
       }
@@ -198,7 +199,7 @@ module.exports = function registerChannelStructure(socket, ctx, on = socket.on.b
     } else {
       if (!parentCode) return;
       parent = rooms.find(ch => ch.code === parentCode);
-      if (!parent || (pg && !(yield* canReach(tx, actor, perms, parent)))) return message('Target parent not found');
+      if (!parent || !(yield* canReach(tx, actor, perms, parent))) return message('Target parent not found');
       if (parent.parent_channel_id) return message('Cannot nest channels more than one level deep');
       if (channel.id === parent.id) return message('Cannot move a channel under itself');
       if (yield tx.prepare('SELECT 1 FROM channels WHERE parent_channel_id = ? LIMIT 1').get(channel.id)) {

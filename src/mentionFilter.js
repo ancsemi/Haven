@@ -5,16 +5,18 @@
 // one of their messages, and leaves out their own messages. Login names are
 // only letters, digits and _, so a GLOB on the lowercased text with character
 // classes on both sides matches @bob but not @bobby, and not x@bob.com.
+// PostgreSQL has no GLOB and takes the same pattern as a regular expression.
 // The caller still limits results to channels the searcher can open.
-function mentionsMeCondition(userId, loginName) {
+function mentionsMeCondition(userId, loginName, kind = 'sqlite') {
+  const pg = kind === 'postgres';
   const name = String(loginName || '').toLowerCase();
   if (!Number.isInteger(userId) || userId <= 0 || !/^[a-z0-9_]+$/.test(name)) return null;
   return {
     sql: `(COALESCE(m.user_id, 0) != ? AND (
-      (' ' || lower(m.content) || ' ') GLOB ?
+      (' ' || lower(m.content) || ' ') ${pg ? '~' : 'GLOB'} ?
       OR EXISTS (SELECT 1 FROM messages p WHERE p.id = m.reply_to AND p.user_id = ?)
     ))`,
-    params: [userId, `*[^a-z0-9_@]@${name}[^a-z0-9_]*`, userId],
+    params: [userId, pg ? `[^a-z0-9_@]@${name}[^a-z0-9_]` : `*[^a-z0-9_@]@${name}[^a-z0-9_]*`, userId],
   };
 }
 

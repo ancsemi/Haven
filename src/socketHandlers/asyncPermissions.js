@@ -3,6 +3,9 @@
 // Async readers for the converted channel list. Legacy write handlers keep
 // permissions.js synchronous so their checks and writes do not gain a yield.
 const { parseRoleGate } = require('../roleGate');
+const { memberRoles } = require('../db/memberRoles');
+const { runAsync } = require('../db/transactionSteps');
+const nameColor = require('../nameColor');
 
 // A failed read of the per-user overrides (user_role_perms) means an explicit
 // deny cannot be ruled out, so callers fail closed. The read runs on every
@@ -201,6 +204,17 @@ module.exports = function createAsyncPermissions(db) {
     `).all(userId);
   }
 
+  // Every role that applies in the channel's context, highest first.
+  async function getUserAllRoles(userId, channelId = null) {
+    return runAsync(memberRoles(db, userId, channelId ? await getChannelRoleChain(channelId) : []));
+  }
+
+  // The highest role that shows, in the colors picked for the name.
+  async function getUserHighestRole(userId, channelId = null) {
+    const roles = await getUserAllRoles(userId, channelId);
+    return nameColor.withNameColor(db, userId, roles.find(r => !r.transparent) || null, roles);
+  }
+
   async function getUserUploadMb(userId) {
     const base = parseInt((await db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get())?.value, 10) || 25;
     const row = await db.prepare(`
@@ -222,5 +236,5 @@ module.exports = function createAsyncPermissions(db) {
   }
 
   return { userHasPermission, roleGateAllows, getChannelRoleChain, getUserEffectiveLevel, getUserPermissions,
-    getUserGlobalPermissions, getUserRoles, getUserUploadMb };
+    getUserGlobalPermissions, getUserRoles, getUserAllRoles, getUserHighestRole, getUserUploadMb };
 };

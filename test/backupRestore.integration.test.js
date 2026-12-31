@@ -256,6 +256,16 @@ onBothServers('a restore that fails while loading leaves the database alone', as
     assert.ok(failed.status >= 400, JSON.stringify(failed));
     assert.deepEqual(await contents(), ['one', 'two']);
   }
+  // One with a table missing, or from a newer version, is turned away.
+  const holed = new AdmZip(zip.toBuffer());
+  holed.deleteFile('postgres/messages.jsonl');
+  const newer = edit('postgres/tables.json', text => JSON.stringify({ ...JSON.parse(text), schema: 999 }));
+  for (const [refused, why] of [[holed, /incomplete/], [newer, /newer version/]]) {
+    const { status, error } = await restore(refused);
+    assert.equal(status, 400, error);
+    assert.match(error, why);
+    assert.deepEqual(await contents(), ['one', 'two']);
+  }
   assert.ok(fs.existsSync(path.join(uploads, 'here.txt')));
   assert.ok(!fs.existsSync(path.join(data, 'uploads.restore')));
   assert.equal((await fetch(base + '/api/health')).status, 200);

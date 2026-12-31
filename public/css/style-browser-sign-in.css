@@ -1,0 +1,83 @@
+/* Sign in with your browser: the code step on the login page and the page
+   the browser opens (src/pages/browser-sign-in.html). */
+.browser-sign-in-card [hidden],
+#browser-sign-in-section[hidden],
+#browser-sign-in-form [hidden] { display: none !important; }
+
+#browser-sign-in-section {
+  text-align: center;
+  margin-top: 0.875rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+#browser-sign-in-section small { display: block; margin-top: 0.375rem; color: var(--text-muted); font-size: 0.72rem; line-height: 1.4; }
+
+.browser-sign-in-question { font-size: 1.125rem; text-align: center; color: var(--text-primary); margin: 0; }
+.browser-sign-in-text { font-size: 0.85rem; line-height: 1.45; text-align: center; color: var(--text-secondary); margin: 0.5rem 0; }
+.browser-sign-in-text a { color: var(--accent); }
+.browser-sign-in-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.375rem 1rem;
+  margin: 0;
+  padding: 0.75rem;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+}
+.browser-sign-in-facts dt { color: var(--text-muted); }
+.browser-sign-in-facts dd { margin: 0; text-align: right; color: var(--text-primary); overflow-wrap: anywhere; }
+.browser-sign-in-warning {
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--warning, #e0a800);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+.browser-sign-in-digits {
+  margin: 0.75rem 0 1rem;
+  text-align: center;
+  font-size: 2.25rem;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  color: var(--text-primary);
+  user-select: all;
+}
+#browser-sign-in-code { text-align: center; font-size: 1.4rem; letter-spacing: 0.3em; }
+.browser-sign-in-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.browser-sign-in-actions > button { flex: 1; margin: 0; padding: 0.6875rem 0.75rem; }
+
+/* The account name, there for password managers to match on. */
+.browser-sign-in-username { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+/* The buttons stay in reach on a short screen. */
+.browser-sign-in-card .browser-sign-in-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 0.5rem 0;
+  background: var(--bg-card);
+}
+@media (max-height: 640px) {
+  .auth-container:has(#browser-sign-in-form[style*="flex"]) :is(.auth-header, .auth-tabs) { display: none; }
+  .browser-sign-in-card { padding: 1rem 1.5rem; }
+  .browser-sign-in-card .auth-header { display: none; }
+}
+
+/* The quieter buttons, on both pages. */
+#browser-sign-in-section .btn-secondary,
+.browser-sign-in-actions .btn-secondary {
+  padding: 0.6875rem 0.75rem;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+#browser-sign-in-section .btn-secondary { width: 100%; }
+#browser-sign-in-section .btn-secondary:hover,
+.browser-sign-in-actions .btn-secondary:hover { border-color: var(--accent); }

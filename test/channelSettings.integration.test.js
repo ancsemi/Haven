@@ -300,24 +300,32 @@ onBothServers('channel functions', async (t, server) => {
     assert.equal((await saved(channel.id)).is_nsfw, before);
   });
 
-  await t.test('calendar, private and voice functions', async () => {
+  await t.test('turning the calendar on opens it, and turns a forum off', async () => {
+    const list = () => peer.timeout(10000).emitWithAck('calendar-events', { code, from: '2027-01-01T00:00:00Z', to: '2027-02-01T00:00:00Z' });
+    await toggle('forum');
+    assert.ok((await list()).error, 'not a calendar yet');
+    assert.deepEqual(await toggle('calendar'), ['Calendar enabled for this channel', true]);
+    const row = await saved(channel.id);
+    assert.deepEqual([row.is_calendar, row.is_forum], [1, 0]);
+    assert.deepEqual((await list()).events, []);
+    assert.deepEqual(await toggle('calendar'), ['Calendar disabled for this channel', false]);
+    assert.ok((await list()).error, 'and closed again');
+  });
+
+  await t.test('private and voice functions', async () => {
     if (kind === 'postgres') {
-      for (const permission of ['calendar', 'private', 'voice', 'streams', 'music', 'soundboard']) {
+      for (const permission of ['private', 'voice', 'streams', 'music', 'soundboard']) {
         assert.equal(await refusal(own, permission), 'This channel function is not available on this server yet');
       }
       return;
     }
-    await toggle('forum');
-    await toggle('calendar');
-    let row = await saved(channel.id);
-    assert.deepEqual([row.is_calendar, row.is_forum], [1, 0]);
     // Whoever is in the call is put out of it.
     await grant(reader, ['use_voice']);
     await emit(peer, 'voice-join', 'voice-existing-users', { code });
     const gone = packet(peer, 'voice-channel-gone');
     await toggle('voice');
     assert.deepEqual(await gone, { code });
-    row = await saved(channel.id);
+    const row = await saved(channel.id);
     assert.deepEqual([row.voice_enabled, row.streams_enabled, row.music_enabled, row.soundboard_enabled], [0, 0, 0, 1]);
     for (const permission of ['streams', 'music']) assert.match(await refusal(own, permission), /Enable voice first/);
     await toggle('voice');
