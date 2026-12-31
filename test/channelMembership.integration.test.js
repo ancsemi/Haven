@@ -185,6 +185,8 @@ onBothServers('joining through an invite link', async (t, server) => {
   const { add, room, join, role, isIn, holds, setting, heardBy, names } = helpers(server);
   const maker = await account('Maker', { isAdmin: true });
   await db.prepare('DELETE FROM channels').run();
+  // A new PostgreSQL server starts with its first channel, now gone, as the default.
+  await setting('default_join_channels', '');
   const home = await room('Home', 'c0052000', { is_private: 1 });
   const lounge = await room('Lounge', 'c0052001'), games = await room('Games', 'c0052002');
   const chess = await room('Chess', 'c0052003', { parent_channel_id: games.id });
