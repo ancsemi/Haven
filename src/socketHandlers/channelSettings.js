@@ -9,6 +9,8 @@
 //   set-notification-type  { code, type }       default | announcement
 //   set-sort-alphabetical  { code, mode }       how its sub-channels are sorted
 //   toggle-welcome-channel { code }
+//   set-voice-user-limit   { code, limit }      0 (or 1) for none, else 2 to 99
+//   set-voice-bitrate      { code, bitrate }    kbps, 0 for auto
 //   reorder-channels       { order: [{ code, position }] }
 //
 // Changing a channel takes more than a server-wide permission: anyone but an
@@ -204,6 +206,40 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     });
   });
 
+  on('set-voice-user-limit', data => {
+    const code = roomCode(data?.code);
+    if (!code) return;
+    const limit = typeof data.limit === 'number' ? data.limit : parseInt(data.limit, 10);
+    if (!Number.isInteger(limit) || limit < 0 || limit > 99) return tell('Voice user limit must be 0 (unlimited) or 2 to 99');
+    // One person is no limit.
+    const value = limit === 1 ? 0 : limit;
+    return changeRoom(code, 'Failed to set voice user limit', function* (tx, room, perms) {
+      if (!(yield* canChangeSettings(tx, socket.user, perms, room))) return refuse('You don\'t have permission to change the voice user limit');
+      yield updateRoomSettings(tx, room.id, { voice_user_limit: value });
+      return {
+        audit: settingAudit('voice_user_limit', value),
+        toast: value >= 2 ? `👥 Voice limit set to ${value}` : '👥 Voice user limit removed',
+      };
+    });
+  });
+
+  on('set-voice-bitrate', data => {
+    const code = roomCode(data?.code);
+    if (!code) return;
+    const bitrate = typeof data.bitrate === 'number' ? data.bitrate : parseInt(data.bitrate, 10);
+    if (![0, 32, 64, 96, 128, 256, 512].includes(bitrate)) return tell('Invalid bitrate value');
+    return changeRoom(code, 'Failed to set voice bitrate', function* (tx, room, perms) {
+      if (!(yield* canChangeSettings(tx, socket.user, perms, room))) return refuse('You don\'t have permission to change voice bitrate');
+      yield updateRoomSettings(tx, room.id, { voice_bitrate: bitrate });
+      return {
+        // Those in the call switch at once.
+        saved: () => ctx.io.to('voice:' + code).emit('voice-bitrate-updated', { code, bitrate }),
+        audit: settingAudit('voice_bitrate', bitrate),
+        toast: bitrate > 0 ? `🎙️ Voice bitrate set to ${bitrate} kbps` : '🎙️ Voice bitrate set to auto',
+      };
+    });
+  });
+
   on('reorder-channels', data => {
     const order = data?.order;
     if (!Array.isArray(order) || order.length > 500) return;
@@ -236,4 +272,4 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   });
 };
 
-Object.assign(module.exports, { roomChanges, canChangeSettings, settingAudit });
+Object.assign(module.exports, { roomChanges, canChangeSettings, canOrganize, settingAudit });

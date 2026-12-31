@@ -29,6 +29,20 @@ const { isInt } = require('./helpers');
 const UNKNOWN_CODE = 'Invalid channel code. Double-check it';
 const isHidden = room => !!room && (!!room.is_private || room.code_visibility === 'private');
 
+// On PostgreSQL: new codes for a channel and its sub-channels that are
+// private or have a hidden code, after someone was taken out. Returns
+// [rotation, audience] pairs for ctx.moveRoom once the change is saved.
+function* rotateHiddenRooms(tx, ctx, channelId) {
+  const moves = [];
+  const hidden = yield tx.prepare(`SELECT * FROM channels WHERE (id = ? OR parent_channel_id = ?) AND is_dm = 0
+    AND (is_private = 1 OR code_visibility = 'private') ORDER BY id`).all(channelId, channelId);
+  for (const room of hidden) {
+    const audience = yield ctx.roomAudience(tx, room);
+    moves.push([yield* rotateCode(tx, room, ctx.generateChannelCode), audience]);
+  }
+  return moves;
+}
+
 module.exports = function registerChannelMembership(socket, ctx, on = socket.on.bind(socket)) {
   const { io, db } = ctx;
   const pg = db.kind === 'postgres';
@@ -245,14 +259,9 @@ module.exports = function registerChannelMembership(socket, ctx, on = socket.on.
     const entry = { actor, action: 'channel_member_remove', target_type: 'user', target_id: targetId, target_name: target.name,
       details: { channel: channel.name } };
     // The removed person still knows a private channel's code, so it changes.
-    const moves = [];
+    let moves = [];
     if (pg) {
-      const hidden = yield tx.prepare(`SELECT * FROM channels WHERE (id = ? OR parent_channel_id = ?) AND is_dm = 0
-        AND (is_private = 1 OR code_visibility = 'private') ORDER BY id`).all(channelId, channelId);
-      for (const room of hidden) {
-        const audience = yield ctx.roomAudience(tx, room);
-        moves.push([yield* rotateCode(tx, room, ctx.generateChannelCode), audience]);
-      }
+      moves = yield* rotateHiddenRooms(tx, ctx, channelId);
       yield writeAudit(tx, entry, { inTransaction: true });
     }
     return () => {
@@ -273,3 +282,5 @@ module.exports = function registerChannelMembership(socket, ctx, on = socket.on.
     };
   }, { acknowledge: true });
 };
+
+module.exports.rotateHiddenRooms = rotateHiddenRooms;

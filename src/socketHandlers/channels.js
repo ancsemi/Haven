@@ -1,6 +1,6 @@
 // ── Channel CRUD, sub-channels, settings, reordering, categories, DMs ──
 
-const { isInt, CHANNEL_NAME_RE, NEW_DMS_PER_HOUR } = require('./helpers');
+const { isInt, NEW_DMS_PER_HOUR } = require('./helpers');
 const { reachableChannel, closedChannel } = require('./channelAccess');
 const registerChannelStructure = require('./channelStructure');
 const registerChannelMembership = require('./channelMembership');
@@ -115,63 +115,6 @@ module.exports = function register(socket, ctx) {
     }
   }
   registerChannelFunctions(socket, { ...ctx, functionChanged });
-
-  // ── Create temporary voice channel (#163) ───────────────
-  socket.on('create-temp-channel', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'create_temp_channel')) {
-      return socket.emit('error-msg', 'You don\'t have permission to create temporary channels');
-    }
-
-    const name = typeof data.name === 'string' ? data.name.trim() : '';
-    if (!name || name.length === 0) return socket.emit('error-msg', 'Channel name required');
-    if (name.length > 50) return socket.emit('error-msg', 'Channel name too long (max 50)');
-    if (!CHANNEL_NAME_RE.test(name)) {
-      return socket.emit('error-msg', 'Channel name contains invalid characters');
-    }
-
-    try {
-      const existing = db.prepare(
-        "SELECT COUNT(*) as cnt FROM channels WHERE created_by = ? AND expires_at IS NOT NULL"
-      ).get(socket.user.id);
-      if (existing && existing.cnt >= 3) {
-        return socket.emit('error-msg', 'You already have the maximum number of temporary channels (3)');
-      }
-    } catch (err) {
-      // The cap could not be checked, so the channel is not made.
-      console.warn('create-temp-channel limit check failed, refusing:', err.message);
-      return socket.emit('error-msg', 'Could not create the temporary channel. Try again in a moment.');
-    }
-
-    const code = generateUniqueSharedCode();
-    const expiresAt = new Date(Date.now() + 24 * 3600000).toISOString();
-
-    try {
-      const result = db.prepare(
-        'INSERT INTO channels (name, code, created_by, is_private, expires_at, voice_enabled, is_temp_voice) VALUES (?, ?, ?, 0, ?, 1, 1)'
-      ).run(name.trim(), code, socket.user.id, expiresAt);
-
-      const channelId = result.lastInsertRowid;
-      const allUsers = db.prepare('SELECT id FROM users').all();
-      const insertMember = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id) VALUES (?, ?)');
-      for (const u of allUsers) insertMember.run(channelId, u.id);
-
-      const channel = {
-        id: channelId, name: name.trim(), code, display_code: code,
-        created_by: socket.user.id, topic: '', is_dm: 0, is_private: 0,
-        expires_at: expiresAt, voice_enabled: 1, is_temp_voice: 1
-      };
-
-      for (const [, s] of io.sockets.sockets) {
-        if (s.user && !s.user.isBot) s.join(`channel:${code}`);
-      }
-      io.except('bot-sockets').emit('temp-channel-created', channel);
-      socket.emit('temp-channel-join-voice', { code });
-    } catch (err) {
-      console.error('Create temp channel error:', err);
-      socket.emit('error-msg', 'Failed to create temporary channel');
-    }
-  });
 
   registerChannelMembership(socket, ctx);
 
@@ -308,57 +251,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('Set default role error:', err);
       socket.emit('error-msg', 'Failed to set default role');
-    }
-  });
-
-  socket.on('set-voice-user-limit', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const limit = typeof data.limit === 'number' ? data.limit : parseInt(data.limit);
-    if (isNaN(limit) || limit < 0 || limit > 99) {
-      return socket.emit('error-msg', 'Voice user limit must be 0 (unlimited) or 2 to 99');
-    }
-    const normalizedLimit = (limit === 1) ? 0 : limit;
-    const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSettingsOf(channel.id)) {
-      return socket.emit('error-msg', 'You don\'t have permission to change the voice user limit');
-    }
-    try {
-      db.prepare('UPDATE channels SET voice_user_limit = ? WHERE id = ?').run(normalizedLimit, channel.id);
-      auditChannel(channel.id, 'voice_user_limit', normalizedLimit);
-      broadcastChannelLists();
-      socket.emit('toast', { message: normalizedLimit >= 2 ? `👥 Voice limit set to ${normalizedLimit}` : '👥 Voice user limit removed', type: 'success' });
-    } catch (err) {
-      console.error('Set voice user limit error:', err);
-      socket.emit('error-msg', 'Failed to set voice user limit');
-    }
-  });
-
-  socket.on('set-voice-bitrate', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const bitrate = typeof data.bitrate === 'number' ? data.bitrate : parseInt(data.bitrate);
-    const validBitrates = [0, 32, 64, 96, 128, 256, 512];
-    if (!validBitrates.includes(bitrate)) {
-      return socket.emit('error-msg', 'Invalid bitrate value');
-    }
-    const channel = db.prepare('SELECT id FROM channels WHERE code = ? AND is_dm = 0').get(code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found');
-    if (!_canManageSettingsOf(channel.id)) {
-      return socket.emit('error-msg', 'You don\'t have permission to change voice bitrate');
-    }
-    try {
-      db.prepare('UPDATE channels SET voice_bitrate = ? WHERE id = ?').run(bitrate, channel.id);
-      auditChannel(channel.id, 'voice_bitrate', bitrate);
-      broadcastChannelLists();
-      io.to(`voice:${code}`).emit('voice-bitrate-updated', { code, bitrate });
-      socket.emit('toast', { message: bitrate > 0 ? `🎙️ Voice bitrate set to ${bitrate} kbps` : '🎙️ Voice bitrate set to auto', type: 'success' });
-    } catch (err) {
-      console.error('Set voice bitrate error:', err);
-      socket.emit('error-msg', 'Failed to set voice bitrate');
     }
   });
 

@@ -76,6 +76,21 @@ function* opensProfile(db, permissions, user, targetId, hiding = null) {
   return false;
 }
 
+/** May this person see who is in this channel? The same question as
+ *  canViewChannelMembers below, as steps for either backend. Fails closed. */
+function* seesChannelMembers(db, permissions, user, channelId) {
+  if (!user) return false;
+  try {
+    if ((yield db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING))?.value !== 'true' || user.isAdmin) return true;
+    for (const permission of [['view_channel_members', channelId], ...STAFF_PERMS.map(p => [p])]) {
+      if (yield permissions.userHasPermission(user.id, ...permission)) return true;
+    }
+  } catch (err) {
+    console.warn('[members] could not check who may see the member list, hiding it:', err.message);
+  }
+  return false;
+}
+
 function createMemberView({ db, userHasPermission, roleGateAllows }) {
   // Read once, then kept current by setHiding when the admin flips it.
   let hiding = null;
@@ -135,4 +150,4 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   return { canViewChannelMembers, forSocket, canSeeMember, canOpenProfile, setHiding };
 }
 
-module.exports = { createMemberView, opensProfile, ALLOWED_TTL_MS, SETTING };
+module.exports = { createMemberView, opensProfile, seesChannelMembers, ALLOWED_TTL_MS, SETTING };
