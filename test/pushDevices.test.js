@@ -91,6 +91,10 @@ test('an open chat in a window behind others, or minimised, is not being read (#
     assert.strictEqual(look({ hidden: true }), false, 'minimised');
     assert.strictEqual(look({ focus: false, desktop: { pageFocusFollowsWindow: true } }), false, 'Desktop unfocused');
     assert.strictEqual(look({ focus: false, desktop: {} }), true, 'old Desktop: focus says nothing');
+    const says = (front) => ({ pageFocusFollowsWindow: true, inFront: () => front });
+    assert.strictEqual(look({ focus: false, desktop: says(true) }), true, 'Desktop in front, menu bar holds the keyboard');
+    assert.strictEqual(look({ focus: true, desktop: says(false) }), false, 'Desktop behind another window');
+    assert.strictEqual(look({ focus: false, desktop: says(null) }), false, 'Desktop has not said yet: focus decides');
     assert.strictEqual(look({ phone: true, focus: false }), true, 'phone just touched');
     assert.strictEqual(look({ phone: true, touchedAgo: 10 * 60 * 1000 }), false, 'phone untouched for minutes');
   } finally {

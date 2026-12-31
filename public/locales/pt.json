@@ -1648,6 +1648,18 @@
         "full": "Completa",
         "full_hint": "Completa — imagens grandes na mensagem, como no Discord"
       },
+      "hide_media": "Ocultar imagens e vídeos",
+      "hide_media_hint": "Imagens, GIFs e vídeos no chat aparecem como uma pequena etiqueta. Clique nela para vê-los. As prévias de links com imagem ou vídeo começam recolhidas. Útil quando há outras pessoas por perto. Só muda o que você vê neste dispositivo.",
+      "media_layout": {
+        "title": "Imagens enviadas juntas",
+        "default": "Padrão do servidor",
+        "default_hint": "Padrão do servidor: {{layout}}",
+        "grid": "Grade",
+        "grid_hint": "Grade — reúne as imagens em um único bloco, recortando cada uma para preencher sua célula",
+        "stacked": "Tamanho completo, uma abaixo da outra",
+        "stacked_hint": "Tamanho completo — mostra cada imagem inteira, uma abaixo da outra",
+        "hint": "Define como você vê várias imagens em uma única mensagem. A grade recorta cada imagem para preencher sua célula; o tamanho completo mostra todas inteiras, conforme o Modo de exibição de imagens acima. A escolha fica salva na sua conta e vale em todos os dispositivos."
+      },
       "animate_pfp": {
         "title": "Fotos de perfil animadas",
         "always": "Sempre",

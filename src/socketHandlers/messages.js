@@ -35,6 +35,7 @@ const { parseSlash } = require('../slashParse');
 const { tagAccess } = require('../uploadTagRoles');
 const { moveToChannel } = require('../moveMessages');
 const storage = require('../storage');
+const { emitNaming } = require('./channelAccess');
 const { groupHistoryFloor } = require('../groupHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
@@ -1740,8 +1741,8 @@ module.exports = function register(socket, ctx) {
     if (!fromCode || !toCode || fromCode === toCode) return cb({ error: 'Invalid channels' });
     if (!/^[a-f0-9]{8}$/i.test(fromCode) || !/^[a-f0-9]{8}$/i.test(toCode)) return cb({ error: 'Invalid channel codes' });
 
-    const fromCh = db.prepare('SELECT id, name, is_dm, is_forum FROM channels WHERE code = ?').get(fromCode);
-    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled FROM channels WHERE code = ?').get(toCode);
+    const fromCh = db.prepare('SELECT id, name, is_dm, is_forum, role_gate FROM channels WHERE code = ?').get(fromCode);
+    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled, role_gate FROM channels WHERE code = ?').get(toCode);
     if (!fromCh || !toCh) return cb({ error: 'Channel not found' });
     if (fromCh.is_dm || toCh.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
 
@@ -1776,17 +1777,17 @@ module.exports = function register(socket, ctx) {
     // messageIds are the top-level messages: the source drops them from its
     // feed and the destination reloads, which shows their threads' chips.
     // No new-thread-message goes out for the replies, so no sounds or markers.
-    io.to(`channel:${fromCode}`).emit('messages-moved', {
+    emitNaming(ctx, `channel:${fromCode}`, 'messages-moved', {
       channelCode: fromCode,
       messageIds: result.moved,
       toChannel: toCode
-    });
-    io.to(`channel:${toCode}`).emit('messages-received', {
+    }, toCh, ['toChannel']);
+    emitNaming(ctx, `channel:${toCode}`, 'messages-received', {
       channelCode: toCode,
       fromChannel: fromCode,
       messageIds: result.moved,
       brought: result.brought
-    });
+    }, fromCh, ['fromChannel']);
 
     if (typeof logAudit === 'function') {
       logAudit({

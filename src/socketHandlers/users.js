@@ -482,8 +482,10 @@ module.exports = function register(socket, ctx) {
     if (!data || !data.email || typeof data.email !== 'string') {
       return callback({ ok: false, error: 'Invalid email.' });
     }
-    const email = data.email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+    // Length first, and labels that cannot overlap: on a long address the
+    // pattern used to hold up the whole server.
+    const email = data.email.length <= 300 ? data.email.trim().toLowerCase() : '';
+    if (!email || email.length > 200 || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email)) {
       return callback({ ok: false, error: 'Invalid email address.' });
     }
 

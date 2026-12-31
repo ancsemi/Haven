@@ -189,6 +189,18 @@ function wipeMember(db, userId) {
   return { removed, released };
 }
 
+// One entry, preserved or not. Gives the entry's member and message, and the
+// uploads paths that went with it, or null when it is already gone.
+function removeEntry(db, logId) {
+  return db.transaction(() => {
+    const row = db.prepare('SELECT author_id, author_username, message_id FROM message_log WHERE id = ?').get(logId);
+    if (!row) return null;
+    const released = db.prepare('SELECT rel_path FROM message_log_files WHERE log_id = ?').all(logId).map(f => f.rel_path);
+    db.prepare('DELETE FROM message_log WHERE id = ?').run(logId);
+    return { row, released };
+  })();
+}
+
 // Paths no log entry lists any more, among `paths`: safe to purge.
 function unlisted(db, paths) {
   const still = db.prepare('SELECT 1 FROM message_log_files WHERE rel_path = ? LIMIT 1');
@@ -271,5 +283,5 @@ function list(db, { kind = 'all', userId = 0, messageIds = null, before = null, 
 module.exports = {
   MAX_DAYS, KEY, PRESERVED_FILES_SQL,
   ensureTables, logDays, recordDeletes, recordEdit, sweep,
-  preservedCount, setPreserved, wipeMember, unlisted, list, filesIn,
+  preservedCount, setPreserved, wipeMember, removeEntry, unlisted, list, filesIn,
 };

@@ -197,3 +197,22 @@ test('an unreadable keep setting holds the files', async () => {
   assert.equal(held('sd-busy.png'), true, 'but its file is held, not removed for good');
   setKeep('true');
 });
+
+test('a deadline that passes while it is looking is not mistaken for a failed delete', async () => {
+  selfDestruct.stop();
+  db.prepare('UPDATE messages SET destruct_at = NULL').run();
+  const id = add('due any moment', at(5));
+  // The clock moves on between looking for due messages and picking the
+  // next deadline, as it does when a timer fires a hair early.
+  const slow = Object.create(db);
+  slow.transaction = db.transaction.bind(db);
+  slow.prepare = (sql) => {
+    const st = db.prepare(sql);
+    if (!sql.includes('keep_self_destructed_attachments')) return st;
+    return { get: () => { test.mock.timers.setTime(Date.now() + 10); return st.get(); } };
+  };
+  await selfDestruct.start({ db: slow, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload });
+  assert.ok(exists(id), 'it was not due yet when it looked');
+  await tick(1);
+  assert.ok(!exists(id), 'gone at once, not half a minute later');
+});

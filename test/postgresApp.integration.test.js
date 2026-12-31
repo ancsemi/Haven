@@ -1207,7 +1207,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     assert.deepEqual(await replace(['previous']), { status: 200, body: { ok: true, count: 1 } });
     const batches = await Promise.all([replace(['first-a', 'first-b']), replace(['second-a', 'second-b'])]);
     assert.deepEqual(batches.map(result => result.status), [200, 200]);
-    const muted = (await privateRequest(prefs)).body.muted.sort();
+    const muted = (await db.prepare('SELECT channel_code FROM user_channel_prefs WHERE user_id = ? AND muted = 1').all(actor.id)).map(r => r.channel_code).sort();
     assert.ok(['first-a,first-b', 'second-a,second-b'].includes(muted.join(',')));
     assert.equal((await db.prepare("SELECT muted FROM user_channel_prefs WHERE user_id = ? AND channel_code = 'keep-unmuted'").get(actor.id)).muted, 0);
 

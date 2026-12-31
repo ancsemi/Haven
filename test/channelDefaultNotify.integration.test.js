@@ -5,8 +5,9 @@ const { createHarness, wait } = require('./socketServerHarness');
 const h = createHarness(3547, 'channel-default-notify');
 test.before(() => h.start());
 test.after(() => h.stop());
+let admin;
 test('an admin sets the default notification level of a channel and everyone sees it; members cannot', async () => {
-  const admin = await h.register('admin');
+  admin = await h.register('admin');
   const member = await h.register('member');
   const A = await h.connect(admin.token);
   const M = await h.connect(member.token);
@@ -37,7 +38,13 @@ test('an admin sets the default notification level of a channel and everyone see
 test('the channel prefs list tells apart a channel you muted from one you chose to hear', async () => {
   const user = await h.register('chooser');
   const call = (path, init) => fetch(`http://127.0.0.1:3547${path}`, { ...init, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` } }).then((r) => r.json());
-  await call('/api/user/channel-prefs/mute', { method: 'POST', body: JSON.stringify({ code: 'aaaa1111', muted: true }) });
-  await call('/api/user/channel-prefs/mute', { method: 'POST', body: JSON.stringify({ code: 'bbbb2222', muted: false }) });
-  assert.deepStrictEqual(await call('/api/user/channel-prefs'), { muted: ['aaaa1111'], all: ['bbbb2222'] });
+  const U = await h.connect(user.token);
+  const A = await h.connect(admin.token);
+  for (const name of ['quiet', 'loud']) A.emit('create-channel', { name, addAllMembers: true });
+  await wait(900);
+  const list = await h.channels(U);
+  const [quiet, loud] = ['quiet', 'loud'].map((name) => list.find((c) => c.name === name)?.code);
+  await call('/api/user/channel-prefs/mute', { method: 'POST', body: JSON.stringify({ code: quiet, muted: true }) });
+  await call('/api/user/channel-prefs/mute', { method: 'POST', body: JSON.stringify({ code: loud, muted: false }) });
+  assert.deepStrictEqual(await call('/api/user/channel-prefs'), { muted: [quiet], all: [loud] });
 });

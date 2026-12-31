@@ -37,14 +37,24 @@ function parseSendAt(raw) {
   return new Date(ts).toISOString();
 }
 
-// What this person has waiting, in channels they are still in: the list
-// carries the channel's current code.
-function* pendingItems(db, userId) {
-  const rows = yield db.prepare(`SELECT s.id, s.content, s.send_at, c.code, c.name
+// Whether they hold the role the channel asks for.
+function* passesGate(perms, user, channel) {
+  return !!(user.isAdmin || (yield perms.roleGateAllows(user.id, channel)));
+}
+
+// What this person has waiting, in channels they can still open: the list
+// carries the channel's current name and code.
+function* pendingItems(db, perms, user) {
+  const rows = yield db.prepare(`SELECT s.id, s.content, s.send_at, c.id AS channel_id, c.role_gate, c.code, c.name
     FROM scheduled_messages s JOIN channels c ON c.id = s.channel_id
     JOIN channel_members cm ON cm.channel_id = s.channel_id AND cm.user_id = s.user_id
-    WHERE s.user_id = ? ORDER BY s.send_at ASC, s.id ASC`).all(userId);
-  return rows.map(row => ({ id: row.id, content: row.content, sendAt: row.send_at, channelCode: row.code, channelName: row.name }));
+    WHERE s.user_id = ? ORDER BY s.send_at ASC, s.id ASC`).all(user.id);
+  const items = [];
+  for (const row of rows) {
+    if (!(yield* passesGate(perms, user, { id: row.channel_id, role_gate: row.role_gate }))) continue;
+    items.push({ id: row.id, content: row.content, sendAt: row.send_at, channelCode: row.code, channelName: row.name });
+  }
+  return items;
 }
 
 function* postingLimits(db) {
@@ -64,7 +74,7 @@ function kindRefusal(content, channel, isAdmin) {
 // Why this person may not post in this channel now, as { error }, or null.
 function* personRefusal(db, perms, person, channel, saved) {
   const member = yield db.prepare(`SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?${db.sql.lock('share')}`).get(channel.id, person.id);
-  if (!member || !(person.isAdmin || (yield perms.roleGateAllows(person.id, channel)))) return { error: 'Not a member of this channel' };
+  if (!member || !(yield* passesGate(perms, person, channel))) return { error: 'Not a member of this channel' };
   if (channel.read_only === 1 && !person.isAdmin && !(yield perms.userHasPermission(person.id, 'read_only_override', channel.id))) {
     return { error: 'This channel is read-only' };
   }
@@ -150,19 +160,21 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     if (n >= MAX_PENDING) return { error: `You already have ${MAX_PENDING} messages waiting to send` };
     const { id } = yield tx.prepare('INSERT INTO scheduled_messages (user_id, channel_id, content, send_at) VALUES (?, ?, ?, ?) RETURNING id')
       .get(user.id, channel.id, safe, sendAt);
-    return { success: true, id, sendAt, items: yield* pendingItems(tx, user.id) };
+    return { success: true, id, sendAt, items: yield* pendingItems(tx, perms, user) };
   });
 
-  action('get-scheduled-messages', { items: [] }, function* (tx) {
-    return { items: yield* pendingItems(tx, socket.user.id) };
+  action('get-scheduled-messages', { items: [] }, function* (tx, perms) {
+    return { items: yield* pendingItems(tx, perms, socket.user) };
   });
 
   action('update-scheduled-message', { error: 'Failed to schedule the message' }, function* (tx, perms, data) {
     if (!data || typeof data !== 'object' || !isInt(data.id)) return { error: 'Invalid request' };
     const { user } = socket;
-    const row = yield tx.prepare(`SELECT s.id, c.code FROM scheduled_messages s JOIN channels c ON c.id = s.channel_id
+    const row = yield tx.prepare(`SELECT s.id, c.id AS channel_id, c.role_gate, c.code
+      FROM scheduled_messages s JOIN channels c ON c.id = s.channel_id
+      JOIN channel_members cm ON cm.channel_id = s.channel_id AND cm.user_id = s.user_id
       WHERE s.id = ? AND s.user_id = ?`).get(data.id, user.id);
-    if (!row) return { error: 'That scheduled message is gone' };
+    if (!row || !(yield* passesGate(perms, user, { id: row.channel_id, role_gate: row.role_gate }))) return { error: 'That scheduled message is gone' };
     const limits = yield* postingLimits(tx);
     const { content, sendAt, error } = yield* request(tx, data, limits);
     if (error) return { error };
@@ -174,13 +186,13 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
     const { changes } = yield tx.prepare('UPDATE scheduled_messages SET content = ?, send_at = ? WHERE id = ? AND user_id = ?')
       .run(content, sendAt, row.id, user.id);
     if (!changes) return { error: 'That scheduled message is gone' };
-    return { success: true, items: yield* pendingItems(tx, user.id) };
+    return { success: true, items: yield* pendingItems(tx, perms, user) };
   });
 
   action('cancel-scheduled-message', { error: 'Failed to cancel the message' }, function* (tx, perms, data) {
     if (!data || typeof data !== 'object' || !isInt(data.id)) return { error: 'Invalid request' };
     yield tx.prepare('DELETE FROM scheduled_messages WHERE id = ? AND user_id = ?').run(data.id, socket.user.id);
-    return { success: true, items: yield* pendingItems(tx, socket.user.id) };
+    return { success: true, items: yield* pendingItems(tx, perms, socket.user) };
   });
 };
 
