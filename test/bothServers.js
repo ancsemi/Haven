@@ -105,9 +105,12 @@ async function startServer(kind, t) {
     }
   }
   await launch();
+  let db = backend.open();
   // Waits for the server to stop on its own, as it does to apply a restore,
-  // and starts it again on the same data.
+  // and starts it again on the same data. Windows does not let the server
+  // replace a SQLite file that is open here, so it is closed meanwhile.
   async function restarted() {
+    if (kind === 'sqlite') db.close();
     if (server.exitCode === null) {
       const timer = setTimeout(() => server.kill('SIGKILL'), 20000);
       await new Promise(resolve => server.once('exit', resolve));
@@ -115,8 +118,8 @@ async function startServer(kind, t) {
     }
     assert.equal(server.exitCode, 0, 'the server did not stop on its own: ' + output);
     await launch();
+    if (kind === 'sqlite') db = backend.open();
   }
-  const db = backend.open();
 
   async function account(username, { isAdmin = false } = {}) {
     const user = await db.prepare("INSERT INTO users (username, password_hash, is_admin) VALUES (?, 'fixture', ?) RETURNING id, username").get(username, isAdmin ? 1 : 0);
