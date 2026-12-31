@@ -69,7 +69,7 @@ function index(fn) {
 async function admit(rel, localPath, { contentType } = {}) {
   if (!isContainedRelPath(rel)) throw new Error(`unsafe upload path: ${rel}`);
   const { size } = await getStorage().put(rel, localPath, { contentType });
-  index(db => db.prepare(`INSERT INTO media_objects (rel_path, bytes, content_type, state)
+  await index(db => db.prepare(`INSERT INTO media_objects (rel_path, bytes, content_type, state)
                           VALUES (?, ?, ?, 'live')
                           ON CONFLICT(rel_path) DO UPDATE SET bytes = excluded.bytes,
                             content_type = excluded.content_type, state = 'live',
@@ -116,7 +116,7 @@ async function remove(rel) {
   if (!isContainedRelPath(rel)) return;
   try {
     await getStorage().remove(rel);
-    index(db => db.prepare("DELETE FROM media_objects WHERE rel_path = ? AND state = 'live'").run(rel));
+    await index(db => db.prepare("DELETE FROM media_objects WHERE rel_path = ? AND state = 'live'").run(rel));
   } catch (err) {
     console.warn(`[uploads] Could not remove ${rel}:`, err.message);
   }

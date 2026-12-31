@@ -8,12 +8,16 @@ const publicGets = new Set(['/api/health','/api/version','/api/public-config','/
 const authPosts = new Set(['/api/auth/register','/api/auth/login']);
 const protectedGets = new Set(['/api/auth/validate','/api/auth/totp/status','/api/auth/recovery-codes/status','/api/auth/user-servers',
   '/api/sounds','/api/emojis','/api/stickers','/api/standard-emojis','/api/user-sound-prefs','/api/user/channel-prefs',
-  '/api/personas','/api/connection-address','/api/media-token','/api/ice-servers','/api/bot-commands','/api/push/vapid-key','/api/changelog']);
+  '/api/personas','/api/connection-address','/api/media-token','/api/ice-servers','/api/bot-commands','/api/push/vapid-key','/api/changelog','/api/upload-status']);
 const writes = new Set([
   'PUT /api/auth/user-servers', 'POST /api/auth/verify-password',
   'POST /api/user/channel-prefs/mute', 'PUT /api/user/channel-prefs/muted',
   'POST /api/set-border-transform', 'POST /api/set-avatar-shape', 'POST /api/set-animate-profile',
   'POST /api/user-sound-prefs',
+  // Chat uploads (/api/upload, /api/upload-file) work here too, but stay
+  // closed until messages with files can be sent and deleted.
+  'POST /api/upload-avatar', 'POST /api/remove-avatar', 'POST /api/upload-banner', 'POST /api/remove-banner',
+  'POST /api/upload-border', 'POST /api/remove-border',
 ]);
 
 function installPostgresPreviewHttp(app) {
@@ -54,4 +58,4 @@ function installPostgresPreviewHttp(app) {
     }
   });
 }
-module.exports = { installPostgresPreviewHttp };
+module.exports = { installPostgresPreviewHttp, writes };
