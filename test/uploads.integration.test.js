@@ -188,11 +188,14 @@ onBothServers('what is kept about an upload, and how it is served', async (t, se
     assert.equal((await db.prepare('SELECT bytes FROM media_objects WHERE rel_path = ?').get(rel(url))).bytes, size);
     assert.equal(await state(url), 'live/live');
   }
-  // A file that cannot be stored is reported and not left waiting.
-  fs.chmodSync(path.join(data, 'uploads'), 0o555);
-  try {
-    for (const route of Object.keys(FIELDS)) assert.deepEqual(await send(route, bob), { status: 500, error: 'Failed to store the upload' });
-  } finally { fs.chmodSync(path.join(data, 'uploads'), 0o755); }
+  // A file that cannot be stored is reported and not left waiting. Windows
+  // has no read-only folders to try it with.
+  if (process.platform !== 'win32') {
+    fs.chmodSync(path.join(data, 'uploads'), 0o555);
+    try {
+      for (const route of Object.keys(FIELDS)) assert.deepEqual(await send(route, bob), { status: 500, error: 'Failed to store the upload' });
+    } finally { fs.chmodSync(path.join(data, 'uploads'), 0o755); }
+  }
   await nothingLeft(Object.values(sent).map(rel));
 });
 
