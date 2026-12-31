@@ -92,6 +92,8 @@ test('someone who lost a channel\'s role no longer sees or edits what they sched
   // Taking it back is still theirs to do.
   assert.ok((await h.ask(bob.sock, 'cancel-scheduled-message', { id: made.id })).success);
   assert.ok(!f.db.prepare('SELECT 1 FROM scheduled_messages WHERE id = ?').get(made.id));
+  // New members join open channels, so do not leave a gated one behind.
+  f.db.prepare('UPDATE channels SET role_gate = NULL WHERE id = ?').run(id);
 });
 
 test('a removed member\'s voice bot is cut off before the code changes', async () => {
