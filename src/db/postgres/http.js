@@ -58,4 +58,4 @@ function installPostgresPreviewHttp(app) {
     }
   });
 }
-module.exports = { installPostgresPreviewHttp, writes };
+module.exports = { installPostgresPreviewHttp };
