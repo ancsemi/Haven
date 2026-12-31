@@ -1655,9 +1655,9 @@
         "default": "Padrão do servidor",
         "default_hint": "Padrão do servidor: {{layout}}",
         "grid": "Grade",
-        "grid_hint": "Grade — reúne as imagens em um único bloco, recortando cada uma para preencher sua célula",
+        "grid_hint": "Grade: reúne as imagens em um único bloco, recortando cada uma para preencher sua célula",
         "stacked": "Tamanho completo, uma abaixo da outra",
-        "stacked_hint": "Tamanho completo — mostra cada imagem inteira, uma abaixo da outra",
+        "stacked_hint": "Tamanho completo: mostra cada imagem inteira, uma abaixo da outra",
         "hint": "Define como você vê várias imagens em uma única mensagem. A grade recorta cada imagem para preencher sua célula; o tamanho completo mostra todas inteiras, conforme o Modo de exibição de imagens acima. A escolha fica salva na sua conta e vale em todos os dispositivos."
       },
       "animate_pfp": {
