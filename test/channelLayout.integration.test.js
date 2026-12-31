@@ -2,60 +2,50 @@
 
 /**
  * The Channel Manager saves many moves, tags and orders in one go
- * (apply-channel-layout). Everything is written, or nothing is.
+ * (apply-channel-layout), through the real server on SQLite and on
+ * PostgreSQL. Everything is written, or nothing is.
  *
  *   node --test test/channelLayout.integration.test.js
  */
 
-const test = require('node:test');
-const assert = require('node:assert');
-const path = require('node:path');
-const Database = require('better-sqlite3');
-const { createHarness, wait } = require('./socketServerHarness');
+const assert = require('node:assert/strict');
+const { onBothServers, packet } = require('./bothServers');
 
-const PORT = 3781;
-const h = createHarness(PORT, 'channel-layout');
+const ask = (client, event, data) => client.timeout(10000).emitWithAck(event, data);
 
-test.before(() => h.start());
-test.after(() => h.stop());
+onBothServers('moves, tags and orders save together, and a bad batch saves nothing', async (t, server) => {
+  const { db, account, connect } = server;
+  const admin = await account('Admin', { isAdmin: true });
+  const user = await account('PlainUser'), organizer = await account('Organizer');
+  const [A, U, O] = await Promise.all([admin, user, organizer].map(person => connect(person.token)));
 
-test('moves, tags and orders save together, and a bad batch saves nothing', async (t) => {
-  const admin = await h.register('admin');
-  const user = await h.register('plainuser');
-  const A = await h.connect(admin.token);
-  const U = await h.connect(user.token);
-  const db = new Database(path.join(h.dataDir, 'haven.db'));
-  db.pragma('busy_timeout = 5000');
-  t.after(() => db.close());
-
-  const row = async (name) => {
-    for (let i = 0; i < 30; i++) {
-      const r = db.prepare('SELECT id, code, parent_channel_id, category, position FROM channels WHERE name = ?').get(name);
-      if (r) return r;
-      await wait(100);
-    }
-    throw new Error(`channel ${name} was not created`);
+  const room = async (name, code, fields = {}) => {
+    const columns = ['name', 'code', ...Object.keys(fields)];
+    const { id } = await db.prepare(`INSERT INTO channels (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')}) RETURNING id`)
+      .get(name, code, ...Object.values(fields));
+    for (const person of [admin, user, organizer]) await db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(id, person.id);
+    return { id, code, name };
   };
+  const row = name => db.prepare('SELECT id, code, parent_channel_id, category, position FROM channels WHERE name = ?').get(name);
 
-  A.emit('create-channel', { name: 'hub' });
-  const hub = await row('hub');
-  A.emit('create-channel', { name: 'other' });
-  const other = await row('other');
-  A.emit('create-sub-channel', { parentCode: hub.code, name: 'one' });
-  const one = await row('one');
-  A.emit('create-sub-channel', { parentCode: hub.code, name: 'two' });
-  const two = await row('two');
-  A.emit('create-channel', { name: 'loose' });
-  const loose = await row('loose');
+  const hub = await room('hub', 'a1000001', { position: 0 });
+  const other = await room('other', 'a1000002', { position: 1 });
+  const one = await room('one', 'a1000003', { parent_channel_id: hub.id, position: 0 });
+  const two = await room('two', 'a1000004', { parent_channel_id: hub.id, position: 1 });
+  const loose = await room('loose', 'a1000005', { position: 2 });
 
   // Two subs move to another parent with a tag and an order, a top-level
-  // channel goes under it, all in one save.
-  let r = await h.ask(A, 'apply-channel-layout', { changes: [
+  // channel goes under it, all in one save, and everyone gets the new list.
+  const lists = packet(U, 'channels-list', channels => channels.find(ch => ch.code === loose.code)?.parent_channel_id === other.id);
+  U.emit('get-channels');
+  await packet(U, 'channels-list');
+  let r = await ask(A, 'apply-channel-layout', { changes: [
     { code: two.code, parentCode: other.code, category: 'games', position: 0 },
     { code: one.code, parentCode: other.code, category: 'Games', position: 1 },
     { code: loose.code, parentCode: other.code, category: null, position: 2 },
   ] });
   assert.deepEqual(r, { ok: true, changed: 3 });
+  await lists;
   for (const [name, pos] of [['two', 0], ['one', 1], ['loose', 2]]) {
     const now = await row(name);
     assert.equal(now.parent_channel_id, other.id, name);
@@ -64,9 +54,11 @@ test('moves, tags and orders save together, and a bad batch saves nothing', asyn
   // Tags that differ only in case land under one casing.
   assert.equal((await row('one')).category, (await row('two')).category);
   assert.equal((await row('loose')).category, null);
+  const audit = await db.prepare("SELECT details FROM audit_log WHERE action = 'channel_layout_update'").get();
+  assert.deepEqual(JSON.parse(audit.details), { channels: 3 });
 
   // Promote one back to top level with a tag.
-  r = await h.ask(A, 'apply-channel-layout', { changes: [{ code: one.code, parentCode: null, category: 'Top' }] });
+  r = await ask(A, 'apply-channel-layout', { changes: [{ code: one.code, parentCode: null, category: 'Top' }] });
   assert.equal(r.ok, true);
   assert.equal((await row('one')).parent_channel_id, null);
   assert.equal((await row('one')).category, 'Top');
@@ -74,28 +66,42 @@ test('moves, tags and orders save together, and a bad batch saves nothing', asyn
   // One impossible change (a parent with subs going under another) refuses
   // the whole batch, including the harmless change before it.
   const before = await row('two');
-  r = await h.ask(A, 'apply-channel-layout', { changes: [
+  r = await ask(A, 'apply-channel-layout', { changes: [
     { code: two.code, category: 'changed' },
     { code: other.code, parentCode: hub.code },
   ] });
-  assert.ok(r.error, 'the batch is refused');
+  assert.match(r.error, /"other": it has sub-channels/);
   assert.deepEqual(await row('two'), before);
   assert.equal((await row('other')).parent_channel_id, null);
 
   // A channel cannot go under a sub-channel.
-  r = await h.ask(A, 'apply-channel-layout', { changes: [{ code: hub.code, parentCode: two.code }] });
-  assert.ok(r.error);
+  r = await ask(A, 'apply-channel-layout', { changes: [{ code: hub.code, parentCode: two.code }] });
+  assert.match(r.error, /is a sub-channel/);
 
   // Someone without the permissions changes nothing.
-  r = await h.ask(U, 'apply-channel-layout', { changes: [{ code: two.code, parentCode: null }] });
-  assert.ok(r.error);
+  r = await ask(U, 'apply-channel-layout', { changes: [{ code: two.code, parentCode: null }] });
+  assert.match(r.error, /permission/);
   assert.equal((await row('two')).parent_channel_id, other.id);
 
-  // Junk is refused.
-  assert.ok((await h.ask(A, 'apply-channel-layout', { changes: [] })).error);
-  assert.ok((await h.ask(A, 'apply-channel-layout', { changes: [{ code: 'nope' }] })).error);
-  assert.ok((await h.ask(A, 'apply-channel-layout', { changes: [{ code: two.code, position: 1.5 }] })).error);
+  // Manage Sub-channels on one parent lets its subs be ordered and tagged,
+  // and nothing else.
+  const { id: roleId } = await db.prepare("INSERT INTO roles (name, level, scope) VALUES ('Organizer', 20, 'server') RETURNING id").get();
+  await db.prepare("INSERT INTO role_permissions (role_id, permission, allowed) VALUES (?, 'manage_sub_channels', 1)").run(roleId);
+  await db.prepare('INSERT INTO user_roles (user_id, role_id, channel_id) VALUES (?, ?, ?)').run(organizer.id, roleId, other.id);
+  r = await ask(O, 'apply-channel-layout', { changes: [{ code: two.code, position: 5, category: 'Later' }] });
+  assert.deepEqual(r, { ok: true, changed: 1 });
+  assert.deepEqual([(await row('two')).position, (await row('two')).category], [5, 'Later']);
+  r = await ask(O, 'apply-channel-layout', { changes: [{ code: hub.code, position: 9 }] });
+  assert.match(r.error, /"hub": you don't have permission to organize/);
 
-  A.disconnect();
-  U.disconnect();
+  // A channel the person cannot open is refused by name.
+  await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(two.id, organizer.id);
+  r = await ask(O, 'apply-channel-layout', { changes: [{ code: two.code, position: 1 }] });
+  assert.match(r.error, /"two": you don't have access/);
+
+  // Junk is refused.
+  assert.equal((await ask(A, 'apply-channel-layout', { changes: [] })).error, 'Nothing to save');
+  assert.equal((await ask(A, 'apply-channel-layout', { changes: [{ code: 'nope' }] })).error, 'Invalid change');
+  assert.equal((await ask(A, 'apply-channel-layout', { changes: [{ code: 'ffff0000' }] })).error, 'Channel not found');
+  assert.equal((await ask(A, 'apply-channel-layout', { changes: [{ code: two.code, position: 1.5 }] })).error, 'Invalid position');
 });
