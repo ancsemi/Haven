@@ -140,10 +140,17 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     }
   }
 
-  async function linkPolicy() {
-    const domains = await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
+  async function linkPolicy(domains) {
+    domains ??= await db.prepare('SELECT domain, mode, include_subdomains FROM automod_domains').all();
     return automod.linkPolicyWithSettings(await postingSettings(db), domains);
   }
+
+  const adminLists = {
+    db, automod, linkPolicy, logAudit, automodChanges: new Map(),
+    async broadcastLinkPolicy(domains) {
+      io.except('bot-sockets').emit('link-policy', await linkPolicy(domains));
+    },
+  };
 
   function forgetRoom(code) {
     for (const [id, viewed] of viewers) {
@@ -438,7 +445,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerChannelTypes(socket, channelSettings, on);
     registerChannelSettings(socket, channelSettings, on);
     registerChannelFunctions(socket, channelSettings, on);
-    registerAdminLists(socket, { db, linkPolicy }, on);
+    registerAdminLists(socket, adminLists, on);
     registerChannelStructure(socket, {
       io, db, broadcastChannelLists, generateChannelCode, roomAudience, forgetRoom,
       creationTopicRefusal: posting.creationTopicRefusal,
