@@ -93,6 +93,11 @@ onBothServers('moves, tags and orders save together, and a bad batch saves nothi
   assert.deepEqual([(await row('two')).position, (await row('two')).category], [5, 'Later']);
   r = await ask(O, 'apply-channel-layout', { changes: [{ code: hub.code, position: 9 }] });
   assert.match(r.error, /"hub": you don't have permission to organize/);
+  // Promoting one of its subs changes the server's structure, which takes
+  // Create Channel.
+  r = await ask(O, 'apply-channel-layout', { changes: [{ code: two.code, parentCode: null }] });
+  assert.match(r.error, /"two": you don't have permission to move channels/);
+  assert.equal((await row('two')).parent_channel_id, other.id);
 
   // A channel the person cannot open is refused by name.
   await db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?').run(two.id, organizer.id);

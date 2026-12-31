@@ -74,7 +74,7 @@ onBothServers('add everyone to an existing channel', async (t, server) => {
 });
 
 onBothServers('add picked people, on public and private channels', async (t, server) => {
-  const { account, connect } = server;
+  const { db, account, connect } = server;
   const { room, join, ban, members } = helpers(server);
   const admin = await account('PAdmin', { isAdmin: true });
   const creator = await account('PCreator'), one = await account('POne'), two = await account('PTwo'), banned = await account('PBanned');
@@ -113,8 +113,12 @@ onBothServers('add picked people, on public and private channels', async (t, ser
   assert.ok((await members(sub)).includes(two.id), 'the public sub-channel came along');
   assert.ok(!(await members(shut)).includes(two.id), 'the private one did not');
 
-  // A private channel's creator may pick people, as with an invite.
-  assert.equal((await ask(C, 'add-channel-members', { code: 'bcde5678', userIds: [one.id] })).added, 1);
+  // A private channel's creator may pick people, as with an invite, but a
+  // guest only goes where the admin puts them.
+  const guest = await account('PGuest');
+  await db.prepare('UPDATE users SET is_guest = 1 WHERE id = ?').run(guest.id);
+  assert.equal((await ask(C, 'add-channel-members', { code: 'bcde5678', userIds: [one.id, guest.id] })).added, 1);
+  assert.ok(!(await members(priv)).includes(guest.id));
   // Someone else may not.
   assert.ok((await ask(O, 'add-channel-members', { code: 'bcde5678', userIds: [two.id] })).error);
   assert.ok(!(await members(priv)).includes(two.id));
@@ -226,16 +230,16 @@ onBothServers('manage members: add and remove together, remove all, and who may 
 });
 
 onBothServers('one person\'s channels, for a bot\'s page in Settings', async (t, server) => {
-  const { account, connect } = server;
+  const { db, account, connect } = server;
   const { room, join, role, give } = helpers(server);
   const admin = await account('BAdmin', { isAdmin: true });
-  const inviter = await account('BInviter'), target = await account('BTarget');
+  const inviter = await account('BInviter'), target = await account('BTarget'), plain = await account('BPlain');
   await give(inviter, await role('BInviter', 30, 'invite_users'));
   const lounge = await room('lounge', 'e0000001');
   const hall = await room('hall', 'e0000002');
   const club = await room('club', 'e0000003', { is_private: 1, created_by: admin.id });
   const elsewhere = await room('elsewhere', 'e0000004');
-  await join(lounge, inviter, target);
+  await join(lounge, inviter, target, plain);
   await join(hall, inviter);
   await join(club, admin, target);
   await join(elsewhere, target);
@@ -247,6 +251,13 @@ onBothServers('one person\'s channels, for a bot\'s page in Settings', async (t,
   assert.deepEqual(entry('e0000002'), { code: 'e0000002', name: 'hall', sub: false, inChannel: false, canAdd: true, canRemove: false });
   assert.equal(entry('e0000003'), undefined, 'a private channel they are not in stays out');
   assert.equal(entry('e0000004'), undefined, 'nor one the inviter cannot reach');
+
+  // Someone who may change nothing sees the channels they share with the
+  // person, unless the member list needs View Channel Members.
+  const P = await connect(plain.token);
+  assert.deepEqual((await ask(P, 'get-member-channels', { userId: target.id })).channels.map(ch => ch.code), ['e0000001']);
+  await db.prepare("INSERT INTO server_settings (key, value) VALUES ('member_list_needs_permission', 'true') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+  assert.deepEqual((await ask(P, 'get-member-channels', { userId: target.id })).channels, []);
 
   const all = await ask(A, 'get-member-channels', { userId: target.id });
   assert.ok(all.channels.find(ch => ch.code === 'e0000003').canRemove, 'the admin sees and may change it');
