@@ -14,11 +14,15 @@ const writes = new Set([
   'POST /api/user/channel-prefs/mute', 'PUT /api/user/channel-prefs/muted',
   'POST /api/set-border-transform', 'POST /api/set-avatar-shape', 'POST /api/set-animate-profile',
   'POST /api/user-sound-prefs',
-  // Chat uploads (/api/upload, /api/upload-file) work here too, but stay
-  // closed until messages with files can be sent and deleted.
+  'POST /api/upload', 'POST /api/upload-file',
+  'POST /api/upload-sound', 'POST /api/upload-emoji', 'POST /api/upload-emojis', 'POST /api/upload-sticker', 'POST /api/upload-stickers',
   'POST /api/upload-avatar', 'POST /api/remove-avatar', 'POST /api/upload-banner', 'POST /api/remove-banner',
   'POST /api/upload-border', 'POST /api/remove-border',
 ]);
+// Routes with a name in their address.
+const namedWrites = [
+  /^PUT \/api\/sounds\/[^/]+\/volume$/, /^PATCH \/api\/sounds\/[^/]+$/, /^DELETE \/api\/(?:sounds|emojis|stickers)\/[^/]+$/,
+];
 
 function installPostgresPreviewHttp(app) {
   app.use(async (req, res, next) => {
@@ -29,8 +33,8 @@ function installPostgresPreviewHttp(app) {
     const route = req.path.toLowerCase().replace(/\/+$/, '');
     if (!route.startsWith('/api/')) return next();
     const publicRequest = (req.method === 'GET' && publicGets.has(route)) || (req.method === 'POST' && authPosts.has(route));
-    const soundVolume = req.method === 'PUT' && /^\/api\/sounds\/[^/]+\/volume$/.test(route);
-    const supported = publicRequest || (req.method === 'GET' && protectedGets.has(route)) || writes.has(req.method + ' ' + route) || soundVolume;
+    const action = req.method + ' ' + route;
+    const supported = publicRequest || (req.method === 'GET' && protectedGets.has(route)) || writes.has(action) || namedWrites.some(pattern => pattern.test(action));
     if (!supported) return res.status(501).json({ error: 'This feature is not available on this server yet', code: 'postgres_preview_unsupported' });
     if (publicRequest) return next();
     try {
@@ -47,10 +51,6 @@ function installPostgresPreviewHttp(app) {
         const personas = await db.prepare('SELECT id, name, avatar, bio, created_at FROM user_personas WHERE user_id = ? ORDER BY LOWER(name)').all(decoded.id);
         return res.json({ personas });
       }
-      if (route === '/api/stickers') {
-        const rows = await db.prepare('SELECT id, name, pack_name, filename FROM stickers ORDER BY LOWER(pack_name), LOWER(name)').all();
-        return res.json({ stickers: rows.map(row => ({ id: row.id, name: row.name, pack_name: row.pack_name, url: '/uploads/stickers/' + row.filename })) });
-      }
       next();
     } catch (err) {
       console.warn('[postgres-preview] HTTP bootstrap failed:', err.code || err.message);
@@ -58,4 +58,4 @@ function installPostgresPreviewHttp(app) {
     }
   });
 }
-module.exports = { installPostgresPreviewHttp, writes };
+module.exports = { installPostgresPreviewHttp };

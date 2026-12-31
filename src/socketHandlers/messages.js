@@ -22,6 +22,8 @@ const forumUnread = require('../forumUnread');
 const threadNotify = require('../threadNotify');
 const protectedMessages = require('../protectedMessages');
 const mediaGroup = require('../mediaGroup');
+const messageFiles = require('../messageFiles');
+const { UPLOAD_PATH_RE, UPLOAD_PATH_EXACT_RE } = messageFiles;
 const { sizeCeiling, sizeRefusal, isGroupEnvelope, isPairEnvelope, editNeedsOriginalImage } = require('../messageLimits');
 const { REPLY_CONTEXT_SELECT, insertMessage, getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
 const { reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
@@ -103,30 +105,14 @@ module.exports = function register(socket, ctx) {
     return db.prepare("SELECT value FROM server_settings WHERE key = 'max_attachments'").get()?.value;
   }
 
-  const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
-  const UPLOAD_PATH_EXACT_RE = /^\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)$/;
-
-
   // Thread replies go with the message they hang from (ON DELETE CASCADE), so
   // a forum topic takes its replies, and a blog gallery every picture, with
   // it. Their files go too, each author's own, the same rule as any delete
   // (#5783). Read the replies before the delete; release after it.
   function repliesUnder(ids) {
-    const out = [];
-    const q = db.prepare('SELECT user_id, content FROM messages WHERE thread_id = ?');
-    for (const id of ids) out.push(...q.all(id));
-    return out;
+    return ids.flatMap(id => messageFiles.repliesUnder(db, id));
   }
-  async function releaseReplyUploads(replies) {
-    for (const r of replies) {
-      if (!Number.isInteger(r.user_id)) continue;
-      const rels = [];
-      UPLOAD_PATH_RE.lastIndex = 0;
-      let m;
-      while ((m = UPLOAD_PATH_RE.exec(r.content || '')) !== null) rels.push(m[1]);
-      for (const rel of releasableUploads(db, rels, [r.user_id])) await storage.softDelete(rel);
-    }
-  }
+  const releaseReplyUploads = replies => messageFiles.releaseReplyFiles(db, replies);
 
   // ── Get message history ─────────────────────────────────
   // What a bot account sent along with its text, checked; nothing for anyone
@@ -1262,19 +1248,8 @@ module.exports = function register(socket, ctx) {
       if (roleStripped !== content) content = roleStripped;
     }
 
-    // Every line is read, not just the first, now that several uploads can
-    // share a message with text above them (#5799).
-    if (channel.text_enabled === 0) {
-      if (!mediaGroup.isMediaOnly(content) || channel.media_enabled === 0) {
-        return socket.emit('error-msg', 'Text messages are disabled in this channel');
-      }
-    }
-
-    if (channel.media_enabled === 0 && !socket.user.isAdmin) {
-      if (mediaGroup.hasMedia(content)) {
-        return socket.emit('error-msg', 'Media uploads are disabled in this channel');
-      }
-    }
+    const _switchWhy = messageFiles.switchRefusal(channel, content, socket.user);
+    if (_switchWhy) return socket.emit('error-msg', _switchWhy);
 
     // Bundled media: images/files attached alongside a text message are sent
     // as a separate socket event by the client. They've already consumed one
@@ -1487,18 +1462,8 @@ module.exports = function register(socket, ctx) {
       }
     }
 
-    // Encrypted DM files (#5699): the server cannot read an encrypted message
-    // to find the file it points at, so the sender names it. Only files this
-    // sender uploaded count, so nobody can get someone else's file removed.
-    let e2eFiles = null;
-    if (channel.is_dm && data.encrypted === true && Array.isArray(data.files)) {
-      const owns = db.prepare('SELECT 1 FROM upload_ownership WHERE rel_path = ? AND user_id = ?');
-      e2eFiles = data.files.slice(0, mediaGroup.MAX_GROUP_MEDIA)
-        .map(f => (typeof f === 'string' ? UPLOAD_PATH_EXACT_RE.exec(f) : null))
-        .map(m => (m ? m[1] : null))
-        .filter(rel => rel && isSafeUploadRelPath(rel) && owns.get(rel, socket.user.id));
-      e2eFiles = e2eFiles.length ? JSON.stringify([...new Set(e2eFiles)]) : null;
-    }
+    const e2eFiles = channel.is_dm && data.encrypted === true
+      ? runSync(messageFiles.sealedFiles(db, data.files, socket.user.id)) : null;
 
     try {
       const result = insertMessage(db, {
@@ -2262,25 +2227,12 @@ module.exports = function register(socket, ctx) {
     // waiting for this one, so let it move on to the next, or sleep.
     if (msg.destruct_at) selfDestruct.forget(msg.destruct_at);
 
-    const toRelease = [];
-    const uploadRe = UPLOAD_PATH_RE;
-    uploadRe.lastIndex = 0;
-    let m;
-    while ((m = uploadRe.exec(msg.content || '')) !== null) toRelease.push(m[1]);
-
-    // For E2E DMs, the message content is encrypted ciphertext, so the
-    // upload regex above can't find attachments. The client (which has the
-    // decrypted content) passes the URLs in `data.attachments`. (#5299)
-    // Either way, only the author's own attachments go (releasableUploads).
-    if (channel.is_dm && Array.isArray(data.attachments)) {
-      for (const url of data.attachments.slice(0, 50)) {
-        if (typeof url !== 'string') continue;
-        const match = url.match(UPLOAD_PATH_EXACT_RE);
-        if (!match || !isSafeUploadRelPath(match[1])) continue;
-        toRelease.push(match[1]);
-      }
-    }
-    for (const rel of releasableUploads(db, toRelease, [msg.user_id])) await storage.softDelete(rel);
+    // For E2E DMs, the message content is encrypted ciphertext, so its text
+    // names no files. The client (which has the decrypted content) passes the
+    // URLs in `data.attachments`. (#5299)
+    const toRelease = messageFiles.pathsIn(msg.content);
+    if (channel.is_dm) toRelease.push(...messageFiles.namedPaths(data.attachments));
+    await messageFiles.releaseFiles(db, toRelease, msg.user_id);
 
     io.to(`channel:${code}`).emit('message-deleted', {
       channelCode: code,
@@ -2527,12 +2479,8 @@ module.exports = function register(socket, ctx) {
       return socket.emit('error-msg', 'This channel is read-only');
     }
     // The channel's text and media switches, as send-message applies them.
-    if (tChannelRow && tChannelRow.text_enabled === 0 && (!mediaGroup.isMediaOnly(content) || tChannelRow.media_enabled === 0)) {
-      return socket.emit('error-msg', 'Text messages are disabled in this channel');
-    }
-    if (tChannelRow && tChannelRow.media_enabled === 0 && mediaGroup.hasMedia(content) && !socket.user.isAdmin) {
-      return socket.emit('error-msg', 'Media uploads are disabled in this channel');
-    }
+    const tSwitchWhy = tChannelRow && messageFiles.switchRefusal(tChannelRow, content, socket.user);
+    if (tSwitchWhy) return socket.emit('error-msg', tSwitchWhy);
 
     if (refuseYoungAccount(channel.id)) return;
     content = sanitizeText(content);

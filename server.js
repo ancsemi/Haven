@@ -364,15 +364,16 @@ app.set('isIpBanned', isIpBanned);
 // JWT isAdmin may be stale if admin was demoted since token was issued.
 // Upload cap for one user: the server setting, or a higher one from a role
 // they hold (roles.max_upload_mb). Admins are checked against the setting.
-// These two resolve later on PostgreSQL, so the upload routes await them.
+// These three resolve later on PostgreSQL, so the upload routes await them.
 function uploadCapMb(user) {
   const db = require('./src/database').getDb();
   return uploadRecords.run(db, uploadRecords.capMb(db, user.id));
 }
-function mayUpload(user) {
+function may(user, permission) {
   const db = require('./src/database').getDb();
-  return uploadRecords.run(db, uploadRecords.hasPermission(db, permissionsModule(), user.id, 'upload_files'));
+  return uploadRecords.run(db, uploadRecords.hasPermission(db, permissionsModule(), user.id, permission));
 }
+function mayUpload(user) { return may(user, 'upload_files'); }
 
 function verifyAdminFromDb(user) {
   if (!user) return false;
@@ -1241,7 +1242,7 @@ require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, u
 // (duplicate avatar handler removed; handled above at /api/upload-avatar)
 
 // ── Sounds, custom emoji and stickers: src/routes/media-library.js ──
-const { BUILTIN_SOUNDS, seedStarterStickers } = require('./src/routes/media-library')({ uploadDiskGuard, app, verifyAdminFromDb, userHasPermission, uploadDir, uploadStorage, uploadLimiter });
+const { BUILTIN_SOUNDS, seedStarterStickers } = require('./src/routes/media-library')({ uploadDiskGuard, app, may, uploadDir, uploadStorage, uploadLimiter });
 // Profile badge icons (#5632): src/routes/badges.js
 require('./src/routes/badges')({ app, verifyAdminFromDb, userHasPermission, uploadDir, uploadLimiter, uploadDiskGuard });
 
@@ -3500,7 +3501,7 @@ ${row('Admin:', process.env.ADMIN_USERNAME || 'admin')}
 // stops the server here instead of leaving it up with no media; the explicit
 // exit matters, because the rejection handler above keeps the process alive.
 (postgresPreview ? storage.ping() : storage.prepare(db)).then(() => {
-  if (!postgresPreview) seedStarterStickers();   // catches and logs its own errors
+  seedStarterStickers();   // catches and logs its own errors
   server.listen(PORT, HOST, onListening);
   if (!postgresPreview) storage.keepIndexed(db);
 }, (err) => {

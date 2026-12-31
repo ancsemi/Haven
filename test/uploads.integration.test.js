@@ -11,9 +11,6 @@ const path = require('node:path');
 const jwt = require('jsonwebtoken');
 const { onBothServers, packet } = require('./bothServers');
 
-// These servers have the chat routes open on PostgreSQL too.
-const onBoth = (name, scenario) => onBothServers(name, scenario, { preload: ['openChatUploads.js'] });
-
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4bf0000000049454e44ae426082', 'hex');
 const GIF = Buffer.concat([Buffer.from('GIF89a'), Buffer.from([1, 0, 1, 0, 0, 0, 0, 0x3b])]);
 const MB = 1024 * 1024;
@@ -72,7 +69,7 @@ function setup(server) {
   return { ...server, call, send, files, rel, state, user, setting, role, give, own, nothingLeft, failing };
 }
 
-onBoth('who may upload', async (t, server) => {
+onBothServers('who may upload', async (t, server) => {
   const { kind, db, account, send, call, role, give, own, nothingLeft, user } = setup(server);
   const [admin, bob, carol, dave] = [await account('host', { isAdmin: true }), await account('bob'), await account('carol'), await account('dave')];
   const stale = { token: jwt.sign({ id: bob.id, username: 'bob', pwv: 0.5 }, 'both-servers-test-secret') };
@@ -110,7 +107,7 @@ onBoth('who may upload', async (t, server) => {
   assert.deepEqual(await user(bob), before);
 });
 
-onBoth('what may be uploaded', async (t, server) => {
+onBothServers('what may be uploaded', async (t, server) => {
   const { db, account, send, setting, role, give, nothingLeft, rel, files, data } = setup(server);
   const [admin, bob] = [await account('host', { isAdmin: true }), await account('bob')];
   await give(bob, await role('Uploader', ['upload_files']));
@@ -167,7 +164,7 @@ onBoth('what may be uploaded', async (t, server) => {
   assert.deepEqual(files('unprocessed/staging'), []);
 });
 
-onBoth('what is kept about an upload, and how it is served', async (t, server) => {
+onBothServers('what is kept about an upload, and how it is served', async (t, server) => {
   const { base, db, account, send, role, give, rel, state, nothingLeft, data } = setup(server);
   const bob = await account('bob');
   await give(bob, await role('Uploader', ['upload_files']));
@@ -199,7 +196,7 @@ onBoth('what is kept about an upload, and how it is served', async (t, server) =
   await nothingLeft(Object.values(sent).map(rel));
 });
 
-onBoth('how many uploads, and how full the disk may get', async (t, server) => {
+onBothServers('how many uploads, and how full the disk may get', async (t, server) => {
   const { db, account, send, role, give, setting } = setup(server);
   const [admin, bob] = [await account('host', { isAdmin: true }), await account('bob')];
   await give(bob, await role('Uploader', ['upload_files']));
@@ -221,7 +218,7 @@ onBoth('how many uploads, and how full the disk may get', async (t, server) => {
   assert.equal((await send('/api/upload-avatar', bob)).status, 200);
 });
 
-onBoth('pictures are set, replaced and removed', async (t, server) => {
+onBothServers('pictures are set, replaced and removed', async (t, server) => {
   const { kind, db, account, send, call, role, give, user, state, files, failing } = setup(server);
   const [admin, bob, carol] = [await account('host', { isAdmin: true }), await account('bob'), await account('carol')];
   await give(bob, await role('Uploader', ['upload_files']));
@@ -277,7 +274,7 @@ onBoth('pictures are set, replaced and removed', async (t, server) => {
   assert.deepEqual([(await user(carol)).avatar, (await user(admin)).avatar, await picture('avatar')], [null, null, mine]);
 });
 
-onBoth('a picture still used somewhere stays', async (t, server) => {
+onBothServers('a picture still used somewhere stays', async (t, server) => {
   const { db, account, send, call, setting, state, rel, role } = setup(server);
   const bob = await account('bob');
   const room = await db.prepare("INSERT INTO channels (name, code) VALUES ('room', 'aaaa0001') RETURNING id").get();
@@ -324,7 +321,7 @@ onBoth('a picture still used somewhere stays', async (t, server) => {
   assert.equal(await state(url), 'deleted/deleted');
 });
 
-onBoth('the picture picked at signup', async (t, server) => {
+onBothServers('the picture picked at signup', async (t, server) => {
   const { db, base, account, send, call, setting, channelWith } = setup(server);
   await setting('max_avatar_mb', 3);
   assert.equal((await (await fetch(base + '/api/auth/registration-info')).json()).maxAvatarMb, 3);

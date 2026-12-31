@@ -11,8 +11,10 @@ const { auditHttp } = require('../httpAudit');
 const { isEmojiName, cleanEmojiName } = require('../builtinEmojis');
 const { DATA_DIR, STAGING_DIR } = require('../paths');
 const { verifyToken } = require('../auth');
+const { getDb } = require('../database');
 const { sanitizeSoundName } = require('../socketHandlers');
-const createPermissions = require('../socketHandlers/asyncPermissions');
+const { signedIn } = require('./uploadRequest');
+const { transactionSteps } = require('../db/transactionSteps');
 const { lockUserPreferences } = require('../db/userPreferences');
 const { IMAGE_MIME_TO_EXT, validateImageMagic, validateAudioMagic, ensureSafeExtension, discardTempUpload } = require('../uploadValidation');
 const ROOT = path.join(__dirname, '..', '..');
@@ -31,8 +33,39 @@ function soundPreferenceUpsert(db) {
   return db.prepare('INSERT INTO sound_preferences (user_id, sound_name, hidden, custom_order) VALUES (?, ?, ?, ?) ON CONFLICT(user_id, sound_name) DO UPDATE SET hidden = excluded.hidden, custom_order = excluded.custom_order');
 }
 
+// Uploading under a name that is taken puts the new file in its place.
+function saveSound(db, name, filename, userId) {
+  return db.prepare(`INSERT INTO custom_sounds (name, filename, uploaded_by) VALUES (?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET filename = excluded.filename, uploaded_by = excluded.uploaded_by, created_at = excluded.created_at`)
+    .run(name, filename, userId);
+}
+
+function saveEmoji(db, name, filename, userId) {
+  return db.prepare(`INSERT INTO custom_emojis (name, filename, uploaded_by) VALUES (?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET filename = excluded.filename, uploaded_by = excluded.uploaded_by, created_at = excluded.created_at`)
+    .run(name, filename, userId);
+}
+
+function saveSticker(db, name, pack, filename, userId) {
+  return db.prepare(`INSERT INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET pack_name = excluded.pack_name, filename = excluded.filename,
+      uploaded_by = excluded.uploaded_by, created_at = excluded.created_at`)
+    .run(name, pack, filename, userId);
+}
+
+// A sound keeps its volume under its new name. Null, or what is wrong.
+function* renameSound(db, oldName, newName) {
+  const row = yield db.prepare('SELECT id FROM custom_sounds WHERE name = ?' + db.sql.lock('update')).get(oldName);
+  if (!row) return { status: 404, error: 'Sound not found' };
+  if (yield db.prepare('SELECT id FROM custom_sounds WHERE name = ? AND name != ?').get(newName, oldName)) return NAME_TAKEN;
+  yield db.prepare('UPDATE custom_sounds SET name = ? WHERE name = ?').run(newName, oldName);
+  yield db.prepare('UPDATE sound_volumes SET sound_name = ? WHERE sound_name = ?').run(newName, oldName);
+  return null;
+}
+const NAME_TAKEN = { status: 409, error: 'Name already taken' };
+
 module.exports = function registerMediaLibrary(deps) {
-  const { uploadDiskGuard, app, verifyAdminFromDb, userHasPermission, uploadDir, uploadStorage, uploadLimiter } = deps;
+  const { uploadDiskGuard, app, may, uploadDir, uploadStorage, uploadLimiter } = deps;
   // ── Built-in sounds (bundled with Haven, always available) ────
   const BUILTIN_SOUNDS = [
     { name: 'AOL - Door Open',       url: '/sounds/aol_door_open.mp3',   builtin: true },
@@ -51,58 +84,78 @@ module.exports = function registerMediaLibrary(deps) {
     try { req.app.get('io')?.emit('library-updated', { kind }); } catch { /* live refresh hint only; clients still see the change on next load */ }
   }
 
-  // ── Sound upload (admin only, wav/mp3/ogg, configurable max size) ────
-  function createSoundUpload() {
-    const { getDb } = require('../database');
-    const maxKb = parseInt(getDb().prepare('SELECT value FROM server_settings WHERE key = ?').get('max_sound_kb')?.value) || 1024;
-    return multer({
-      storage: uploadStorage,
-      limits: { fileSize: maxKb * 1024, fields: 20, fieldSize: 16 * 1024 },
-      fileFilter: (req, file, cb) => {
-        if (/^audio\/(mpeg|ogg|wav|webm)$/.test(file.mimetype)) cb(null, true);
-        else cb(new Error('Only audio files allowed (mp3, ogg, wav, webm)'));
+  // A route for admins and members with one of these permissions, on either
+  // database. `failed` is the answer when the work throws.
+  const MANAGE = {
+    sounds: { label: 'Manage Soundboard', permissions: ['manage_soundboard'] },
+    emojis: { label: 'Manage Emojis', permissions: ['manage_emojis'] },
+    // (#5335) Managing emojis covers stickers too, so anyone who had it
+    // before stickers had a permission of their own keeps their access.
+    stickers: { label: 'Manage Stickers', permissions: ['manage_stickers', 'manage_emojis'] },
+  };
+  function managed(kind, failed, work) {
+    const { label, permissions } = MANAGE[kind];
+    return async (req, res) => {
+      const user = signedIn(req);
+      if (!user) return res.status(401).json({ error: 'Unauthorized' });
+      try {
+        let allowed = false;
+        for (const permission of permissions) allowed = allowed || await may(user, permission);
+        if (!allowed) return res.status(403).json({ error: `Requires admin or ${label} permission` });
+        await work(req, res, user);
+      } catch (err) {
+        console.error(`[${kind}] ${failed}:`, err.message);
+        if (!res.headersSent) res.status(500).json({ error: failed });
       }
-    });
+    };
   }
 
-  app.post('/api/upload-sound', uploadLimiter, uploadDiskGuard, (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_soundboard')) return res.status(403).json({ error: 'Requires admin or Manage Soundboard permission' });
-
-    createSoundUpload().single('sound')(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message, code: err.code });
-      if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-
-      const audio = validateAudioMagic(req.file.path);
-      if (!audio) {
-        discardTempUpload(req.file);
-        return res.status(400).json({ error: 'File content does not match audio type' });
-      }
-      let finalName;
-      try {
-        finalName = ensureSafeExtension(req.file, audio.ext);
-      } catch {
-        discardTempUpload(req.file);
-        return res.status(400).json({ error: 'Failed to validate file' });
-      }
-
-      let name = sanitizeSoundName(req.body.name || '');
-      if (!name) name = path.basename(finalName, path.extname(finalName));
-
-      try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
-      const { getDb } = require('../database');
-      try {
-        getDb().prepare(
-          'INSERT OR REPLACE INTO custom_sounds (name, filename, uploaded_by) VALUES (?, ?, ?)'
-        ).run(name, finalName, user.id);
-        auditHttp(user, 'sound_add', { target_name: name });
-        broadcastLibraryUpdate(req, 'sounds');
-        res.json({ name, url: `/uploads/${finalName}` });
-      } catch { res.status(500).json({ error: 'Failed to save sound' }); }
+  // Receives the upload: one file in `field`, or up to `many`. False when it
+  // was refused, with the answer sent. The size limit is an admin setting.
+  const LIMITS = {
+    sounds: { key: 'max_sound_kb', kb: 1024, types: /^audio\/(mpeg|ogg|wav|webm)$/, refusal: 'Only audio files allowed (mp3, ogg, wav, webm)' },
+    emojis: { key: 'max_emoji_kb', kb: 256, types: /^image\/(png|gif|webp|jpeg)$/, refusal: 'Only images allowed (png, gif, webp, jpg)' },
+    // Stickers are larger than emojis by design.
+    stickers: { key: 'max_sticker_kb', kb: 1024, types: /^image\/(png|gif|webp|jpeg)$/, refusal: 'Only images allowed (png, gif, webp, jpg)' },
+  };
+  async function receive(req, res, kind, field, many = 0) {
+    const { key, kb, types, refusal } = LIMITS[kind];
+    const maxKb = parseInt((await getDb().prepare('SELECT value FROM server_settings WHERE key = ?').get(key))?.value) || kb;
+    const receiver = multer({
+      storage: kind === 'stickers' ? stickerStorage : uploadStorage,
+      limits: { fileSize: maxKb * 1024, fields: 20, fieldSize: 16 * 1024 },
+      fileFilter: (_req, file, cb) => (types.test(file.mimetype) ? cb(null, true) : cb(new Error(refusal))),
     });
-  });
+    const err = await new Promise(resolve => (many ? receiver.array(field, many) : receiver.single(field))(req, res, resolve));
+    if (err) res.status(400).json({ error: err.message, code: err.code });
+    else if (many ? !req.files?.length : !req.file) res.status(400).json({ error: many ? 'No files uploaded' : 'No file uploaded' });
+    else return true;
+    return false;
+  }
+
+  // Checks a received file by its content and gives the name it will be kept
+  // under, or { error } with the file thrown away.
+  function checked(file, validate, what) {
+    const found = validate(file.path);
+    if (!found) { discardTempUpload(file); return { error: `File content does not match ${what} type` }; }
+    try { return { filename: ensureSafeExtension(file, found.ext) }; } catch {
+      discardTempUpload(file);
+      return { error: 'Failed to validate file' };
+    }
+  }
+  const withoutExt = name => path.basename(name, path.extname(name));
+
+  app.post('/api/upload-sound', uploadLimiter, uploadDiskGuard, managed('sounds', 'Failed to save sound', async (req, res, user) => {
+    if (!await receive(req, res, 'sounds', 'sound')) return;
+    const { filename, error } = checked(req.file, validateAudioMagic, 'audio');
+    if (error) return res.status(400).json({ error });
+    const name = sanitizeSoundName(req.body.name || '') || withoutExt(filename);
+    try { await storage.admitUpload(req.file, filename); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+    await saveSound(getDb(), name, filename, user.id);
+    await auditHttp(user, 'sound_add', { target_name: name });
+    broadcastLibraryUpdate(req, 'sounds');
+    res.json({ name, url: `/uploads/${filename}` });
+  }));
 
   app.get('/api/sounds', async (req, res) => {
     const token = req.headers.authorization?.split(' ')[1];
@@ -124,94 +177,63 @@ module.exports = function registerMediaLibrary(deps) {
     } catch { res.json({ sounds: [...BUILTIN_SOUNDS] }); }
   });
 
-  app.delete('/api/sounds/:name', async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_soundboard')) return res.status(403).json({ error: 'Requires admin or Manage Soundboard permission' });
+  app.delete('/api/sounds/:name', managed('sounds', 'Failed to delete sound', async (req, res, user) => {
     const name = req.params.name;
-    const { getDb } = require('../database');
-    try {
-      // Built-in sounds are disabled by adding them to a blocklist (they can't be physically deleted)
-      if (BUILTIN_SOUNDS.some(s => s.name === name)) {
-        getDb().prepare('INSERT OR IGNORE INTO disabled_builtin_sounds (name) VALUES (?)').run(name);
-        auditHttp(user, 'sound_delete', { target_name: name });
-        broadcastLibraryUpdate(req, 'sounds');
-        return res.json({ ok: true });
-      }
-      const row = getDb().prepare('SELECT filename FROM custom_sounds WHERE name = ?').get(name);
+    const db = getDb();
+    // Built-in sounds are disabled by adding them to a blocklist (they can't be physically deleted)
+    if (BUILTIN_SOUNDS.some(s => s.name === name)) {
+      await db.prepare('INSERT INTO disabled_builtin_sounds (name) VALUES (?) ON CONFLICT(name) DO NOTHING').run(name);
+      await auditHttp(user, 'sound_delete', { target_name: name });
+    } else {
+      const row = await db.prepare('SELECT filename FROM custom_sounds WHERE name = ?').get(name);
       if (row) {
         await storage.remove(row.filename);
-        getDb().prepare('DELETE FROM custom_sounds WHERE name = ?').run(name);
-        getDb().prepare('DELETE FROM sound_volumes WHERE sound_name = ?').run(name);
-        auditHttp(user, 'sound_delete', { target_name: name });
+        await transactionSteps(db, function* (tx) {
+          yield tx.prepare('DELETE FROM custom_sounds WHERE name = ?').run(name);
+          yield tx.prepare('DELETE FROM sound_volumes WHERE sound_name = ?').run(name);
+        });
+        await auditHttp(user, 'sound_delete', { target_name: name });
       }
-      broadcastLibraryUpdate(req, 'sounds');
-      res.json({ ok: true });
-    } catch { res.status(500).json({ error: 'Failed to delete sound' }); }
-  });
+    }
+    broadcastLibraryUpdate(req, 'sounds');
+    res.json({ ok: true });
+  }));
 
-  app.patch('/api/sounds/:name', (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_soundboard')) return res.status(403).json({ error: 'Requires admin or Manage Soundboard permission' });
+  app.patch('/api/sounds/:name', managed('sounds', 'Failed to rename sound', async (req, res, user) => {
     const oldName = req.params.name;
     if (BUILTIN_SOUNDS.some(s => s.name === oldName)) return res.status(403).json({ error: 'Cannot rename built-in sounds' });
     const newName = sanitizeSoundName(req.body.newName || '');
     if (!newName) return res.status(400).json({ error: 'Invalid new name' });
-    const { getDb } = require('../database');
-    try {
-      const row = getDb().prepare('SELECT id FROM custom_sounds WHERE name = ?').get(oldName);
-      if (!row) return res.status(404).json({ error: 'Sound not found' });
-      const existing = getDb().prepare('SELECT id FROM custom_sounds WHERE name = ? AND name != ?').get(newName, oldName);
-      if (existing) return res.status(409).json({ error: 'Name already taken' });
-      getDb().prepare('UPDATE custom_sounds SET name = ? WHERE name = ?').run(newName, oldName);
-      getDb().prepare('UPDATE sound_volumes SET sound_name = ? WHERE sound_name = ?').run(newName, oldName);
-      auditHttp(user, 'sound_rename', { target_name: newName, details: { from: oldName } });
-      broadcastLibraryUpdate(req, 'sounds');
-      res.json({ ok: true, name: newName });
-    } catch { res.status(500).json({ error: 'Failed to rename sound' }); }
-  });
+    let wrong;
+    try { wrong = await transactionSteps(getDb(), tx => renameSound(tx, oldName, newName)); } catch (err) {
+      // On PostgreSQL someone else can take the name between the check and the write.
+      if (err.code !== '23505') throw err;
+      wrong = NAME_TAKEN;
+    }
+    if (wrong) return res.status(wrong.status).json({ error: wrong.error });
+    await auditHttp(user, 'sound_rename', { target_name: newName, details: { from: oldName } });
+    broadcastLibraryUpdate(req, 'sounds');
+    res.json({ ok: true, name: newName });
+  }));
 
   // How loud one sound plays on the soundboard, for everyone (#5804): the
   // person playing it sends it at this level, so turning a loud sound down
   // here quiets it in every call. 0 to 100 percent; 100 removes the row.
-  app.put('/api/sounds/:name/volume', async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = req.postgresUser || (token ? verifyToken(token) : null);
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  app.put('/api/sounds/:name/volume', managed('sounds', 'Failed to save the volume', async (req, res, user) => {
     const name = req.params.name;
-    const { getDb } = require('../database');
-    try {
-      const db = getDb();
-      const allowed = req.postgresUser
-        ? user.isAdmin || await createPermissions(db).userHasPermission(user.id, 'manage_soundboard')
-        : verifyAdminFromDb(user) || userHasPermission(user.id, 'manage_soundboard');
-      if (!allowed) return res.status(403).json({ error: 'Requires admin or Manage Soundboard permission' });
-      const volume = Number(req.body && req.body.volume);
-      if (!Number.isInteger(volume) || volume < 0 || volume > 100) return res.status(400).json({ error: 'Volume must be a whole number from 0 to 100' });
-      const builtin = BUILTIN_SOUNDS.some(s => s.name === name);
-      if (req.postgresUser) {
-        const saved = await db.withTransaction(async tx => {
-          if (!builtin && !await customSound(tx, name)) return false;
-          await saveSoundVolume(tx, name, volume);
-          return true;
-        });
-        if (!saved) return res.status(404).json({ error: 'Sound not found' });
-      } else {
-        if (!builtin && !customSound(db, name)) return res.status(404).json({ error: 'Sound not found' });
-        saveSoundVolume(db, name, volume);
-      }
-      const audit = auditHttp(user, 'sound_volume', { target_name: name, details: { volume } });
-      if (req.postgresUser) await audit;
-      broadcastLibraryUpdate(req, 'sounds');
-      res.json({ ok: true, name, volume });
-    } catch (err) {
-      console.error('[sounds] could not save a sound volume:', err.message);
-      res.status(500).json({ error: 'Failed to save the volume' });
-    }
-  });
+    const volume = Number(req.body && req.body.volume);
+    if (!Number.isInteger(volume) || volume < 0 || volume > 100) return res.status(400).json({ error: 'Volume must be a whole number from 0 to 100' });
+    const builtin = BUILTIN_SOUNDS.some(s => s.name === name);
+    const saved = await transactionSteps(getDb(), function* (tx) {
+      if (!builtin && !(yield customSound(tx, name))) return false;
+      yield saveSoundVolume(tx, name, volume);
+      return true;
+    });
+    if (!saved) return res.status(404).json({ error: 'Sound not found' });
+    await auditHttp(user, 'sound_volume', { target_name: name, details: { volume } });
+    broadcastLibraryUpdate(req, 'sounds');
+    res.json({ ok: true, name, volume });
+  }));
 
   // -- User sound preferences ---------------------------------------------------
   app.get('/api/user-sound-prefs', async (req, res) => {
@@ -261,98 +283,50 @@ module.exports = function registerMediaLibrary(deps) {
     } catch { res.status(500).json({ error: 'Failed to save prefs' }); }
   });
 
-  // ── Custom emoji upload (admin only, image, configurable max size) ──
-  function createEmojiUpload() {
-    const { getDb } = require('../database');
-    const maxKb = parseInt(getDb().prepare('SELECT value FROM server_settings WHERE key = ?').get('max_emoji_kb')?.value) || 256;
-    return multer({
-      storage: uploadStorage,
-      limits: { fileSize: maxKb * 1024, fields: 20, fieldSize: 16 * 1024 },
-      fileFilter: (req, file, cb) => {
-        if (/^image\/(png|gif|webp|jpeg)$/.test(file.mimetype)) cb(null, true);
-        else cb(new Error('Only images allowed (png, gif, webp, jpg)'));
-      }
-    });
+  // ── Custom emoji upload (image, configurable max size) ──
+  const EMOJI_NAMES = 'Emoji names use letters, digits, _ and -, 2 to 32 characters';
+
+  app.post('/api/upload-emoji', uploadLimiter, uploadDiskGuard, managed('emojis', 'Failed to save emoji', async (req, res, user) => {
+    if (!await receive(req, res, 'emojis', 'emoji')) return;
+    const { filename, error } = checked(req.file, validateImageMagic, 'image');
+    if (error) return res.status(400).json({ error });
+    const name = cleanEmojiName(req.body.name) || cleanEmojiName(withoutExt(filename));
+    if (!isEmojiName(name)) { discardTempUpload(req.file); return res.status(400).json({ error: EMOJI_NAMES }); }
+    try { await storage.admitUpload(req.file, filename); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+    await saveEmoji(getDb(), name, filename, user.id);
+    await auditHttp(user, 'emoji_add', { target_name: name });
+    broadcastLibraryUpdate(req, 'emojis');
+    res.json({ name, url: `/uploads/${filename}` });
+  }));
+
+  // One file of many: checks it, stores it and saves it. What went wrong is
+  // listed under its name, and the others go on.
+  async function addOne(file, name, save) {
+    const { filename, error } = checked(file, validateImageMagic, 'image');
+    if (error) return { error: { name, error } };
+    try { await storage.admitUpload(file, filename); } catch { return { error: { name, error: 'Failed to store the upload' } }; }
+    try { await save(filename); } catch (err) { return { error: { name, error: err.message } }; }
+    return { filename };
   }
 
-  app.post('/api/upload-emoji', uploadLimiter, uploadDiskGuard, (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_emojis')) return res.status(403).json({ error: 'Requires admin or Manage Emojis permission' });
-
-    createEmojiUpload().single('emoji')(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message, code: err.code });
-      if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-
-      const img = validateImageMagic(req.file.path);
-      if (!img) {
-        discardTempUpload(req.file);
-        return res.status(400).json({ error: 'File content does not match image type' });
-      }
-      let finalName;
-      try {
-        finalName = ensureSafeExtension(req.file, img.ext);
-      } catch {
-        discardTempUpload(req.file);
-        return res.status(400).json({ error: 'Failed to validate file' });
-      }
-
-      const name = cleanEmojiName(req.body.name) || cleanEmojiName(path.basename(finalName, path.extname(finalName)));
-      if (!isEmojiName(name)) { discardTempUpload(req.file); return res.status(400).json({ error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); }
-
-      try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
-      const { getDb } = require('../database');
-      try {
-        getDb().prepare(
-          'INSERT OR REPLACE INTO custom_emojis (name, filename, uploaded_by) VALUES (?, ?, ?)'
-        ).run(name, finalName, user.id);
-        auditHttp(user, 'emoji_add', { target_name: name });
-        broadcastLibraryUpdate(req, 'emojis');
-        res.json({ name, url: `/uploads/${finalName}` });
-      } catch { res.status(500).json({ error: 'Failed to save emoji' }); }
-    });
-  });
-
   // ── Bulk emoji upload (multiple files, auto-named from filenames) ──
-  app.post('/api/upload-emojis', uploadLimiter, uploadDiskGuard, (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_emojis')) return res.status(403).json({ error: 'Requires admin or Manage Emojis permission' });
-
-    createEmojiUpload().array('emojis', 50)(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message, code: err.code });
-      if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No files uploaded' });
-
-      const { getDb } = require('../database');
-      const db = getDb();
-      const results = [];
-      const errors = [];
-      const insert = db.prepare('INSERT OR REPLACE INTO custom_emojis (name, filename, uploaded_by) VALUES (?, ?, ?)');
-
-      for (const file of req.files) {
-        const name = cleanEmojiName(path.basename(Buffer.from(file.originalname, 'latin1').toString('utf8'), path.extname(file.originalname))) || cleanEmojiName(path.basename(file.filename, path.extname(file.filename)));
-        if (!isEmojiName(name)) { discardTempUpload(file); errors.push({ name, error: 'Emoji names use letters, digits, _ and -, 2 to 32 characters' }); continue; }
-        const img = validateImageMagic(file.path);
-        if (!img) { discardTempUpload(file); errors.push({ name, error: 'File content does not match image type' }); continue; }
-        let finalName;
-        try { finalName = ensureSafeExtension(file, img.ext); } catch { discardTempUpload(file); errors.push({ name, error: 'Failed to validate file' }); continue; }
-        try { await storage.admitUpload(file, finalName); } catch (e) { errors.push({ name, error: 'Failed to store the upload' }); continue; }
-        try {
-          insert.run(name, finalName, user.id);
-          results.push({ name, url: `/uploads/${finalName}` });
-        } catch (e) {
-          errors.push({ name, error: e.message });
-        }
-      }
-      if (results.length) {
-        auditHttp(user, 'emoji_add', { target_name: results.map(r => r.name).join(', ').slice(0, 200), details: { count: results.length } });
-        broadcastLibraryUpdate(req, 'emojis');
-      }
-      res.json({ uploaded: results, errors });
-    });
-  });
+  app.post('/api/upload-emojis', uploadLimiter, uploadDiskGuard, managed('emojis', 'Failed to save emoji', async (req, res, user) => {
+    if (!await receive(req, res, 'emojis', 'emojis', 50)) return;
+    const results = [];
+    const errors = [];
+    for (const file of req.files) {
+      const name = cleanEmojiName(path.basename(Buffer.from(file.originalname, 'latin1').toString('utf8'), path.extname(file.originalname))) || cleanEmojiName(withoutExt(file.filename));
+      if (!isEmojiName(name)) { discardTempUpload(file); errors.push({ name, error: EMOJI_NAMES }); continue; }
+      const { filename, error } = await addOne(file, name, filename => saveEmoji(getDb(), name, filename, user.id));
+      if (error) errors.push(error);
+      else results.push({ name, url: `/uploads/${filename}` });
+    }
+    if (results.length) {
+      await auditHttp(user, 'emoji_add', { target_name: results.map(r => r.name).join(', ').slice(0, 200), details: { count: results.length } });
+      broadcastLibraryUpdate(req, 'emojis');
+    }
+    res.json({ uploaded: results, errors });
+  }));
 
   app.get('/api/emojis', async (req, res) => {
     const token = req.headers.authorization?.split(' ')[1];
@@ -473,29 +447,19 @@ module.exports = function registerMediaLibrary(deps) {
     res.status(404).end();
   });
 
-  app.delete('/api/emojis/:name', async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_emojis')) return res.status(403).json({ error: 'Requires admin or Manage Emojis permission' });
+  app.delete('/api/emojis/:name', managed('emojis', 'Failed to delete emoji', async (req, res, user) => {
     const name = String(req.params.name).normalize('NFC');
-    const { getDb } = require('../database');
-    try {
-      const row = getDb().prepare('SELECT filename FROM custom_emojis WHERE name = ?').get(name);
-      if (row) {
-        await storage.remove(row.filename);
-        getDb().prepare('DELETE FROM custom_emojis WHERE name = ?').run(name);
-        auditHttp(user, 'emoji_delete', { target_name: name });
-      }
-      broadcastLibraryUpdate(req, 'emojis');
-      res.json({ ok: true });
-    } catch { res.status(500).json({ error: 'Failed to delete emoji' }); }
-  });
+    const row = await getDb().prepare('SELECT filename FROM custom_emojis WHERE name = ?').get(name);
+    if (row) {
+      await storage.remove(row.filename);
+      await getDb().prepare('DELETE FROM custom_emojis WHERE name = ?').run(name);
+      await auditHttp(user, 'emoji_delete', { target_name: name });
+    }
+    broadcastLibraryUpdate(req, 'emojis');
+    res.json({ ok: true });
+  }));
 
   // ── Stickers (admin/manage_stickers-only upload, anyone can list/send) ──
-  // (#5335) `manage_stickers` is the canonical permission. We still accept
-  // `manage_emojis` as a fallback so anyone who already had emoji-management
-  // access keeps sticker access without an explicit re-grant.
   // Stored under uploads/stickers/<file> so message rendering can detect
   // them by URL prefix and render at sticker dimensions.
   const STICKERS_DIR = path.join(uploadDir, 'stickers');
@@ -508,15 +472,13 @@ module.exports = function registerMediaLibrary(deps) {
   // aren't trampled on next restart.
   async function seedStarterStickers() {
     try {
-      const { getDb } = require('../database');
       const db = getDb();
-      const existing = db.prepare('SELECT COUNT(*) as c FROM stickers').get();
-      if (existing && existing.c > 0) return;
+      if (await db.prepare('SELECT 1 FROM stickers LIMIT 1').get()) return;
       const seedDir = path.join(ROOT, 'public', 'starter-stickers');
       if (!fs.existsSync(seedDir)) return;
       const files = fs.readdirSync(seedDir).filter(f => /\.(svg|png|gif|webp|jpg|jpeg)$/i.test(f));
       const insert = db.prepare(
-        'INSERT OR IGNORE INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, NULL)'
+        'INSERT INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, NULL) ON CONFLICT(name) DO NOTHING'
       );
       let seeded = 0;
       for (const file of files) {
@@ -531,7 +493,7 @@ module.exports = function registerMediaLibrary(deps) {
             fs.copyFileSync(path.join(seedDir, file), staged);
             await storage.admit(rel, staged);
           }
-          insert.run(baseName, 'Starter', destName);
+          await insert.run(baseName, 'Starter', destName);
           seeded++;
         } catch (err) {
           console.warn(`[stickers] Could not seed starter sticker ${file}:`, err.message);
@@ -550,137 +512,60 @@ module.exports = function registerMediaLibrary(deps) {
       cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`);
     }
   });
-  function createStickerUpload() {
-    const { getDb } = require('../database');
-    // Stickers are larger than emojis by design: separate setting, default 1 MB.
-    const maxKb = parseInt(getDb().prepare('SELECT value FROM server_settings WHERE key = ?').get('max_sticker_kb')?.value) || 1024;
-    return multer({
-      storage: stickerStorage,
-      limits: { fileSize: maxKb * 1024, fields: 20, fieldSize: 16 * 1024 },
-      fileFilter: (req, file, cb) => {
-        if (/^image\/(png|gif|webp|jpeg)$/.test(file.mimetype)) cb(null, true);
-        else cb(new Error('Only images allowed (png, gif, webp, jpg)'));
-      }
-    });
-  }
+  app.post('/api/upload-sticker', uploadLimiter, uploadDiskGuard, managed('stickers', 'Failed to save sticker', async (req, res, user) => {
+    if (!await receive(req, res, 'stickers', 'sticker')) return;
+    const { filename, error } = checked(req.file, validateImageMagic, 'image');
+    if (error) return res.status(400).json({ error });
+    const name = stickerName((req.body.name || '').trim(), filename);
+    const pack = stickerPack(req);
+    try { await storage.admitUpload(req.file, filename); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
+    await saveSticker(getDb(), name, pack, filename, user.id);
+    await auditHttp(user, 'sticker_add', { target_name: name, details: { pack } });
+    broadcastLibraryUpdate(req, 'stickers');
+    res.json({ name, pack_name: pack, url: `/uploads/stickers/${filename}` });
+  }));
 
-  app.post('/api/upload-sticker', uploadLimiter, uploadDiskGuard, (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_stickers') && !userHasPermission(user.id, 'manage_emojis')) return res.status(403).json({ error: 'Requires admin or Manage Stickers permission' });
+  // The name given, cleaned, or else the stored file's.
+  const stickerName = (given, filename) => (given.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || withoutExt(filename)).slice(0, 40);
+  const stickerPack = req => (req.body.pack_name || '').trim().slice(0, 40) || 'General';
 
-    createStickerUpload().single('sticker')(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message, code: err.code });
-      if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+  app.post('/api/upload-stickers', uploadLimiter, uploadDiskGuard, managed('stickers', 'Failed to save sticker', async (req, res, user) => {
+    if (!await receive(req, res, 'stickers', 'stickers', 50)) return;
+    const pack = stickerPack(req);
+    const results = [];
+    const errors = [];
+    for (const file of req.files) {
+      const name = stickerName(withoutExt(file.originalname), file.filename);
+      const { filename, error } = await addOne(file, name, filename => saveSticker(getDb(), name, pack, filename, user.id));
+      if (error) errors.push(error);
+      else results.push({ name, pack_name: pack, url: `/uploads/stickers/${filename}` });
+    }
+    if (results.length) {
+      await auditHttp(user, 'sticker_add', { target_name: results.map(r => r.name).join(', ').slice(0, 200), details: { count: results.length } });
+      broadcastLibraryUpdate(req, 'stickers');
+    }
+    res.json({ uploaded: results, errors });
+  }));
 
-      const img = validateImageMagic(req.file.path);
-      if (!img) {
-        discardTempUpload(req.file);
-        return res.status(400).json({ error: 'File content does not match image type' });
-      }
-      let finalName;
-      try {
-        finalName = ensureSafeExtension(req.file, img.ext);
-      } catch {
-        discardTempUpload(req.file);
-        return res.status(400).json({ error: 'Failed to validate file' });
-      }
-
-      let name = (req.body.name || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
-      if (!name) name = path.basename(finalName, path.extname(finalName));
-      if (name.length > 40) name = name.slice(0, 40);
-
-      let pack = (req.body.pack_name || '').trim().slice(0, 40);
-      if (!pack) pack = 'General';
-
-      try { await storage.admitUpload(req.file, finalName); } catch { return res.status(500).json({ error: 'Failed to store the upload' }); }
-      const { getDb } = require('../database');
-      try {
-        getDb().prepare(
-          'INSERT OR REPLACE INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, ?)'
-        ).run(name, pack, finalName, user.id);
-        auditHttp(user, 'sticker_add', { target_name: name, details: { pack } });
-        broadcastLibraryUpdate(req, 'stickers');
-        res.json({ name, pack_name: pack, url: `/uploads/stickers/${finalName}` });
-      } catch { res.status(500).json({ error: 'Failed to save sticker' }); }
-    });
-  });
-
-  app.post('/api/upload-stickers', uploadLimiter, uploadDiskGuard, (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_stickers') && !userHasPermission(user.id, 'manage_emojis')) return res.status(403).json({ error: 'Requires admin or Manage Stickers permission' });
-
-    createStickerUpload().array('stickers', 50)(req, res, async (err) => {
-      if (err) return res.status(400).json({ error: err.message, code: err.code });
-      if (!req.files || req.files.length === 0) return res.status(400).json({ error: 'No files uploaded' });
-
-      let pack = (req.body.pack_name || '').trim().slice(0, 40);
-      if (!pack) pack = 'General';
-
-      const { getDb } = require('../database');
-      const db = getDb();
-      const results = [];
-      const errors = [];
-      const insert = db.prepare('INSERT OR REPLACE INTO stickers (name, pack_name, filename, uploaded_by) VALUES (?, ?, ?, ?)');
-
-      for (const file of req.files) {
-        let name = path.basename(file.originalname, path.extname(file.originalname))
-          .replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
-        if (!name) name = path.basename(file.filename, path.extname(file.filename));
-        if (name.length > 40) name = name.slice(0, 40);
-        const img = validateImageMagic(file.path);
-        if (!img) { discardTempUpload(file); errors.push({ name, error: 'File content does not match image type' }); continue; }
-        let finalName;
-        try { finalName = ensureSafeExtension(file, img.ext); } catch { discardTempUpload(file); errors.push({ name, error: 'Failed to validate file' }); continue; }
-        try { await storage.admitUpload(file, finalName); } catch (e) { errors.push({ name, error: 'Failed to store the upload' }); continue; }
-        try {
-          insert.run(name, pack, finalName, user.id);
-          results.push({ name, pack_name: pack, url: `/uploads/stickers/${finalName}` });
-        } catch (e) {
-          errors.push({ name, error: e.message });
-        }
-      }
-
-      if (results.length) {
-        auditHttp(user, 'sticker_add', { target_name: results.map(r => r.name).join(', ').slice(0, 200), details: { count: results.length } });
-        broadcastLibraryUpdate(req, 'stickers');
-      }
-      res.json({ uploaded: results, errors });
-    });
-  });
-
-  app.get('/api/stickers', (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    const { getDb } = require('../database');
+  app.get('/api/stickers', async (req, res) => {
+    if (!signedIn(req)) return res.status(401).json({ error: 'Unauthorized' });
     try {
-      const rows = getDb().prepare('SELECT id, name, pack_name, filename FROM stickers ORDER BY pack_name COLLATE NOCASE, name COLLATE NOCASE').all();
+      const rows = await getDb().prepare('SELECT id, name, pack_name, filename FROM stickers ORDER BY LOWER(pack_name), LOWER(name)').all();
       res.json({ stickers: rows.map(r => ({ id: r.id, name: r.name, pack_name: r.pack_name, url: `/uploads/stickers/${r.filename}` })) });
     } catch { res.json({ stickers: [] }); }
   });
 
-  app.delete('/api/stickers/:name', async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
-    if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user) && !userHasPermission(user.id, 'manage_stickers') && !userHasPermission(user.id, 'manage_emojis')) return res.status(403).json({ error: 'Requires admin or Manage Stickers permission' });
+  app.delete('/api/stickers/:name', managed('stickers', 'Failed to delete sticker', async (req, res, user) => {
     const name = req.params.name;
-    const { getDb } = require('../database');
-    try {
-      const row = getDb().prepare('SELECT filename FROM stickers WHERE name = ?').get(name);
-      if (row) {
-        await storage.remove(`stickers/${row.filename}`);
-        getDb().prepare('DELETE FROM stickers WHERE name = ?').run(name);
-        auditHttp(user, 'sticker_delete', { target_name: name });
-      }
-      broadcastLibraryUpdate(req, 'stickers');
-      res.json({ ok: true });
-    } catch { res.status(500).json({ error: 'Failed to delete sticker' }); }
-  });
+    const row = await getDb().prepare('SELECT filename FROM stickers WHERE name = ?').get(name);
+    if (row) {
+      await storage.remove(`stickers/${row.filename}`);
+      await getDb().prepare('DELETE FROM stickers WHERE name = ?').run(name);
+      await auditHttp(user, 'sticker_delete', { target_name: name });
+    }
+    broadcastLibraryUpdate(req, 'stickers');
+    res.json({ ok: true });
+  }));
 
   return { BUILTIN_SOUNDS, seedStarterStickers };
 };

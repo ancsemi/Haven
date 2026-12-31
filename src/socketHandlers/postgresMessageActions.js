@@ -1,6 +1,7 @@
 'use strict';
 
 const mediaGroup = require('../mediaGroup');
+const messageFiles = require('../messageFiles');
 const { looksEncrypted, isGroupEnvelope, sizeCeiling, sizeRefusal, editNeedsOriginalImage } = require('../messageLimits');
 const { getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
 const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
@@ -37,7 +38,7 @@ async function lockMessage(tx, channelId, messageId, { historyOnly = true, delet
   // Lock the message after the channel and membership. Deletion also locks
   // out new thread replies while checking whether the message can go.
   const message = await messageForAction(tx, channelId, messageId, { historyOnly, deleting });
-  if (message?.role_menu || message?.thread_id) throw new Error(unavailable);
+  if (message?.role_menu || (message?.thread_id && !deleting)) throw new Error(unavailable);
   return message;
 }
 
@@ -78,11 +79,12 @@ function createPostgresMessageActions(io, db, channelMembers, roomAudience) {
       });
       if (!result) return;
       const { channel, members, payload } = result;
-      const { event, audit, senderOnly, also, ...data } = payload;
+      const { event, audit, senderOnly, also, release, ...data } = payload;
       const update = { channelCode: channel.code, messageId, ...data };
       if (senderOnly) return socket.emit(event, update);
       // The audit is best effort, after the write has committed.
       if (audit) await auditMessage(db, socket.user, channel, messageId, audit);
+      await release?.();
       const allowed = new Set(members.map(member => member.id));
       const room = 'channel:' + channel.code;
       if (allowed.has(socket.user.id) && socket.connected) socket.join(room);
@@ -141,8 +143,6 @@ function createPostgresMessageActions(io, db, channelMembers, roomAudience) {
       if (channel.is_dm) {
         if (user.isGuest) throw new Error('Guests cannot send direct messages');
         if (!looksEncrypted(content) || isGroupEnvelope(content)) throw new Error('Direct messages must be end-to-end encrypted');
-        // The preview has no upload path for encrypted attachments.
-        if (message.e2e_files) throw new Error(unavailable);
       } else {
         const mute = muteNotice(await getActiveMute(tx, user.id));
         if (mute) throw new Error(mute);
@@ -152,14 +152,6 @@ function createPostgresMessageActions(io, db, channelMembers, roomAudience) {
         if (channel.media_enabled === 0 && !user.isAdmin && mediaGroup.hasMedia(content)) throw new Error('Media uploads are disabled in this channel');
         if (editNeedsOriginalImage(content) && !message.original_name) {
           throw new Error('Cannot change a text message into an image');
-        }
-        // Captions can keep the stored uploads. Adding, swapping or removing
-        // files needs the upload and cleanup paths as well.
-        const originalFiles = mediaGroup.mediaLines(message.content);
-        const editedFiles = mediaGroup.mediaLines(content);
-        if (originalFiles.length !== editedFiles.length ||
-            originalFiles.some((line, i) => line !== editedFiles[i])) {
-          throw new Error(unavailable);
         }
         const level = !user.isAdmin && saved.automod_enabled === 'true'
           ? await permissions.getUserEffectiveLevel(user.id, channel.id)
@@ -209,16 +201,22 @@ function createPostgresMessageActions(io, db, channelMembers, roomAudience) {
         if (!allowed) throw new Error('You can only delete your own messages');
       }
 
-      // Thread and attachment cleanup are still outside the preview.
-      if (message.original_name || message.e2e_files || mediaGroup.hasMedia(message.content) ||
-          (channel.is_dm && Array.isArray(data.attachments) && data.attachments.length) ||
-          await tx.prepare('SELECT 1 FROM messages WHERE thread_id = ? LIMIT 1').get(message.id)) {
-        throw new Error(unavailable);
-      }
-      // The foreign keys remove reactions and pins in the same transaction.
+      const files = messageFiles.pathsIn(message.content);
+      // The server cannot read which files an encrypted message shows: they
+      // were named when it was sent, and the app names them again here.
+      if (channel.is_dm) files.push(...messageFiles.sealedPaths(message.e2e_files), ...messageFiles.namedPaths(data.attachments));
+      const replies = await messageFiles.repliesUnder(tx, message.id);
+      // The foreign keys remove reactions, pins and the replies in the same
+      // transaction. Their files go once it has committed.
       await deleteMessage(tx, message.id);
       const audit = own ? null : await messageAudit(tx, channel, message, 'message_delete');
-      return { event: 'message-deleted', audit };
+      return {
+        event: 'message-deleted', audit,
+        release: async () => {
+          await messageFiles.releaseReplyFiles(db, replies);
+          await messageFiles.releaseFiles(db, files, message.user_id);
+        },
+      };
     });
   }
 
