@@ -11,6 +11,8 @@
 // The client still sends highlight: true per message, so the server never
 // marks anything the sender did not ask for. Off unless the person turns it on.
 
+const { runSync } = require('./db/transactionSteps');
+
 function ensureTable(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS message_highlights (
@@ -45,17 +47,19 @@ function setOfficialMode(db, userId, on) {
   return !!on;
 }
 
-function lookup(db, messageIds) {
+// Steps for either backend (src/db/transactionSteps.js).
+function* lookupSteps(db, messageIds) {
   const out = new Map();
   if (!messageIds || !messageIds.length) return out;
   const ph = messageIds.map(() => '?').join(',');
-  db.prepare(`
+  (yield db.prepare(`
     SELECT h.message_id, r.name, r.color, r.color2, r.color_shimmer
     FROM message_highlights h LEFT JOIN roles r ON r.id = h.role_id
     WHERE h.message_id IN (${ph})
-  `).all(...messageIds).forEach(r => out.set(r.message_id, toPayload(r)));
+  `).all(...messageIds)).forEach(r => out.set(r.message_id, toPayload(r)));
   return out;
 }
+const lookup = (db, messageIds) => runSync(lookupSteps(db, messageIds));
 
 function forMessage(db, messageId) {
   return lookup(db, [messageId]).get(messageId) || null;
@@ -89,4 +93,4 @@ function unmark(db, messageId) {
   db.prepare('DELETE FROM message_highlights WHERE message_id = ?').run(messageId);
 }
 
-module.exports = { FEATURES, ensureTable, lookup, forMessage, mark, unmark, officialMode, setOfficialMode };
+module.exports = { FEATURES, ensureTable, lookup, lookupSteps, forMessage, mark, unmark, officialMode, setOfficialMode };

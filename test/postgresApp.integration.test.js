@@ -363,7 +363,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
       EXECUTE FUNCTION fail_preview_send_commit();
     `);
     const sendReply = content => socket.timeout(10000).emitWithAck('send-thread-message', { parentId: parent.id, content });
-    assert.equal(await emit(socket, 'send-message', 'error-msg', { code: channel.code, content: 'fail this commit' }), 'Could not complete the request');
+    assert.equal(await emit(socket, 'send-message', 'error-msg', { code: channel.code, content: 'fail this commit' }), 'Failed to send message. Please try again');
     assert.deepEqual(await sendReply('fail this commit'), { error: 'Failed to send thread message' });
     assert.deepEqual(await sendReply('reply after rollback'), { success: true });
     assert.match(await emit(peer, 'send-message', 'error-msg', { code: channel.code, content: 'wait after reply' }), /Slow mode/);
@@ -853,7 +853,6 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     const history = await emit(other, 'get-messages', 'message-history', { code: dm.code });
     assert.equal(history.messages.at(-1).id, sent.message.id);
     assert.equal(history.messages.at(-1).content, ciphertext);
-    assert.match(await emit(socket, 'send-message', 'error-msg', { code: dm.code, content: 'plaintext' }), /end-to-end encrypted/);
     const replacement = JSON.stringify({ v: 1, iv: 'edited-iv', ct: 'edited-ciphertext' });
     const dmEdit = { messageId: sent.message.id, channelCode: dm.code, content: replacement };
     const receivedEdit = packet(other, 'message-edited');

@@ -1,21 +1,20 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
-const { pollVotesView } = require('../polls');
 const { runSync, deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
+const registerMessageSending = require('./messageSending');
+const createBotPosting = require('./botPosting');
 const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const topicCohosts = require('../topicCohosts');
-const { utcStamp, editChannelCode, isString, isInt, sanitizeText, parseBorderTransform, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
+const { editChannelCode, isString, isInt, sanitizeText, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
 const selfDestruct = require('../selfDestruct');
 const { applyTagsToMessage, applyTagsToFiles, fileTags, messageTags, setMessageTags, normalizeTagName, escapeLike, extractUploadPath, extractUploadPaths, effectiveLimits } = require('../uploadTags');
 const forumBlog = require('../forumBlog');
 const { isBlogPart } = require('../db/forums');
-const { topicList, forumTopics, decorateTopics, topicThreadFields } = require('./forumLists');
-const highlights = require('../messageHighlights');
-const quotes = require('../messageQuotes');
+const { forumTopics, topicThreadFields } = require('./forumLists');
 const ferryReactions = require('../ferryReactions');
 const forumUnread = require('../forumUnread');
 const threadNotify = require('../threadNotify');
@@ -23,23 +22,20 @@ const protectedMessages = require('../protectedMessages');
 const mediaGroup = require('../mediaGroup');
 const messageFiles = require('../messageFiles');
 const { UPLOAD_PATH_RE, UPLOAD_PATH_EXACT_RE } = messageFiles;
-const { sizeCeiling, sizeRefusal, isGroupEnvelope, isPairEnvelope, editNeedsOriginalImage } = require('../messageLimits');
-const { REPLY_CONTEXT_SELECT, insertMessage, getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
+const { sizeCeiling, sizeRefusal, isGroupEnvelope, editNeedsOriginalImage } = require('../messageLimits');
+const { getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
 const { reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
-const { threadParent, threadMessages, threadReplyContexts, insertThreadReply, threadSummaries,
+const { threadParent, threadMessages, threadReplyContexts, insertThreadReply,
         channelThreads, formatChannelThreads, formatThreadParent, formatThreadMessage } = require('../db/messageThreads');
 const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
         ownDeleteOverride, deleteMessage, deletePin } = require('../db/messageManagement');
 const { takeSilent } = require('../silentMessages');
 const botComponents = require('../botComponents');
-const { showBots } = require('../botMessages');
 const { botIds } = require('../botAccounts');
-const { parseSlash } = require('../slashParse');
 const { tagAccess } = require('../uploadTagRoles');
 const { moveToChannel } = require('../moveMessages');
 const storage = require('../storage');
 const { emitNaming } = require('./channelAccess');
-const { groupHistoryFloor } = require('../groupHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
 const { advanceThreadRead, openThreadRead } = createReadPositions;
@@ -77,9 +73,11 @@ module.exports = function register(socket, ctx) {
     return stripRoleMentions(out, db.prepare('SELECT name FROM roles').all().map(r => r.name));
   }
 
-  // Slow mode for posts other than send-message (thread replies, polls),
-  // sharing its clock. Returns the refusal text, or null and counts the post.
-  function slowModeRefusal(channelId) {
+  // Slow mode for every post, on one clock per person and channel. Returns
+  // the refusal text, or null and counts the post. A file sent along with a
+  // text message (`file`) comes as a message of its own: the text has had
+  // its turn, so within a minute of it the file passes without counting.
+  function slowModeRefusal(channelId, { file = false } = {}) {
     if (socket.user.isAdmin) return null;
     const row = db.prepare('SELECT slow_mode_interval FROM channels WHERE id = ?').get(channelId);
     if (!row || !(row.slow_mode_interval > 0)) return null;
@@ -88,6 +86,7 @@ module.exports = function register(socket, ctx) {
     const now = Date.now();
     const waitMs = row.slow_mode_interval * 1000;
     const last = slowModeTracker.get(key) || 0;
+    if (file && now - last < 60000) return null;
     if (now - last < waitMs) return `Slow mode: wait ${Math.ceil((waitMs - (now - last)) / 1000)}s before sending another message`;
     slowModeTracker.set(key, now);
     return null;
@@ -113,332 +112,8 @@ module.exports = function register(socket, ctx) {
   }
   const releaseReplyUploads = replies => messageFiles.releaseReplyFiles(db, replies);
 
-  // ── Get message history ─────────────────────────────────
-  // What a bot account sent along with its text, checked; nothing for anyone
-  // else. { embeds, components, any } or { error }.
-  function botParts(data) {
-    if (!socket.user.botAccount) return { embeds: null, components: null, any: false };
-    const parts = botComponents.clean(data);
-    if (parts.error) return parts;
-    return { ...parts, any: !!(parts.embeds?.length || parts.components?.length) };
-  }
-
-  // A DM or group chat with a bot in it is end to end encrypted both ways,
-  // the bot's embeds and components inside its encrypted text (GUIDE.md,
-  // "Encryption for bots"). Why this message cannot go out, or null; a bot
-  // is told what to change.
-  function encryptionRefusal(channel, content, { parts = null, ephemeral = false, files = null } = {}) {
-    if (!channel.is_dm) return null;
-    const see = ' See "Encryption for bots" in GUIDE.md.';
-    if (socket.user.botAccount) {
-      if (parts?.any) return `In a DM or group chat, embeds and components go inside the encrypted message, not beside it: encrypt {"haven":"bot-message","content":"...","embeds":[...],"components":[...]} as the text.${see}`;
-      // Its files were checked as encrypted when uploaded with scope=dm.
-      const encryptedUpload = db.prepare("SELECT 1 FROM upload_ownership WHERE rel_path = ? AND user_id = ? AND scope = 'dm'");
-      for (const f of Array.isArray(files) ? files : []) {
-        const rel = typeof f === 'string' ? UPLOAD_PATH_EXACT_RE.exec(f)?.[1] : null;
-        if (!rel || !encryptedUpload.get(rel, socket.user.id)) {
-          return `A file a bot sends in a DM or group chat must be one it uploaded encrypted, with scope=dm, and ${String(f).slice(0, 120)} is not.${see}`;
-        }
-      }
-      if (ephemeral) {
-        return isPairEnvelope(content) ? null : `An ephemeral message in a DM or group chat must be encrypted for its one recipient, with the key you share with them, as a DM to them is ({"v":2,"iv","ct"}).${see}`;
-      }
-      if (channel.is_group) {
-        return isGroupEnvelope(content) ? null : `A bot's messages in a group chat must be encrypted with the group's key and signed ({"v":3,...}), as Haven's app sends them.${see}`;
-      }
-      return isPairEnvelope(content) ? null : `A bot's DMs must be end to end encrypted: encrypt the text with the key you share with the other person ({"v":2,"iv","ct"}), as Haven's app does.${see}`;
-    }
-    // A person's app sends plain text only to someone with no key.
-    if (channel.is_group || isPairEnvelope(content)) return null;
-    const other = db.prepare('SELECT user_id FROM channel_members WHERE channel_id = ? AND user_id != ?').get(channel.id, socket.user.id);
-    return other && botIds(db, [other.user_id]).size ? 'Messages to a bot must be end to end encrypted. A bot with no encryption key cannot be messaged until it publishes one' : null;
-  }
-
-  // A bot account's ephemeral message, which only the member it is for and
-  // the bot see. It is not stored, pushed, bridged or handed to webhooks;
-  // src/botComponents.js keeps it for its buttons. fields holds what the
-  // channel or the thread adds, thread_id for a reply in a thread.
-  function sendEphemeral({ code, channelId, recipientId, content, parts, fields }) {
-    const message = {
-      content,
-      created_at: new Date().toISOString(),
-      username: socket.user.displayName,
-      user_id: socket.user.id,
-      bot: true,
-      avatar: socket.user.avatar || null,
-      avatar_shape: socket.user.avatar_shape || 'circle',
-      border: socket.user.border || null,
-      borderTransform: socket.user.borderTransform || null,
-      animateProfile: socket.user.animate_profile || 'trigger',
-      reactions: [],
-      edited_at: null,
-      ...fields,
-      ephemeral: true,
-      recipient_id: recipientId,
-    };
-    if (parts.embeds?.length) message.embeds = parts.embeds;
-    if (parts.components?.length) message.components = parts.components;
-    const threadId = fields.thread_id || null;
-    const kept = botComponents.keepEphemeral({
-      userId: socket.user.id, recipientId, channelId, code, threadId,
-      content, embeds: parts.embeds || [], components: parts.components || [],
-    });
-    message.id = kept.id;
-    if (threadId) botComponents.toEphemeral(io, kept, 'new-thread-message', { channelCode: code, parentId: threadId, message });
-    else botComponents.toEphemeral(io, kept, 'new-message', { channelCode: code, message });
-  }
-
-  socket.on('get-messages', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    const before = isInt(data.before) ? data.before : null;
-    const after  = isInt(data.after)  ? data.after  : null;
-    const around = isInt(data.around) ? data.around : null;
-    const limit = isInt(data.limit) && data.limit > 0 && data.limit <= 100 ? data.limit : 80;
-
-    const channel = db.prepare('SELECT id, is_forum, role_gate, is_dm, is_group FROM channels WHERE code = ?').get(code);
-    if (!channel) return;
-
-    const member = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-    // Being the admin is no key to other people's DMs.
-    if (!member && (!socket.user.isAdmin || channel.is_dm)) return socket.emit('error-msg', 'Not a member of this channel');
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, channel)) return socket.emit('error-msg', 'This channel needs a role you do not hold');
-
-    const floor = groupHistoryFloor(db, channel, socket.user.id);
-    // A link can point at a thread reply (or a reply in a forum topic), which
-    // never shows in the channel itself. Centre the window on the reply's
-    // parent instead and say which reply was asked for, so the client can
-    // open the thread at it rather than drawing the reply as a channel message.
-    let threadReply = null;
-    let center = around;
-    if (around) {
-      const row = db.prepare('SELECT thread_id FROM messages WHERE id = ? AND channel_id = ? AND id > ?').get(around, channel.id, floor);
-      if (row && row.thread_id) {
-        threadReply = { parentId: row.thread_id, messageId: around };
-        center = row.thread_id;
-      }
-    }
-
-    // The pages read newest-first walk idx_messages_channel_feed (channel,
-    // time, id), which is already in the order shown, and stop after one
-    // page. Left to itself SQLite picked the id index and then sorted every
-    // message in the channel by time: a second for a million messages on a
-    // desktop, long enough on a small board to drop the connection.
-    let messages;
-    if (channel.is_forum) {
-      messages = runSync(forumTopics(db, channel, socket.user, { ...topicList(data), around: center }));
-    } else if (before) {
-      messages = db.prepare(`
-        SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
-               COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-               COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
-        FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id < ? AND m.id > ? AND m.thread_id IS NULL
-        ORDER BY m.created_at DESC, m.id DESC LIMIT ?
-      `).all(channel.id, before, floor, limit);
-    } else if (after) {
-      messages = db.prepare(`
-        SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
-               COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-               COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
-        FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL
-        ORDER BY m.created_at ASC, m.id ASC LIMIT ?
-      `).all(channel.id, Math.max(after, floor), limit);
-    } else if (around) {
-      const half = Math.floor(limit / 2);
-      const beforeMsgs = db.prepare(`
-        SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
-               COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-               COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
-        FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id < ? AND m.id > ? AND m.thread_id IS NULL
-        ORDER BY m.created_at DESC, m.id DESC LIMIT ?
-      `).all(channel.id, center, floor, half);
-      const targetMsg = db.prepare(`
-        SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
-               COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-               COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
-        FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id = ? AND m.id > ?
-      `).all(channel.id, center, floor);
-      const afterMsgs = db.prepare(`
-        SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
-               COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-               COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
-        FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL
-        ORDER BY m.created_at ASC, m.id ASC LIMIT ?
-      `).all(channel.id, Math.max(center, floor), half);
-      // Combine: beforeMsgs is DESC so reverse it, target, then afterMsgs ASC
-      messages = [...beforeMsgs.reverse(), ...targetMsg, ...afterMsgs];
-    } else {
-      messages = db.prepare(`
-        SELECT m.id, m.content, m.created_at, m.reply_to, m.edited_at, m.is_webhook, m.webhook_username, m.webhook_avatar, m.imported_from, m.is_archived, m.poll_data, m.burn_seconds, m.burning_started_at, m.destruct_at, m.persona_id, m.persona_username, m.persona_avatar, m.break_chain, m.ferry_target, m.type, m.silent, m.nsfw,
-               COALESCE(u.display_name, u.username, '[Deleted User]') as real_username,
-               COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') as username, u.id as user_id, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') as animate_profile
-        FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.id > ? AND m.thread_id IS NULL
-        ORDER BY m.created_at DESC, m.id DESC LIMIT ?
-      `).all(channel.id, floor, limit);
-    }
-
-    // Batch-enrich messages (reply context, reactions, pin status) in 3 queries
-    const msgIds = messages.map(m => m.id);
-    const replyIds = [...new Set(messages.filter(m => m.reply_to).map(m => m.reply_to))];
-
-    const replyMap = new Map();
-    if (replyIds.length > 0) {
-      const ph = replyIds.map(() => '?').join(',');
-      db.prepare(`${REPLY_CONTEXT_SELECT}
-        WHERE m.id IN (${ph}) AND m.channel_id = ?
-      `).all(...replyIds, channel.id).forEach(r => replyMap.set(r.id, toReplyContext(r)));
-    }
-
-    const reactionMap = new Map();
-    const pollVoteMap = new Map();
-    const roleMenuMap = new Map();
-    const attachmentTagMap = new Map();
-    let pinnedSet = null;
-    let highlightMap = new Map();
-    let quoteMap = new Map();
-    let botAuthors = new Set();
-    if (msgIds.length > 0) {
-      const ph = msgIds.map(() => '?').join(',');
-      db.prepare(`
-        SELECT r.message_id, r.emoji, r.user_id, COALESCE(u.display_name, u.username) as username
-        FROM reactions r JOIN users u ON r.user_id = u.id
-        WHERE r.message_id IN (${ph}) ORDER BY r.id
-      `).all(...msgIds).forEach(r => {
-        if (!reactionMap.has(r.message_id)) reactionMap.set(r.message_id, []);
-        reactionMap.get(r.message_id).push({ emoji: r.emoji, user_id: r.user_id, username: r.username });
-      });
-      ferryReactions.mergeInto(db, msgIds, reactionMap);
-
-      pinnedSet = new Set(
-        db.prepare(`SELECT message_id FROM pinned_messages WHERE message_id IN (${ph})`)
-          .all(...msgIds).map(r => r.message_id)
-      );
-      highlightMap = highlights.lookup(db, msgIds);
-      quoteMap = quotes.lookup(db, msgIds);
-      botAuthors = botIds(db, messages.map(m => m.user_id));
-
-      db.prepare(`SELECT message_id, title, data FROM role_menus WHERE message_id IN (${ph})`).all(...msgIds)
-        .forEach(r => { const menu = ctx.buildRoleMenu?.(r, socket.user.id); if (menu) roleMenuMap.set(r.message_id, menu); });
-
-      db.prepare(`
-        SELECT pv.message_id, pv.option_index, pv.user_id, COALESCE(u.display_name, u.username) as username
-        FROM poll_votes pv JOIN users u ON pv.user_id = u.id
-        WHERE pv.message_id IN (${ph}) ORDER BY pv.id
-      `).all(...msgIds).forEach(v => {
-        if (!pollVoteMap.has(v.message_id)) pollVoteMap.set(v.message_id, []);
-        pollVoteMap.get(v.message_id).push(v);
-      });
-
-      // Attachment tags (#tagging): every tag across a message's attachments,
-      // folded into one deduped list per message for the message footer.
-      db.prepare(`
-        SELECT at.message_id, ut.name
-        FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
-        WHERE at.message_id IN (${ph}) ORDER BY ut.name_norm
-      `).all(...msgIds).forEach(r => {
-        if (!attachmentTagMap.has(r.message_id)) attachmentTagMap.set(r.message_id, []);
-        const arr = attachmentTagMap.get(r.message_id);
-        if (!arr.includes(r.name)) arr.push(r.name);
-      });
-    }
-
-    // ── Thread metadata enrichment ─────────────────────────
-    const threadMap = threadSummaries(db, msgIds);
-
-    // Replies you have not seen in the chat threads you follow, for the
-    // marker on each thread under its message (threadNotify.js).
-    const threadNew = !channel.is_forum && threadMap.size > 0
-      ? threadNotify.newCounts(db, socket.user.id, messages.filter(m => threadMap.has(m.id)).map(m => ({ id: m.id, userId: m.user_id })))
-      : null;
-    // The login name a welcome message greets, so the client can link it to
-    // the member's profile. Login names never change, so it still matches the
-    // text; a deleted account has no user_id and stays plain text.
-    const welcomeIds = [...new Set(messages.filter(m => m.type === 'welcome' && m.user_id).map(m => m.user_id))];
-    const welcomeNames = new Map(welcomeIds.length
-      ? db.prepare(`SELECT id, username FROM users WHERE id IN (${welcomeIds.map(() => '?').join(',')})`).all(...welcomeIds).map(u => [u.id, u.username])
-      : []);
-
-    const enriched = messages.map(m => {
-      const obj = { ...m };
-      if (m.type === 'welcome' && welcomeNames.has(m.user_id)) obj.welcomeName = welcomeNames.get(m.user_id);
-      // Border fit travels with the message (like avatar) so it renders even when
-      // the author is offline. Parse the stored JSON into the op array the client folds.
-      obj.borderTransform = parseBorderTransform(m.border_transform);
-      delete obj.border_transform;
-      // Animation policy travels with the message too (offline-safe, like the border).
-      obj.animateProfile = m.animate_profile || 'trigger';
-      delete obj.animate_profile;
-      if (obj.created_at && !obj.created_at.endsWith('Z')) obj.created_at = utcStamp(obj.created_at);
-      if (obj.edited_at && !obj.edited_at.endsWith('Z')) obj.edited_at = utcStamp(obj.edited_at);
-      obj.replyContext = m.reply_to ? (replyMap.get(m.reply_to) || null) : null;
-      obj.reactions = reactionMap.get(m.id) || [];
-      if (roleMenuMap.has(m.id)) obj.roleMenu = roleMenuMap.get(m.id);
-      obj.pinned = pinnedSet ? pinnedSet.has(m.id) : false;
-      obj.is_archived = !!m.is_archived;
-      if (m.silent) obj.silent = true; else delete obj.silent;
-      if (m.type === 'missed_call') obj.system = true;
-      if (highlightMap.has(m.id)) obj.highlight = highlightMap.get(m.id);
-      if (quoteMap.has(m.id)) obj.quoteOf = quoteMap.get(m.id);
-      if (botAuthors.has(m.user_id)) obj.bot = true;
-      obj.thread = threadMap.get(m.id) || null;
-      if (threadNew && obj.thread && threadNew.has(m.id)) obj.thread = { ...obj.thread, newCount: threadNew.get(m.id) };
-      const atags = attachmentTagMap.get(m.id);
-      if (atags && atags.length) obj.attachmentTags = atags;
-      // Sent only when set, so ordinary messages carry nothing extra.
-      if (m.nsfw) obj.nsfw = true; else delete obj.nsfw;
-      if (m.poll_data) {
-        try {
-          obj.poll = JSON.parse(m.poll_data);
-          const votes = pollVoteMap.get(m.id) || [];
-          obj.poll.votes = pollVotesView(obj.poll, votes, socket.user.id);
-          obj.poll.totalVotes = votes.length;
-        } catch (e) { /* invalid poll_data: send the message without its poll rather than drop it */ }
-      }
-      // ── Persona override (#86, #5349) ──
-      // Persona display always wins over the real user's avatar/name
-      // (it loses to webhook/imported because those represent different
-      // message types entirely). The real_username field is preserved so
-      // the client can show a "@real_username" hint to mods/owner.
-      if (m.persona_id && !m.is_webhook && !m.imported_from) {
-        obj.persona_id = m.persona_id;
-        obj.persona_username = m.persona_username || null;
-        obj.persona_avatar = m.persona_avatar || null;
-        obj.real_username = m.real_username;
-        obj.username = m.persona_username || m.real_username || obj.username;
-        obj.avatar = m.persona_avatar || null;
-        obj.avatar_shape = 'circle';
-        obj.border = null; obj.borderTransform = null; obj.animateProfile = 'trigger'; // persona identity, not the user's frame
-      }
-      return obj;
-    });
-    runSync(showBots(db, channel.id, enriched));
-    if (channel.is_forum) runSync(decorateTopics(db, channel, socket.user, enriched));
-
-    // Include the user's last-read position so the client can show a
-    // "NEW MESSAGES" divider between read and unread messages.
-    const readPos = db.prepare(
-      'SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?'
-    ).get(socket.user.id, channel.id);
-    const lastReadMessageId = readPos ? readPos.last_read_message_id : 0;
-
-    socket.emit('message-history', {
-      channelCode: code,
-      messages: (after || around) ? enriched : enriched.reverse(),
-      lastReadMessageId,
-      pinnedCount: db.prepare('SELECT COUNT(*) as cnt FROM pinned_messages WHERE channel_id = ? AND message_id > ?').get(channel.id, floor).cnt,
-      ...(around ? { around: center } : {}),
-      ...(threadReply ? { threadReply } : {})
-    });
-  });
+  // What bot accounts send along with their text (botPosting.js).
+  const { botParts, encryptionRefusal, sendEphemeral } = createBotPosting(socket, io);
 
   // ── Channel thread list (#5506) ─────────────────────────
   // Every thread in the channel, newest activity first, so people can find a
@@ -717,500 +392,6 @@ module.exports = function register(socket, ctx) {
     bulkDeleteMessagesByIds(data, cb);
   });
 
-  // ── Send message ────────────────────────────────────────
-  socket.on('send-message', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    let content = typeof data.content === 'string' ? data.content : '';
-
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    // Embeds, buttons and dropdowns come from bot accounts only, and an
-    // embed alone is a whole message (src/botComponents.js).
-    const parts = botParts(data);
-    if (parts.error) return socket.emit('error-msg', parts.error);
-    if ((!content || content.trim().length === 0) && !parts.any) return;
-    // A bot account's ephemeral message: shown to one member only and never
-    // stored (src/botComponents.js keeps it for its buttons).
-    const ephemeralTo = socket.user.botAccount && data.ephemeral === true ? Number(data.recipientId) : null;
-    if (ephemeralTo !== null && !(Number.isInteger(ephemeralTo) && ephemeralTo > 0)) {
-      return socket.emit('error-msg', 'recipientId is required when ephemeral is true');
-    }
-    // Silent messages (src/silentMessages.js): "@silent" up front, or the
-    // composer's toggle. No sound, pop-up or push for anyone.
-    const _silentPick = takeSilent(content, data.silent);
-    content = _silentPick.content;
-    const silent = _silentPick.silent ? 1 : 0;
-    const _maxCharsRow = db.prepare("SELECT value FROM server_settings WHERE key = 'max_message_chars'").get();
-    const _maxChars = parseInt(_maxCharsRow?.value) || 2000;
-    // Nothing could be this long; the exact check waits for the channel.
-    if (content.length > sizeCeiling(_maxChars, !!socket.user.botAccount)) {
-      return socket.emit('error-msg', `Message too long (max ${_maxChars} characters)`);
-    }
-
-    touchVoiceActivity(socket.user.id);
-
-    if (floodCheck('message')) {
-      return socket.emit('error-msg', 'Slow down, you\'re sending messages too fast');
-    }
-
-    const channel = db.prepare('SELECT id, name, slow_mode_interval, text_enabled, voice_enabled, media_enabled, read_only, is_dm, is_group, is_self_dm, is_forum, forum_tags, role_gate FROM channels WHERE code = ?').get(code);
-    if (!channel) return socket.emit('error-msg', 'Channel not found. Try switching channels and back');
-    const _encryptWhy = encryptionRefusal(channel, content, { parts, ephemeral: !!ephemeralTo, files: data.files });
-    if (_encryptWhy) return socket.emit('error-msg', _encryptWhy);
-    // A bot's ephemeral message in a group is for one member, so it is
-    // encrypted as a DM to them (checked above), not with the group's key.
-    if (channel.is_group && !ephemeralTo && !isGroupEnvelope(content)) return socket.emit('error-msg', 'Group messages must be end-to-end encrypted. Update Haven to send here.');
-    // A top-level message in a forum is a topic, written in New Post.
-    const _sizeWhy = sizeRefusal(content, channel, { maxChars: _maxChars, maxAttachments: maxAttachmentsSetting(), forumTopic: !!channel.is_forum, bot: !!socket.user.botAccount });
-    if (_sizeWhy) return socket.emit('error-msg', _sizeWhy);
-
-    // A moderation mute covers the server's channels, not private messages:
-    // a muted person can still DM, which is also how they reach a mod about
-    // the mute (#5640).
-    if (!channel.is_dm) {
-      const sendMute = activeMuteNotice(socket.user.id);
-      if (sendMute) return socket.emit('error-msg', sendMute);
-    }
-
-    // Forum topics carry a title and a pick of the channel's tags. Both are
-    // ignored outside forum channels so a stale client cannot tag chat.
-    let topicTitle = null;
-    let topicTags = null;
-    let topicNsfw = 0;
-    if (channel.is_forum) {
-      if (typeof data.title === 'string' && data.title.trim()) topicTitle = sanitizeText(data.title.trim().replace(/\s+/g, ' ').slice(0, 120)) || null;
-      if (topicTitle && enforceAutomod(topicTitle, { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id })) return;
-      // The poster can mark the topic NSFW (#5633).
-      if (data.nsfw === true) topicNsfw = 1;
-      const allowed = new Set(parseChannelTags(channel.forum_tags).map(t => t.name));
-      if (Array.isArray(data.tags)) {
-        const picked = [...new Set(data.tags.filter(t => typeof t === 'string').map(t => t.trim()).filter(t => allowed.has(t)))].slice(0, 5);
-        if (picked.length) topicTags = JSON.stringify(picked);
-      }
-    }
-
-    const member = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-    if (!member) return socket.emit('error-msg', 'Not a member of this channel');
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, channel)) return socket.emit('error-msg', 'This channel needs a role you do not hold');
-    if (ephemeralTo) {
-      // Here it would be a new topic, which is never stored and so could
-      // never be opened. In a topic it goes with send-thread-message.
-      if (channel.is_forum) return socket.emit('error-msg', 'An ephemeral message cannot start a forum topic. Send it in the topic');
-      if (!db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(channel.id, ephemeralTo)) {
-        return socket.emit('error-msg', 'recipientId must be a member of this channel');
-      }
-    }
-
-    // New accounts wait before posting (#5742): messages, forum topics,
-    // attachments and DMs alike. A DM with yourself is notes, not a post.
-    if (!channel.is_self_dm && refuseYoungAccount(channel.id)) return;
-
-    // ── Auto-mod link policy (v3.42.0) ────────────────────
-    // Runs before the message is persisted or broadcast. A blocked message
-    // never reaches another client, which is the only way to stop the passive
-    // IP leak from inline images and link-preview og:image fetches.
-    // The checks below read exactly what will be stored, so clean it first.
-    content = sanitizeText(content.trim());
-    if (enforceAutomod(content, { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
-    if (parts.any && enforceAutomod(botComponents.plainText(parts), { surface: channel.is_dm ? 'dm' : 'message', channelId: channel.id, markdown: true })) return;
-
-    if (channel.read_only === 1 && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
-      return socket.emit('error-msg', 'This channel is read-only');
-    }
-
-    // Strip @everyone / @here from senders who lack mention_everyone, so
-    // unauthorized users can't trigger an everyone-mention notification.
-    // We replace the trigger with a zero-width-joined form so the visible
-    // text is preserved but the client-side mention regex no longer matches.
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'mention_everyone', channel.id)) {
-      const stripped = content.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1');
-      if (stripped !== content) content = stripped;
-      // @Role pings fan out the same way, so they sit behind the same permission. (#5579)
-      const roleNames = db.prepare('SELECT name FROM roles').all().map(r => r.name);
-      const roleStripped = stripRoleMentions(content, roleNames);
-      if (roleStripped !== content) content = roleStripped;
-    }
-
-    const _switchWhy = messageFiles.switchRefusal(channel, content, socket.user);
-    if (_switchWhy) return socket.emit('error-msg', _switchWhy);
-
-    // Bundled media: images/files attached alongside a text message are sent
-    // as a separate socket event by the client. They've already consumed one
-    // slow-mode slot (via the text message). Skip the check so the media
-    // arrives with its parent message instead of being blocked. (#5342)
-    // The flag comes from the client, so it only counts for an attachment
-    // (optionally after a persona prefix) that follows the sender's own
-    // counted message within a minute; set on anything, it skipped slow mode.
-    const _bare = String(content || '').trim().replace(/^::\S+\s+/, '');
-    const _ferryTo = data.bundled === true && !channel.is_dm && parseFerryTarget(channel.id, _bare, data.ferryDiscordUserId);
-    const _media = _ferryTo ? _ferryTo.body : _bare;
-    const _mediaOnly = mediaGroup.isMediaOnly(_media) || (channel.is_dm && data.encrypted === true);
-    const _lastCounted = slowModeTracker.get(`slow:${socket.user.id}:${channel.id}`) || 0;
-    const _bundledOk = data.bundled === true && _mediaOnly && Date.now() - _lastCounted < 60000;
-    if (channel.slow_mode_interval > 0 && !socket.user.isAdmin && getUserEffectiveLevel(socket.user.id, channel.id) < 25 && !_bundledOk) {
-      const slowKey = `slow:${socket.user.id}:${channel.id}`;
-      const now = Date.now();
-      const lastSent = slowModeTracker.get(slowKey) || 0;
-      const waitMs = channel.slow_mode_interval * 1000;
-      if (now - lastSent < waitMs) {
-        const remaining = Math.ceil((waitMs - (now - lastSent)) / 1000);
-        return socket.emit('error-msg', `Slow mode: wait ${remaining}s before sending another message`);
-      }
-      slowModeTracker.set(slowKey, now);
-    }
-
-    // ── /break prefix (#5393) ─────────────────────────────
-    // User-controlled override: prefixing a message with "/break " (or
-    // "/break\n") forces the renderer to start a new visual message group
-    // instead of compacting under the previous message. Strip the prefix
-    // before any further processing so it never reaches storage or echo.
-    let breakChain = 0;
-    {
-      const breakMatch = content.match(/^\s*\/break(?:\s+|\n)([\s\S]+)$/);
-      if (breakMatch) {
-        content = breakMatch[1];
-        breakChain = 1;
-      }
-    }
-
-    // Self-destructing messages (src/selfDestruct.js). Channels only: DMs
-    // have burn-after-read instead.
-    const destructAt = channel.is_dm ? null : selfDestruct.destructAtFromSeconds(data.destructSeconds);
-    // Who may send them is a role permission (send_self_destruct).
-    if (destructAt && !socket.user.isAdmin && !userHasPermission(socket.user.id, 'send_self_destruct', channel.id)) {
-      return socket.emit('error-msg', 'You don\'t have permission to send self-destructing messages');
-    }
-    // A message that deletes itself is its sender deleting it, so someone
-    // denied delete_own_messages cannot send one. Refused rather than sent
-    // as a normal message, which the sender did not ask for; fails closed.
-    if (destructAt && !socket.user.isAdmin) {
-      try {
-        const chain = getChannelRoleChain(channel.id);
-        const ph = chain.map(() => '?').join(',');
-        const deny = db.prepare(
-          `SELECT allowed FROM user_role_perms WHERE user_id = ? AND permission = 'delete_own_messages' AND (channel_id IS NULL OR channel_id IN (${ph})) ORDER BY allowed ASC LIMIT 1`
-        ).get(socket.user.id, ...chain);
-        if (deny && deny.allowed === 0) {
-          return socket.emit('error-msg', 'You don\'t have permission to send self-destructing messages');
-        }
-      } catch (err) {
-        console.error('send-message: delete_own_messages check failed:', err.message);
-        return socket.emit('error-msg', 'Failed to send message');
-      }
-    }
-
-    const trimmed = content.trim();
-    const isImage = data.isImage === true;
-    const isUpload = /^\/uploads\b/i.test(trimmed);
-    const slash = (!isImage && !isUpload && !ephemeralTo) ? parseSlash(trimmed) : null;
-    if (slash) {
-      const { cmd, arg } = slash;
-      const slashResult = processSlashCommand(cmd, arg, socket.user.displayName, channel.id, code);
-      if (slashResult && slashResult.botCommand) {
-        // Bot command fired; bot will respond via webhook endpoint
-        return;
-      }
-      if (slashResult) {
-        const finalContent = slashResult.content;
-
-        const result = db.prepare(
-          'INSERT INTO messages (channel_id, user_id, content, reply_to, break_chain, destruct_at, silent) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).run(channel.id, socket.user.id, finalContent, null, breakChain, destructAt, silent);
-        if (destructAt) selfDestruct.schedule(destructAt);
-
-        const message = {
-          id: result.lastInsertRowid,
-          content: finalContent,
-          created_at: new Date().toISOString(),
-          username: socket.user.displayName,
-          user_id: socket.user.id,
-          bot: socket.user.botAccount || undefined,
-          avatar: socket.user.avatar || null,
-          avatar_shape: socket.user.avatar_shape || 'circle',
-          border: socket.user.border || null,
-          borderTransform: socket.user.borderTransform || null,
-          animateProfile: socket.user.animate_profile || 'trigger',
-          reply_to: null,
-          replyContext: null,
-          reactions: [],
-          edited_at: null,
-          thread: null,
-          break_chain: breakChain || undefined,
-          destruct_at: destructAt || undefined,
-          silent: silent ? true : undefined
-        };
-        if (slashResult.tts) message.tts = true;
-
-        io.to(`channel:${code}`).emit('new-message', { channelCode: code, message });
-        sendPushNotifications(channel.id, code, channel.name, socket.user.id, socket.user.displayName,
-          destructAt ? '🔥 Sent a self-destructing message' : slashResult.content, { silent: !!silent });
-        fireWebhookCallbacks(channel.id, code, message);
-
-        readPositions.advance(socket.user.id, channel.id, result.lastInsertRowid)
-          .catch(() => { /* only the sender's own unread marker; it catches up on their next read */ });
-        return;
-      }
-    }
-
-    let replyTo = isInt(data.replyTo) ? data.replyTo : null;
-    const safeContent = sanitizeText(content.trim());
-    if (!safeContent && !parts.any) return;
-
-    // Validate replyTo belongs to same channel (prevents cross-channel data leaks).
-    // A self destructing message takes no replies, so nothing outlives it.
-    if (replyTo) {
-      const replyMsg = db.prepare('SELECT channel_id, destruct_at FROM messages WHERE id = ?').get(replyTo);
-      if (!replyMsg || replyMsg.channel_id !== channel.id || replyMsg.destruct_at) replyTo = null;
-    }
-
-    if (ephemeralTo) {
-      return sendEphemeral({ code, channelId: channel.id, recipientId: ephemeralTo, content: safeContent, parts, fields: {
-        reply_to: replyTo,
-        replyContext: replyTo ? toReplyContext(db.prepare(`${REPLY_CONTEXT_SELECT}
-          WHERE m.id = ? AND m.channel_id = ?
-        `).get(replyTo, channel.id)) : null,
-        break_chain: breakChain || undefined,
-        silent: silent ? true : undefined,
-      } });
-    }
-
-    // The sender can turn off pushing the author they reply to (app-reply-ping.js).
-    const replyPing = socket.replyPing !== false;
-
-    // (#5280) burn-after-read for DMs, capped at 5 minutes; only honored
-    // for is_dm channels (the issue scopes burn to direct messages only).
-    let burnSeconds = 0;
-    if (channel.is_dm) {
-      const reqBurn = parseInt(data && data.burnSeconds);
-      if (Number.isFinite(reqBurn) && reqBurn >= 1 && reqBurn <= 300) burnSeconds = reqBurn;
-    }
-
-    // ── Persona detection (#86, #5349) ────────────────────
-    // Pattern: "::PersonaName actual message body"
-    // The leading "::" is a deliberate, unambiguous trigger that does not
-    // conflict with any markdown syntax. We iterate over the sender's own
-    // personas (longest name first to handle prefix ambiguity) and do a
-    // case-insensitive prefix match: this correctly handles persona names
-    // that contain spaces, which a single regex with [^\s] cannot do.
-    let personaId = null;
-    let personaUsername = null;
-    let personaAvatar = null;
-    let finalContent = safeContent;
-    if (safeContent.startsWith('::')) {
-      const userPersonas = db.prepare(
-        'SELECT id, name, avatar FROM user_personas WHERE user_id = ?'
-      ).all(socket.user.id);
-      // Sort longest name first to prefer the most specific match.
-      userPersonas.sort((a, b) => b.name.length - a.name.length);
-      const lower = safeContent.toLowerCase();
-      for (const persona of userPersonas) {
-        // Allow "::Name message" (space separator) or "::Name: message" (colon+space)
-        const base = '::' + persona.name.toLowerCase();
-        let body = null;
-        if (lower.startsWith(base + ' ')) {
-          body = safeContent.slice(base.length + 1).trim();
-        } else if (lower.startsWith(base + ': ')) {
-          body = safeContent.slice(base.length + 2).trim();
-        } else if (lower.startsWith(base + ':') && safeContent.length > base.length + 1) {
-          body = safeContent.slice(base.length + 1).trim();
-        }
-        if (body && body.length > 0) {
-          personaId = persona.id;
-          personaUsername = persona.name;
-          personaAvatar = persona.avatar || null;
-          finalContent = body;
-          break;
-        }
-      }
-    }
-
-    // ── Ferry target (Discord bridge) ─────────────────────
-    // Runs after persona detection so the two prefixes compose: "::Alter
-    // =>Server#general hi" resolves the persona first and leaves the ferry
-    // prefix for this step. The target is stripped from what Haven stores and
-    // kept in ferry_target instead, so channel history reads as plain messages
-    // with a small destination badge rather than raw routing syntax.
-    let ferryTarget = null;
-    let ferryLabel = null;
-    if (!channel.is_dm) {
-      ferryTarget = parseFerryTarget(channel.id, finalContent, data.ferryDiscordUserId);
-      if (ferryTarget) {
-        finalContent = ferryTarget.body;
-        ferryLabel = ferryTarget.dm
-          ? 'dm'
-          : `${ferryTarget.link.guild_name || 'Discord'}#${ferryTarget.link.discord_channel_name || ''}`;
-        // An addressed message with nothing after the target is a typo, not a
-        // send. Bail before writing an empty row into channel history.
-        if (!finalContent) return socket.emit('error-msg', 'Add a message after the Discord target');
-      }
-    }
-
-    const e2eFiles = channel.is_dm && data.encrypted === true
-      ? runSync(messageFiles.sealedFiles(db, data.files, socket.user.id)) : null;
-
-    try {
-      const result = insertMessage(db, {
-        channelId: channel.id, userId: socket.user.id, content: finalContent, replyTo, burnSeconds,
-        personaId, personaUsername, personaAvatar, breakChain, ferryLabel,
-        topicTitle, topicTags, topicNsfw, e2eFiles, destructAt, silent,
-      });
-      if (destructAt) selfDestruct.schedule(destructAt);
-
-      // Attachment tags (#tagging): the composer sends `attachmentTags` alongside
-      // an upload's URL. Global vocabulary, applied to the file this message
-      // carries. Not on E2E DMs (server never sees their plaintext). Minting a
-      // new tag needs manage_tags; applying an existing one is open to uploaders.
-      // Tagging is non-critical: a failure here never sinks the message.
-      // Pictures sent together (#5799) send `mediaTags` instead, one entry per
-      // file, so each keeps its own.
-      let appliedTags = [];
-      if (!channel.is_dm && Array.isArray(data.mediaTags) && data.mediaTags.length) {
-        try {
-          const canCreate = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags', null);
-          const { maxTags, maxLen } = effectiveLimits(db);
-          appliedTags = applyTagsToFiles(db, {
-            messageId: result.lastInsertRowid,
-            content: finalContent,
-            perFile: data.mediaTags,
-            userId: socket.user.id,
-            canCreate,
-            maxTags,
-            maxLen,
-            access: tagAccessIn(channel.id),
-          });
-        } catch (e) {
-          console.warn('send-message attachment tagging failed:', e.message);
-        }
-      } else if (!channel.is_dm && Array.isArray(data.attachmentTags) && data.attachmentTags.length) {
-        try {
-          const canCreate = socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_tags', null);
-          const { maxTags, maxLen } = effectiveLimits(db);
-          appliedTags = applyTagsToMessage(db, {
-            messageId: result.lastInsertRowid,
-            content: finalContent,
-            tagNames: data.attachmentTags,
-            userId: socket.user.id,
-            canCreate,
-            maxTags,
-            maxLen,
-            access: tagAccessIn(channel.id),
-          }) || [];
-        } catch (e) {
-          // Tags are best-effort and never sink the message, but the tags the
-          // uploader picked were dropped.
-          console.warn('send-message attachment tagging failed:', e.message);
-        }
-      }
-
-      const message = {
-        id: result.lastInsertRowid,
-        content: finalContent,
-        title: topicTitle || undefined,
-        tags: topicTags ? JSON.parse(topicTags) : undefined,
-        nsfw: topicNsfw ? true : undefined,
-        created_at: new Date().toISOString(),
-        username: personaUsername || socket.user.displayName,
-        user_id: socket.user.id,
-        bot: socket.user.botAccount || undefined,
-        avatar: personaAvatar || socket.user.avatar || null,
-        avatar_shape: personaId ? 'circle' : (socket.user.avatar_shape || 'circle'),
-        border: personaId ? null : (socket.user.border || null),
-        borderTransform: personaId ? null : (socket.user.borderTransform || null),
-        animateProfile: personaId ? 'trigger' : (socket.user.animate_profile || 'trigger'),
-        reply_to: replyTo,
-        replyContext: null,
-        reactions: [],
-        edited_at: null,
-        thread: null,
-        burn_seconds: burnSeconds || undefined,
-        destruct_at: destructAt || undefined,
-        persona_id: personaId || undefined,
-        persona_username: personaUsername || undefined,
-        persona_avatar: personaAvatar || undefined,
-        real_username: personaId ? socket.user.displayName : undefined,
-        break_chain: breakChain || undefined,
-        ferry_target: ferryLabel || undefined,
-        attachmentTags: appliedTags.length ? appliedTags : undefined,
-        silent: silent ? true : undefined,
-      };
-      // Sent as an official message (src/messageHighlights.js), when allowed.
-      // The message is stored by now, so a failure here only drops the mark.
-      if (data.highlight === true && !channel.is_dm && !personaId) {
-        try {
-          if (socket.user.isAdmin || userHasPermission(socket.user.id, 'highlight_messages', channel.id)) {
-            message.highlight = highlights.mark(db, { messageId: message.id, userId: socket.user.id, channelId: channel.id, getUserHighestRole: ctx.getUserHighestRole });
-          }
-        } catch (err) {
-          console.warn('[highlight] could not mark a new message:', err.message);
-        }
-      }
-
-      if (parts.any) {
-        botComponents.record(db, message.id, parts);
-        if (parts.embeds?.length) message.embeds = parts.embeds;
-        if (parts.components?.length) message.components = parts.components;
-      }
-
-      // Sent from the Quote action: the quote leads back to its message
-      // (src/messageQuotes.js). The message is stored either way.
-      if (isInt(data.quoteOf)) {
-        try {
-          const quoteOf = quotes.record(db, { messageId: message.id, quoteOf: data.quoteOf, channelId: channel.id });
-          if (quoteOf) message.quoteOf = quoteOf;
-        } catch (err) {
-          console.warn('[quote] could not link a quote to its message:', err.message);
-        }
-      }
-
-      if (replyTo) {
-        message.replyContext = toReplyContext(db.prepare(`${REPLY_CONTEXT_SELECT}
-          WHERE m.id = ? AND m.channel_id = ?
-        `).get(replyTo, channel.id));
-      }
-
-      io.to(`channel:${code}`).emit('new-message', { channelCode: code, message });
-      // Burn messages must not reveal their content in push notifications:
-      // the whole point is that the recipient has to actively reveal them.
-      // A self-destructing message is kept out of push for the same reason: a
-      // notification outlives the message on the phone.
-      const pushContent = burnSeconds > 0 ? '🔥 Sent a burn message'
-        : destructAt ? '🔥 Sent a self-destructing message' : finalContent;
-      const pushDisplayName = personaUsername || socket.user.displayName;
-      sendPushNotifications(channel.id, code, channel.name, socket.user.id, pushDisplayName, pushContent,
-        { replyToUserId: replyPing ? message.replyContext?.user_id : null, pingText: finalContent, silent: !!silent });
-      fireWebhookCallbacks(channel.id, code, message);
-
-      // Deliberately after the broadcast: the Haven message is already sent and
-      // stored, so a slow or broken Discord never holds up the channel. A
-      // self-destructing message is not bridged: its Discord copy would stay.
-      if (!channel.is_dm && !destructAt) {
-        ferryRelay({
-          channelId: channel.id,
-          user: socket.user,
-          body: finalContent,
-          havenMessageId: Number(result.lastInsertRowid),
-          replyTo,
-          target: ferryTarget,
-          personaUsername, personaAvatar,
-          notify: (msg) => socket.emit('error-msg', msg),
-          // Every top-level message in a forum is a topic, and goes to a
-          // paired Discord forum as a new post.
-          topic: channel.is_forum
-            ? { id: result.lastInsertRowid, title: topicTitle, tags: topicTags ? JSON.parse(topicTags) : [], nsfw: !!topicNsfw }
-            : null,
-        });
-      }
-
-      readPositions.advance(socket.user.id, channel.id, result.lastInsertRowid)
-        .catch(() => { /* only the sender's own unread marker; it catches up on their next read */ });
-    } catch (err) {
-      console.error('send-message error:', err.message);
-      socket.emit('error-msg', 'Failed to send message. Please try again');
-    }
-  });
-
   // ── Retroactively edit an attachment's tags (#tagging phase 3) ──────────────
   // Replace the full tag set on a message that carries an upload. Editing your
   // own message is always allowed; editing someone else's needs manage_tags.
@@ -1417,23 +598,6 @@ module.exports = function register(socket, ctx) {
     }, 10000);
   }
 
-  // ── Typing indicator ────────────────────────────────────
-  // The channel on screen, or a DM or group chat you are in: those are typed
-  // in from the pop-out too, without being the channel on screen.
-  const typingDmMember = db.prepare(`SELECT 1 FROM channels c
-    JOIN channel_members m ON m.channel_id = c.id AND m.user_id = ?
-    WHERE c.code = ? AND c.is_dm = 1`);
-  socket.on('typing', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!isString(data.code, 8, 8)) return;
-    if (data.code !== socket.currentChannel && !typingDmMember.get(socket.user.id, data.code)) return;
-    socket.to(`channel:${data.code}`).emit('user-typing', {
-      channelCode: data.code,
-      userId: socket.user.id,
-      username: socket.user.displayName
-    });
-  });
-
   // ── Edit message ────────────────────────────────────────
   function parseChannelTags(raw) {
     if (!raw) return [];
@@ -1468,7 +632,7 @@ module.exports = function register(socket, ctx) {
 
     // A bot's ephemeral message is kept in memory, not stored (src/botComponents.js).
     const kept = data.messageId < 0 ? botComponents.getEphemeral(data.messageId) : null;
-    const editEncryptWhy = encryptionRefusal(channel, data.content, { ephemeral: !!kept });
+    const editEncryptWhy = runSync(encryptionRefusal(db, channel, data.content, { ephemeral: !!kept }));
     if (editEncryptWhy) return socket.emit('error-msg', editEncryptWhy);
     if (channel.is_group && !kept && !isGroupEnvelope(data.content)) return socket.emit('error-msg', 'Group messages must be end-to-end encrypted. Update Haven to send here.');
     const msg = kept
@@ -1725,16 +889,18 @@ module.exports = function register(socket, ctx) {
   // ── Polls ───────────────────────────────────────────────
   // The checks the shared handlers make before posting, with this socket's
   // flood and slow mode clocks. text() answers what to do about a refusal.
-  const shared = {
-    ...ctx,
+  // Built on ctx rather than copied from it, so what other handlers add to
+  // ctx later (roles.js adds buildRoleMenu) still shows through.
+  const shared = Object.assign(Object.create(ctx), {
     postingChecks: () => ({
       run: (work, failed) => deliverSteps(db, work, failed),
       flood: () => (floodCheck('message') ? 'Slow down, you\'re sending messages too fast' : null),
       youngAccount: (_tx, _permissions, channelId) => refuseYoungAccount(channelId),
       text: (_tx, _permissions, text, opts) => (enforceAutomod(text, opts) ? () => { /* already told */ } : null),
-      slowMode: (_tx, _permissions, channel) => slowModeRefusal(channel.id),
+      slowMode: (_tx, _permissions, channel, opts) => slowModeRefusal(channel.id, opts),
     }),
-  };
+  });
+  registerMessageSending(socket, shared);
   registerPolls(socket, shared);
   registerForumTopics(socket, shared);
   registerTopicCohosts(socket, shared);

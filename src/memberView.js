@@ -142,4 +142,4 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   return { canViewChannelMembers, forSocket, canSeeMember, canOpenProfile, setHiding };
 }
 
-module.exports = { createMemberView, opensProfile, seesChannelMembers, ALLOWED_TTL_MS, SETTING };
+module.exports = { createMemberView, seesMember, opensProfile, seesChannelMembers, ALLOWED_TTL_MS, SETTING };

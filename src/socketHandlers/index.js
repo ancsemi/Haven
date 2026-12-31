@@ -26,6 +26,7 @@ const createPermissions = require('./permissions');
 const createChannelLists = require('./channelList');
 const { diskStatus } = require('../diskGuard');
 const highlights = require('../messageHighlights');
+const { builtinSlash } = require('../slashCommands');
 const {
   UnsafeCallbackError,
   agentForDestination,
@@ -2317,10 +2318,6 @@ function setupSocketHandlers(io, db, opts = {}) {
       const now = Date.now();
       presenceTimers.set(socket.user.id, { onlineSince: now, lastActiveAt: now });
     }
-    // Whether this device notifies the author of a message it replies to.
-    socket.on('reply-ping', (data) => {
-      if (data && typeof data.on === 'boolean') socket.replyPing = data.on;
-    });
 
     // Push authoritative session info
     // (#5394) Include server-stored nicknames so they sync across devices.
@@ -2706,40 +2703,9 @@ function setupSocketHandlers(io, db, opts = {}) {
 
     // ── Slash command processor (per-socket) ──────────────
     function processSlashCommand(cmd, arg, username, channelId, channelCode) {
-      const commands = {
-        shrug:     () => ({ content: `${arg ? arg + ' ' : ''}¯\\_(ツ)_/¯` }),
-        tableflip: () => ({ content: `${arg ? arg + ' ' : ''}(╯°□°)╯︵ ┻━┻` }),
-        unflip:    () => ({ content: `${arg ? arg + ' ' : ''}┬─┬ ノ( ゜-゜ノ)` }),
-        lenny:     () => ({ content: `${arg ? arg + ' ' : ''}( ͡° ͜ʖ ͡°)` }),
-        disapprove:() => ({ content: `${arg ? arg + ' ' : ''}ಠ_ಠ` }),
-        bbs:       () => ({ content: `🕐 ${username} will be back soon` }),
-        boobs:     () => ({ content: `( . Y . )` }),
-        butt:      () => ({ content: `( . )( . )` }),
-        brb:       () => ({ content: `⏳ ${username} will be right back` }),
-        afk:       () => ({ content: `💤 ${username} is away from keyboard` }),
-        me:        () => arg ? ({ content: `_${username} ${arg}_` }) : null,
-        spoiler:   () => arg ? ({ content: `||${arg}||` }) : null,
-        tts:       () => {
-          if (!arg) return null;
-          if (!userHasPermission(socket.user.id, 'use_tts')) return { content: '_You do not have permission to use TTS._' };
-          const ttsContent = arg.length > 500 ? arg.slice(0, 500) + '…' : arg;
-          return { content: ttsContent, tts: true };
-        },
-        flip:      () => ({ content: `🪙 ${username} flipped a coin: **${Math.random() < 0.5 ? 'Heads' : 'Tails'}**!` }),
-        roll:      () => {
-          const m = (arg || '1d6').match(/^(\d{1,2})?d(\d{1,4})$/i);
-          if (!m) return { content: `🎲 ${username} rolled: **${Math.floor(Math.random() * 6) + 1}**` };
-          const count = Math.min(parseInt(m[1] || '1'), 20);
-          const sides = Math.min(parseInt(m[2]), 1000);
-          const rolls = Array.from({ length: count }, () => Math.floor(Math.random() * sides) + 1);
-          const total = rolls.reduce((a, b) => a + b, 0);
-          return { content: `🎲 ${username} rolled ${count}d${sides}: [${rolls.join(', ')}] = **${total}**` };
-        },
-        hug:       () => arg ? ({ content: `🤗 ${username} hugs ${arg}` }) : null,
-        wave:      () => ({ content: `👋 ${username} waves${arg ? ' ' + arg : ''}` }),
-      };
-      const handler = Object.hasOwn(commands, cmd) ? commands[cmd] : null;
-      if (handler) return handler();
+      // The commands every server has (src/slashCommands.js).
+      const builtin = builtinSlash(cmd, arg, username, cmd === 'tts' && !!arg && userHasPermission(socket.user.id, 'use_tts'));
+      if (builtin !== undefined) return builtin;
 
       // Check for bot-registered slash commands
       // IMPORTANT: scope by channel_id so the bot in the channel where the
