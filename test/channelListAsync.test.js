@@ -25,6 +25,7 @@ const { createPostgresFixture } = require('./postgresHarness');
 const createPermissions = require('../src/socketHandlers/permissions');
 const createChannelLists = require('../src/socketHandlers/channelList');
 const registerChannels = require('../src/socketHandlers/channels');
+const registerChannelPresence = require('../src/socketHandlers/channelPresence');
 const db = database.initDatabase();
 const sqliteAsync = db.async;
 require('../src/forumUnread').ensureTable(db);
@@ -120,10 +121,14 @@ test.before(async () => {
     socket.user = user;
     next();
   });
-  sockets.on('connection', socket => registerChannels(socket, {
-    io: sockets, db, state: { channelUsers: new Map(), voiceUsers: new Map(), activeMusic: new Map(), musicQueues: new Map() },
-    ...permissions, ...lists,
-  }));
+  sockets.on('connection', socket => {
+    const ctx = {
+      io: sockets, db, state: { channelUsers: new Map(), voiceUsers: new Map(), activeMusic: new Map(), musicQueues: new Map() },
+      ...permissions, ...lists,
+    };
+    registerChannels(socket, ctx);
+    registerChannelPresence(socket, ctx);
+  });
 });
 test.after(async () => {
   for (const client of clients) client.disconnect();

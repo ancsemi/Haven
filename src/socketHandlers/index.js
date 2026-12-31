@@ -18,6 +18,7 @@ const HAVEN_VERSION = require('../../package.json').version;
 
 const { sanitizeText, sanitizeSoundName, utcStamp, isString, isInt, isValidUploadPath, sanitizeBorderTransform, parseBorderTransform, cleanHexColor, cleanProfileTheme, profileLinksFromRow, VALID_ROLE_PERMS, filterIdleOnline, maskSpoilers, toReplyContext } = require('./helpers');
 const { socketClientIp } = require('../clientIp');
+const { listSessions } = require('../socketSessions');
 const automod = require('../automod');
 const { pushBody } = require('../pushBody');
 const { resolveSpotifyToYouTube, searchYouTube, fetchYouTubePlaylist, extractYouTubeVideoId, resolveMusicMetadata } = require('./musicResolver');
@@ -60,8 +61,9 @@ const ferry = require('../ferry');
 const ferryReactions = require('../ferryReactions');
 
 const registerChannels   = require('./channels');
-const registerChannelLayout = require('./channelLayout');
 const registerMessages   = require('./messages');
+const registerChannelPresence = require('./channelPresence');
+const { mentionableMembers } = registerChannelPresence;
 const registerVoice      = require('./voice');
 const registerVoiceRelay = require('./voiceRelay');
 const { createVoiceRelay } = require('../voiceRelay');
@@ -552,19 +554,9 @@ function setupSocketHandlers(io, db, opts = {}) {
   }
 
   // ── Channel member list (@mention autocomplete source) ──
-  // A ban leaves channel_members alone on purpose, so an unban puts the person
-  // back in exactly the channels they were in. That meant banned accounts kept
-  // appearing in @mention autocomplete, so filter them here (the one place
-  // this list is built) rather than in each caller.
+  // Banned accounts are left out (src/memberView.js).
   function getMentionableChannelMembers(channelId) {
-    return db.prepare(`
-      SELECT u.id, COALESCE(u.display_name, u.username) as username, u.username as loginName,
-             CASE WHEN u.birthday_hidden = 0 THEN substr(u.birthday, 6) END as birthday FROM users u
-      JOIN channel_members cm ON u.id = cm.user_id
-      LEFT JOIN bans b ON b.user_id = u.id
-      WHERE cm.channel_id = ? AND b.user_id IS NULL
-      ORDER BY COALESCE(u.display_name, u.username)
-    `).all(channelId);
+    return mentionableMembers(db, channelId);
   }
 
   // That list as one person may see it: all of it, or only themselves when
@@ -830,33 +822,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     dmCalls.sync(code);
   }
 
-  // A user agent is long, spoofable and full of history nobody wants to read.
-  // All this needs to do is let you recognise your own devices well enough to
-  // notice one you do not recognise, so it reduces to browser plus platform.
-  function _describeUserAgent(ua) {
-    if (!ua || typeof ua !== 'string') return 'Unknown device';
-    // The desktop app's user agent also names Chrome, so it is checked first.
-    const browser =
-      /Haven|Electron/i.test(ua)                ? 'Haven Desktop'
-      : /\bEdg\//.test(ua)                      ? 'Edge'
-      : /\bOPR\/|\bOpera\b/.test(ua)            ? 'Opera'
-      : /\bFirefox\//.test(ua)                  ? 'Firefox'
-      : /\bChrome\//.test(ua)                   ? 'Chrome'
-      : /\bSafari\//.test(ua)                   ? 'Safari'
-      : 'Browser';
-    const platform =
-      /\bAndroid\b/.test(ua)                    ? 'Android'
-      : /\biPhone\b|\biPad\b|\biOS\b/.test(ua)  ? 'iOS'
-      : /\bWindows\b/.test(ua)                  ? 'Windows'
-      : /\bMac OS X\b|\bMacintosh\b/.test(ua)   ? 'macOS'
-      : /\bLinux\b/.test(ua)                    ? 'Linux'
-      : '';
-    return platform ? `${browser} on ${platform}` : browser;
-  }
-  const listUserSessions = (userId, currentId) => [...io.of('/').sockets.values()]
-    .filter(s2 => s2.user && s2.user.id === userId)
-    .map(s2 => ({ id: s2.id, current: s2.id === currentId, device: _describeUserAgent(s2.handshake?.headers?.['user-agent'] || ''), ip: socketClientIp(s2), since: s2.handshake?.issued || null }))
-    .sort((a, b) => (b.current - a.current) || ((a.since || 0) - (b.since || 0)));
+  const listUserSessions = (userId, currentId) => listSessions(io, userId, currentId);
 
   // ── emitOnlineUsers ─────────────────────────────────────
   // A DM room only got a fresh online list while somebody was looking at it,
@@ -2335,13 +2301,6 @@ function setupSocketHandlers(io, db, opts = {}) {
       }
     }
 
-    // (#5518 sibling) Your own open connections, for the session list in
-    // Settings. Haven issues stateless tokens and keeps no session table, so
-    // this is exactly what it says: sockets attached right now. A token with no
-    // tab open does not appear here, which is why the list is paired with a
-    // revoke that invalidates every token rather than individual rows.
-    socket.on('get-sessions', () => socket.emit('sessions-list', { sessions: listUserSessions(socket.user.id, socket.id) }));
-
     // (#5505) Admins get their own room so server-health warnings can reach
     // them without walking every socket. An admin joining mid-problem is told
     // straight away rather than waiting for the next poll.
@@ -2358,9 +2317,6 @@ function setupSocketHandlers(io, db, opts = {}) {
       const now = Date.now();
       presenceTimers.set(socket.user.id, { onlineSince: now, lastActiveAt: now });
     }
-    socket.on('visibility-change', (data) => {
-      if (data && typeof data.visible === 'boolean') socket.hasFocus = data.visible;
-    });
     // Whether this device notifies the author of a message it replies to.
     socket.on('reply-ping', (data) => {
       if (data && typeof data.on === 'boolean') socket.replyPing = data.on;
@@ -2893,8 +2849,8 @@ function setupSocketHandlers(io, db, opts = {}) {
 
     // ── Register domain modules ───────────────────────────
     registerChannels(socket, ctx);
-    registerChannelLayout(socket, ctx);
     registerMessages(socket, ctx);
+    registerChannelPresence(socket, ctx);
     registerVoice(socket, ctx);
     registerVoiceRelay(socket, ctx);
     registerMusic(socket, ctx);

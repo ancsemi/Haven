@@ -6,7 +6,6 @@ const { generateConnectToken } = require('../auth');
 const { setEnvValue, clearEnvValue, isWritableKey } = require('../envStore');
 const { saveFcmToken } = require('../fcm');
 const { claimPushDevice } = require('../pushDevices');
-const { parseStatus, updateStatus } = require('./profileStatus');
 const registerProfiles = require('./profiles');
 const registerMemberRename = require('./memberRename');
 const refreshAccount = require('./memberLists');
@@ -16,8 +15,7 @@ const registerEncryptionKeys = require('./encryptionKeys');
 const PUSH_SCOPES = ['all', 'mentions'];
 
 module.exports = function register(socket, ctx) {
-  const { db, state, emitOnlineUsers, emitDmPresence, generateToken, enforceAutomod, DATA_DIR, logAudit } = ctx;
-  const { channelUsers } = state;
+  const { db, emitOnlineUsers, generateToken, enforceAutomod, DATA_DIR, logAudit } = ctx;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
 
   const shared = {
@@ -38,39 +36,6 @@ module.exports = function register(socket, ctx) {
   registerMemberRename(socket, shared);
   registerPreferences(socket, ctx);
   registerEncryptionKeys(socket, ctx);
-
-  // ── Status ──────────────────────────────────────────────
-  socket.on('set-status', (data) => {
-    const next = parseStatus(data);
-    if (!next) return;
-    const { status, statusText } = next;
-
-    // A status line is displayed next to the name in every member list, so a
-    // link parked there is as good as posting it in every channel at once.
-    if (statusText && enforceAutomod(statusText, { surface: 'profile' })) return;
-
-    try {
-      updateStatus(db, socket.user.id, next);
-    } catch (err) {
-      console.error('Set status error:', err);
-      return;
-    }
-
-    socket.user.status = status;
-    socket.user.statusText = statusText;
-
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).status = status;
-        users.get(socket.user.id).statusText = statusText;
-        emitOnlineUsers(code);
-      }
-    }
-    // DM partners see the new status too, with the DM not on screen (#5574).
-    if (emitDmPresence) emitDmPresence(socket.user.id);
-
-    socket.emit('status-updated', { status, statusText });
-  });
 
   // ── Push Notifications ──────────────────────────────────
   socket.on('push-subscribe', async (data) => {

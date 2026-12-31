@@ -21,6 +21,7 @@ const {
   validatedThemeDefault,
 } = require('../src/themeMetadata');
 const registerAdmin = require('../src/socketHandlers/admin');
+const registerChannelPresence = require('../src/socketHandlers/channelPresence');
 const ThemeCompat = require('../public/js/theme-compat');
 
 const ROOT = path.join(__dirname, '..');
@@ -139,7 +140,7 @@ function createAdminThemeHarness() {
     of() { return { sockets: new Map() }; },
     except() { return { emit() {} }; },
   };
-  registerAdmin(socket, {
+  const ctx = {
     io,
     db,
     state: { channelUsers: new Map() },
@@ -159,7 +160,10 @@ function createAdminThemeHarness() {
     getUploadUsage: () => ({ byUser: new Map() }),
     getUserUploadMb: () => 25,
     revokeBotVoiceAccess() {},
-  });
+  };
+  registerAdmin(socket, ctx);
+  // get-server-settings is read there (channelPresence.js).
+  registerChannelPresence(socket, ctx);
   return { db, handlers, outgoing };
 }
 

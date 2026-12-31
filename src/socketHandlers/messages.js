@@ -1434,11 +1434,6 @@ module.exports = function register(socket, ctx) {
     });
   });
 
-  // ── Ping / latency measurement ──────────────────────────
-  socket.on('ping-check', () => {
-    socket.emit('pong-check');
-  });
-
   // ── Edit message ────────────────────────────────────────
   function parseChannelTags(raw) {
     if (!raw) return [];

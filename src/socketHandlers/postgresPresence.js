@@ -1,9 +1,9 @@
 'use strict';
 
-const { parseStatus, readStatus, updateStatus, dmChannelCodes } = require('./profileStatus');
+const { readStatus, dmChannelCodes } = require('./profileStatus');
 const { parseBorderTransform } = require('./helpers');
 const { parseRoleGate } = require('../roleGate');
-const { postingSettings, checkText } = require('./postgresPosting');
+const { inOrder } = require('../db/transactionSteps');
 
 async function channelMembers(db, channel, permissions) {
   const rows = await db.prepare(`
@@ -26,7 +26,9 @@ async function channelMembers(db, channel, permissions) {
 
 // activity: what each member is doing right now (src/activity.js), if known.
 function createPostgresPresence(io, db, permissions, activity = () => null) {
-  const statusWrites = new Map();
+  // One account's status changes, from set-status (channelPresence.js) and
+  // from connecting, in order across every device of theirs.
+  const statusChanges = new Map();
 
   async function emitMembers(code) {
     const room = 'channel:' + code;
@@ -96,20 +98,6 @@ function createPostgresPresence(io, db, permissions, activity = () => null) {
     for (const code of codes) await emitMembers(code);
   }
 
-  async function queueStatus(userId, update) {
-    const previous = statusWrites.get(userId);
-    // Serialise status changes and reconnects across every device of one account.
-    const change = (previous || Promise.resolve())
-      .catch(() => { /* the earlier request reports its own failure */ })
-      .then(update);
-    statusWrites.set(userId, change);
-    try {
-      return await change;
-    } finally {
-      if (statusWrites.get(userId) === change) statusWrites.delete(userId);
-    }
-  }
-
   function notifyStatus(userId, next) {
     for (const peer of io.sockets.sockets.values()) {
       if (peer.user.id !== userId) continue;
@@ -119,7 +107,7 @@ function createPostgresPresence(io, db, permissions, activity = () => null) {
   }
 
   function statusOnConnect(userId) {
-    return queueStatus(userId, async () => {
+    return inOrder(statusChanges, userId, async () => {
       let row = await readStatus(db, userId);
       if (row?.status === 'away') {
         const reset = await db.prepare("UPDATE users SET status = 'online' WHERE id = ? AND status = 'away' RETURNING status, status_text")
@@ -131,28 +119,7 @@ function createPostgresPresence(io, db, permissions, activity = () => null) {
     });
   }
 
-  function setStatus(socket, data) {
-    const next = parseStatus(data);
-    if (!next) return;
-    const user = socket.user;
-    return queueStatus(user.id, async () => {
-      if (next.statusText && !user.isAdmin) {
-        const saved = await postingSettings(db);
-        const level = saved.automod_enabled === 'true' ? await permissions.getUserEffectiveLevel(user.id) : 0;
-        await checkText(db, next.statusText, user, saved, { surface: 'profile', effectiveLevel: level });
-      }
-      const result = await updateStatus(db, user.id, next);
-      if (!result.changes) return;
-      notifyStatus(user.id, next);
-      try {
-        await refreshUser(user.id);
-      } catch (err) {
-        console.warn('[postgres-preview] status presence refresh failed:', err.code || err.message);
-      }
-    });
-  }
-
-  return { emitMembers, refreshUser, setStatus, statusOnConnect };
+  return { emitMembers, refreshUser, statusOnConnect, statusChanges };
 }
 
 module.exports = { createPostgresPresence, channelMembers };

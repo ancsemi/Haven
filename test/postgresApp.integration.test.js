@@ -217,7 +217,7 @@ test('the real PostgreSQL app supports signup, login and public-room browsing', 
     await emit(socket, 'get-preferences', 'preferences');
     assert.equal((await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(alice.user.id, room.id)).last_read_message_id, newer.id);
     const unsupported = packet(socket, 'error-msg');
-    socket.emit('create-temp-channel', { name: 'unconverted' });
+    socket.emit('music-stop', { code: room.code, name: 'unconverted' });
     assert.match(await unsupported, /not available/);
     assert.equal(await db.prepare("SELECT id FROM channels WHERE name = 'unconverted'").get(), undefined);
     socket.disconnect();
