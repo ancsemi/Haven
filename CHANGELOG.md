@@ -18,6 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: forum lists and co-hosts, Channel Functions, pins and reactions, calendars and badges (thanks envention-steve and Slyke, #6043, #6044, #6045, #6046).
 
 ### Fixed
+- On Windows, a photo could now and then keep its location data when a virus scanner was looking at the file while Haven cleaned it.
 - A self-destructing message now always goes when its time is up. Now and then it could stay up to 30 seconds longer.
 - Signing in with a password on a server reached over plain http no longer stops at "connection error".
 - Opening the Activity screen of the phone app on a server with many channels no longer shows "Slow down: too many requests" or drops the message you send right after (reported by Malevolent_Q).

@@ -142,10 +142,13 @@ function stripImageMetadata(filePath) {
     if (!out) return false;
     const tmp = filePath + '.strip';
     fs.writeFileSync(tmp, out);
-    try { fs.renameSync(tmp, filePath); } catch (err) {
-      // A copy left under uploads/ would be served; take it away.
-      fs.rmSync(tmp, { force: true });
-      throw err;
+    try { fs.renameSync(tmp, filePath); } catch {
+      // Windows refuses this while a virus scanner has either file open. The
+      // photo is then written over instead, or it would keep its location.
+      try { fs.writeFileSync(filePath, out); } finally {
+        // A copy left under uploads/ would be served; take it away.
+        fs.rmSync(tmp, { force: true, maxRetries: 5, retryDelay: 50 });
+      }
     }
     return true;
   } catch (err) {
