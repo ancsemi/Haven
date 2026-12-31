@@ -14,8 +14,10 @@ const inviteByCode = (db, code) => db.prepare(`SELECT *, (expires_at IS NOT NULL
 const setting = (db, key) => db.prepare('SELECT value FROM server_settings WHERE key = ?').get(key);
 const addMember = (db, channelId, userId) =>
   db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(channelId, userId);
-const publicSubs = (db, parentId) =>
-  db.prepare('SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0 ORDER BY id').all(parentId);
+// Joining a channel brings its public sub-channels along. One with a hidden
+// code is closed like a private one: people are added to it by name.
+const publicSubs = (db, parentId) => db.prepare(`SELECT id, code FROM channels WHERE parent_channel_id = ? AND is_private = 0
+  AND COALESCE(code_visibility, 'public') != 'private' ORDER BY id`).all(parentId);
 
 // The role, and the channels it opens for whoever holds it. A role that was
 // deleted meanwhile, or a DM on its list, is passed over.
@@ -61,7 +63,7 @@ function idSet(json, { emptyMeansAll = false } = {}) {
     if (!Array.isArray(list) || (emptyMeansAll && !list.length)) return null;
     return new Set(list.map(n => parseInt(n, 10)).filter(Number.isFinite));
   } catch {
-    return null; // malformed: every public channel
+    return null; // malformed: treated as no list
   }
 }
 
@@ -69,13 +71,11 @@ function idSet(json, { emptyMeansAll = false } = {}) {
 // and returns how many that is. Never a private one (#5345).
 //
 // A link's own list is final, an empty one included (#5583). Links saved
-// before 4.4.2 stored '' for "every public channel", and that keeps its
-// meaning. The two older codes go by the default channels in Settings, all
-// public ones when that is empty.
+// before 4.4.2 stored '' instead. They and the two older codes go by the
+// default channels in Settings, all public ones when that is empty.
 function* joinPublicChannels(db, userId, invite = null) {
-  let only = null;
-  if (invite) only = invite.channels ? idSet(invite.channels) : null;
-  else only = idSet((yield setting(db, 'default_join_channels'))?.value || '[]', { emptyMeansAll: true });
+  let only = invite?.channels ? idSet(invite.channels) : null;
+  if (!only) only = idSet((yield setting(db, 'default_join_channels'))?.value || '[]', { emptyMeansAll: true });
   const parents = yield db.prepare(`SELECT id FROM channels WHERE parent_channel_id IS NULL AND is_dm = 0 AND is_private = 0
     AND (code_visibility IS NULL OR code_visibility != 'private') ORDER BY id`).all();
   const joined = [];

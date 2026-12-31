@@ -3,6 +3,28 @@
 const { deleteChannelRows } = require('./db/channelDeletion');
 const { runSync, transactionSteps } = require('./db/transactionSteps');
 const { protectedCount, keepChannel } = require('./protectedMessages');
+const { roleGateAllows } = require('./roleGate');
+const createPermissions = require('./socketHandlers/asyncPermissions');
+
+// A saved mute follows the code only for people who can open the channel.
+// Anyone else reads their own list, and would find the new code in it.
+function* dropLostPrefs(db, channelId, oldCode) {
+  const allows = db.kind === 'postgres'
+    ? createPermissions(db).roleGateAllows
+    : (userId, channel) => roleGateAllows(db, userId, channel);
+  const channel = yield db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channelId);
+  const saved = yield db.prepare(`
+    SELECT p.user_id, u.is_admin, cm.user_id AS member FROM user_channel_prefs p
+    LEFT JOIN users u ON u.id = p.user_id
+    LEFT JOIN channel_members cm ON cm.channel_id = ? AND cm.user_id = p.user_id
+    WHERE p.channel_code = ?
+  `).all(channelId, oldCode);
+  const drop = db.prepare('DELETE FROM user_channel_prefs WHERE user_id = ? AND channel_code = ?');
+  for (const row of saved) {
+    if (row.is_admin || (row.member && (yield allows(row.user_id, channel)))) continue;
+    yield drop.run(row.user_id, oldCode);
+  }
+}
 
 // Saving a new code and picking one are steps (db/transactionSteps.js), so
 // PostgreSQL can do both inside the change that asks for them.
@@ -16,6 +38,7 @@ function* codeRotationSteps(db, channelId, oldCode, newCode) {
   `).run(newCode, channelId, oldCode);
   if (result.changes !== 1) throw new Error('Channel code changed before rotation completed');
   yield db.prepare('UPDATE channels SET afk_sub_code = ? WHERE afk_sub_code = ?').run(newCode, oldCode);
+  yield* dropLostPrefs(db, channelId, oldCode);
   yield db.prepare(`
     UPDATE user_channel_prefs
     SET channel_code = ?, updated_at = ${now}

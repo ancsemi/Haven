@@ -54,10 +54,44 @@ function closedChannel(db, channelId, { gated = false } = {}) {
   }
 }
 
+// Tells `rooms` about something that also names another channel (`other`, a
+// channels row with id, is_dm and role_gate). A code lets anyone join a
+// channel with a hidden one, so only people who can open the other channel
+// get the event as it is; everyone else gets it without the `naming` fields.
+function emitNaming(ctx, rooms, event, payload, other, naming) {
+  const { io } = ctx;
+  const list = [].concat(rooms);
+  const may = new Map();
+  const full = new Set();
+  for (const room of list) {
+    for (const id of io.sockets.adapter.rooms.get(room) || []) {
+      const s = io.sockets.sockets.get(id);
+      if (!s || !s.user || full.has(id)) continue;
+      const user = { id: s.user.id, isAdmin: !!s.user.isAdmin };
+      const key = `${user.id}:${user.isAdmin}`;
+      if (!may.has(key)) {
+        let ok = false;
+        try { ok = !!reachable(ctx, user, other); } catch (err) {
+          console.warn('[channel-access] check failed, leaving the other channel out:', err.message);
+        }
+        may.set(key, ok);
+      }
+      if (may.get(key)) full.add(id);
+    }
+  }
+  const bare = { ...payload };
+  for (const field of naming) delete bare[field];
+  let rest = io;
+  for (const room of list) rest = rest.to(room);
+  if (full.size) rest = rest.except([...full]);
+  rest.emit(event, bare);
+  for (const id of full) io.sockets.sockets.get(id)?.emit(event, payload);
+}
+
 // The same question as steps (db/transactionSteps.js), for a server channel
 // the caller has already read. DMs are the caller's to rule out.
 function* canReach(tx, user, perms, room) {
   return user.isAdmin || (!!(yield messageChannelMember(tx, room.id, user.id)) && (yield perms.roleGateAllows(user.id, room)));
 }
 
-module.exports = { canReach, reachableChannel, reachableChannelByCode, closedChannel };
+module.exports = { canReach, reachableChannel, reachableChannelByCode, closedChannel, emitNaming };

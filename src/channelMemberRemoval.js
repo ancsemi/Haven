@@ -44,7 +44,6 @@ function showMemberRemoval(ctx, channel, subs, targetUserId, { quiet = false, re
   const { io, state, getEnrichedChannels, emitOnlineUsers, refreshLists } = ctx;
   // Out of the call too, before the code rotates.
   ctx.liveAccess?.cutOff(targetUserId, [channel.code, ...subs.map(s => s.code)], reason);
-  refreshLists?.(targetUserId);
   const targetSockets = [...io.sockets.sockets.values()].filter(s => s.user && s.user.id === targetUserId);
   for (const ts of targetSockets) {
     if (ts.currentChannel === channel.code || subs.some(sub => sub.code === ts.currentChannel)) ts.currentChannel = null;
@@ -53,6 +52,8 @@ function showMemberRemoval(ctx, channel, subs, targetUserId, { quiet = false, re
     if (!refreshLists) ts.emit('channels-list', getEnrichedChannels(targetUserId, ts.user.isAdmin, (room) => ts.join(room)));
     if (toast) ts.emit('toast', { message: `You were removed from #${channel.name}`, type: 'warning' });
   }
+  // After the rooms are left: an admin's list takes them back into the channel.
+  refreshLists?.(targetUserId);
   const channelRoom = state?.channelUsers.get(channel.code);
   if (channelRoom) {
     channelRoom.delete(targetUserId);

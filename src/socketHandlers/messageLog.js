@@ -18,6 +18,7 @@
 //   set-message-log-preserved { id, preserved } -> { ok }
 //     Anyone who can see the entry preserves it; only the admin takes it off.
 //   wipe-member-message-logs { userId } -> { ok, removed }, admin only.
+//   delete-message-log-entry { id } -> { ok }, admin only, preserved or not.
 //   get-my-preserved-count -> { count }, for the notices on deleting.
 
 const store = require('../messageLogStore');
@@ -85,6 +86,34 @@ module.exports = function register(socket, ctx) {
     done({ ok: true });
   });
 
+  // Files whose entries went are removed now, unless something else still
+  // keeps them: a live message, or another entry.
+  const purgeReleased = async (released) => {
+    const storage = require('../storage');
+    const deleted = db.prepare("SELECT 1 FROM media_objects WHERE rel_path = ? AND state = 'deleted'");
+    for (const rel of store.unlisted(db, released)) {
+      if (!deleted.get(rel)) continue;
+      try { await storage.purge(rel); } catch (err) { console.warn('[message-log] could not remove a file:', err.message); }
+    }
+  };
+
+  socket.on('delete-message-log-entry', async (data, callback) => {
+    const done = reply(callback);
+    if (!socket.user?.isAdmin) return done({ error: 'Only the admin can delete saved messages' });
+    let gone;
+    try {
+      gone = store.removeEntry(db, parseInt(data?.id, 10));
+    } catch (err) {
+      console.error('delete-message-log-entry error:', err);
+      return done({ error: 'Failed to delete' });
+    }
+    if (!gone) return done({ error: 'That entry is gone' });
+    await purgeReleased(gone.released);
+    logAudit({ actor: socket.user, action: 'message_log_delete', target_type: 'user',
+      target_id: gone.row.author_id ?? null, target_name: gone.row.author_username, details: { messageId: gone.row.message_id } });
+    done({ ok: true });
+  });
+
   socket.on('wipe-member-message-logs', async (data, callback) => {
     const done = reply(callback);
     if (!socket.user?.isAdmin) return done({ error: 'Only the admin can wipe saved messages' });
@@ -98,14 +127,7 @@ module.exports = function register(socket, ctx) {
       console.error('wipe-member-message-logs error:', err);
       return done({ error: 'Failed to wipe' });
     }
-    // Their files go now, unless something else still keeps them: a live
-    // message, or another member's entry.
-    const storage = require('../storage');
-    const deleted = db.prepare("SELECT 1 FROM media_objects WHERE rel_path = ? AND state = 'deleted'");
-    for (const rel of store.unlisted(db, result.released)) {
-      if (!deleted.get(rel)) continue;
-      try { await storage.purge(rel); } catch (err) { console.warn('[message-log] wipe could not remove a file:', err.message); }
-    }
+    await purgeReleased(result.released);
     logAudit({ actor: socket.user, action: 'message_log_wipe', target_type: 'user', target_id: userId, target_name: username,
       details: { userId, username, removed: result.removed } });
     done({ ok: true, removed: result.removed });

@@ -6,7 +6,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 
 ---
 
-## [4.34.0] - Unreleased
+## [4.35.0] - Unreleased
+
+### Added
+- Sign in with your browser: Haven Desktop's sign-in page has a button that opens your server in your own browser, where your password manager works. You confirm there, and type the 6 digit code it shows into the app. Your encrypted DMs unlock in the app too, and the server never sees the key. Your other devices are told about the new sign-in, the audit log records it, and the admin account confirms its password first. With Haven Desktop 1.10 and older, use the Copy link button there. Admins can turn it off in Settings > Admin > Security.
+- "Delete forever" on an entry in the Message Logs, for when a member asks for something to be removed for good. It takes the saved message, its earlier versions and its files, preserved or not. Only the admin has it, and the audit log records it (asked for by MutantRabbit767).
+
+### Changed
+- People with the Manage Server permission can remove an entry from the Shippy Container leaderboard. Only the admin account could.
+- More of Haven is in Brazilian Portuguese: the Accessibility and Lite Mode settings (thanks jepharaujo, #6049, #6050).
+- More of Haven works in the PostgreSQL preview, which is still for testing only: forum lists and co-hosts, Channel Functions, pins and reactions, calendars and badges (thanks envention-steve and Slyke, #6043, #6044, #6045, #6046).
+
+### Fixed
+- A self-destructing message now always goes when its time is up. Now and then it could stay up to 30 seconds longer.
+- Signing in with a password on a server reached over plain http no longer stops at "connection error".
+- Opening the Activity screen of the phone app on a server with many channels no longer shows "Slow down: too many requests" or drops the message you send right after (reported by Malevolent_Q).
+- Voice relay: people on the same network as the server can be given its local address (Settings > Admin > Large Server Setup > Local address). Needed when Haven runs in Docker, which hides that address, and the router can't loop calls back. The relay also no longer picks a container or virtual machine network over the real one by itself (#6048).
+
+## [4.34.0] - 2026-12-30
 
 ### Added
 - Co-hosted forum posts (#6042). In a post's Edit window its author can pick up to 10 members of the channel as co-hosts, who can then change the text, title and tags. The open topic shows when it was last edited and by whom, and a co-host's name appears on the post once they have edited it. Closing, deleting and the NSFW mark stay with the author and the moderators, a co-host can step down from the post's right-click menu, and two people editing at once are told instead of one overwriting the other.
@@ -16,15 +33,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Profile theme has a "Use avatar colors" button: it takes your avatar's two main colors for the fade. The theme itself is a clear choice between No theme and Two colors.
 
 ### Changed
-- People with the Manage Server permission can remove an entry from the Shippy Container leaderboard. Only the admin account could.
 - In Settings, clicking the open page's name in the sidebar folds its list of sections away, and clicking it again brings the list back. An arrow beside the name shows which way it is.
 - A forum topic that a moderator closed stays closed: its author can no longer reopen it. Authors still close and reopen their own topics as before.
 - Someone in a timeout cannot vote in polls until it ends, the same as posting and reacting.
 - A display name can no longer be the same as another member's login name, even when that member goes by a different display name.
-- More of Haven is in Brazilian Portuguese: the emoji Favorites tab, the Create Channel options, and the Accessibility and Lite Mode settings (thanks jepharaujo, #6025, #6026, #6049, #6050).
-- More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, forum lists and co-hosts, channel management, Channel Functions, pins and reactions, calendars, badges, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041, #6043, #6044, #6045, #6046).
+- More of Haven is in Brazilian Portuguese: the emoji Favorites tab and the Create Channel options (thanks jepharaujo, #6025, #6026).
+- More of Haven works in the PostgreSQL preview, which is still for testing only: posting in forums, channel management, polls, profiles and channel settings (thanks envention-steve and Slyke, #6031, #6032, #6035, #6039, #6040, #6041).
 
 ### Fixed
+- Security fixes. Everyone running a Haven server should update to this version.
+- Joining a channel, or being invited to one, no longer adds you to its sub-channels whose join code is hidden. People are added to those by name, as with private ones.
+- Shippy Container and the other games no longer freeze for a moment when the chat is busy. A game window now runs apart from the chat page (over HTTPS).
+- With Haven Desktop 1.11.0, messages arriving in the chat you have open no longer show as unread until you click in it.
 - With "Open DMs in fullscreen" on, someone starting a DM with you no longer takes you out of the channel you are in.
 - A floating DM loses its unread badge when you come back and read it.
 - A phone no longer marks a new message read just because the chat scrolled by itself.
@@ -33,7 +53,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Deleting your own account disconnects your other devices right away as well.
 - Settings > Desktop App shows Hide Menu Bar and Minimize to Tray as they are now when they were changed from the app's own menus.
 - Reloading Haven a few times in a row, or opening it in several tabs at once, no longer leaves the last page without the server's settings.
-- Voice relay: people on the same network as the server can be given its local address (Settings > Admin > Large Server Setup > Local address). Needed when Haven runs in Docker, which hides that address, and the router can't loop calls back. The relay also no longer picks a container or virtual machine network over the real one by itself (#6048).
 - In Settings, a page picked during a search keeps its list of sections after the search is cleared.
 - The Amni-Scient and Braid themes, light and dark, no longer change the spacing of the channel list. Channel rows, sub-channels, headings and voice members keep the size Haven or the active layout gives them, and the theme colors stay the same.
 - The Christmas theme (2.2) is easier to read. Channel names stay clear of the fireplace, the read-only and typing notices stand out, and mentions, thread links and your own reactions use the theme's gold and red. On a phone the fireplace sits above the bottom bar. The walls show snowflakes instead of plaid, and the snow ledges run without seams.

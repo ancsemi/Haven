@@ -190,7 +190,8 @@ onBothServers('joining through an invite link', async (t, server) => {
   const chess = await room('Chess', 'c0052003', { parent_channel_id: games.id });
   const cabal = await room('Cabal', 'c0052004', { parent_channel_id: games.id, is_private: 1 });
   const vault = await room('Vault', 'c0052005', { is_private: 1 }), hidden = await room('Hidden', 'c0052006', { code_visibility: 'private' });
-  const all = { Lounge: lounge, Games: games, Chess: chess, Cabal: cabal, Vault: vault, Hidden: hidden };
+  const cellar = await room('Cellar', 'c0052007', { parent_channel_id: games.id, code_visibility: 'private' });
+  const all = { Lounge: lounge, Games: games, Chess: chess, Cabal: cabal, Cellar: cellar, Vault: vault, Hidden: hidden };
   const player = await role('Player', [], { scope: 'channel' });
   await db.prepare('UPDATE channels SET default_role_id = ? WHERE id = ?').run(player, chess.id);
   const link = (code, fields = {}) => add('invite_codes', { code, created_by: maker.id, channels: '', ...fields });
@@ -258,6 +259,11 @@ onBothServers('joining through an invite link', async (t, server) => {
     const second = await newcomer('Gus');
     assert.equal(await emit(second.client, 'join-channel', 'error-msg', { code: 'ab12cd34' }), 'Server code accepted: joined 1 channel');
     assert.deepEqual(await inside(second.person), ['Lounge']);
+    // A link from before 4.4.2 has no list of its own and follows the same setting.
+    await link('old-link');
+    const third = await newcomer('Hal');
+    assert.equal((await use(third.client, 'old-link')).message, 'Invite accepted: joined 1 channel');
+    assert.deepEqual(await inside(third.person), ['Lounge']);
   });
 });
 

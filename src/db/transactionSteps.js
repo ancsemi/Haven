@@ -33,13 +33,19 @@ function transactionSteps(db, work, { readOnly = false } = {}) {
 
 // PostgreSQL may end a transaction that deadlocked, or that read what another
 // one changed. Run it again; deliver socket effects only after this resolves.
+// The competing one can still be saving when this one is turned away, and
+// would turn it away again, so each retry waits a little longer.
+const RETRIES = 6;
+const retryDelay = attempt => new Promise(resolve => setTimeout(resolve, (5 + Math.random() * 10) * 2 ** attempt));
+
 async function retrying(run) {
   for (let attempt = 0; ; attempt++) {
     try {
       return await run();
     } catch (err) {
-      if (attempt >= 3 || (err.code !== '40001' && err.code !== '40P01')) throw err;
+      if (attempt >= RETRIES || (err.code !== '40001' && err.code !== '40P01')) throw err;
     }
+    await retryDelay(attempt);
   }
 }
 

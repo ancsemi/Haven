@@ -445,6 +445,7 @@ function initDatabase() {
   insertSetting.run('allow_self_purge', 'false');         // (#5686) members may delete every message they wrote, in one go
   insertSetting.run('session_duration_days', '0');       // login token lifetime in days; 0 = never expire (default for new installs, #5391). Existing installs that were seeded with '7' keep that value until the admin changes it.
   insertSetting.run('idle_signout_hours', '0');          // sign in again after this many hours away from the server; 0 = off
+  insertSetting.run('browser_sign_in', 'true');          // sign in to Haven Desktop through the browser (src/routes/browserSignIn.js)
   insertSetting.run('published_themes', '[]');          // JSON array of *.theme.css filenames shown in the theme picker
   insertSetting.run('admin_password_reset_enabled', 'false'); // admin can reset user passwords (#5300), opt-in, defaults off
   insertSetting.run('guests_enabled', 'false');          // (#5381) allow Join-as-Guest on the login page
@@ -964,6 +965,8 @@ function initDatabase() {
       allowed INTEGER NOT NULL DEFAULT 1
     )
   `);
+  // Who set it on the role form; empty for one set on the Permissions tab.
+  addColumn('user_role_perms', 'set_by', 'INTEGER DEFAULT NULL');
 
   // ── Migration: push notification subscriptions ──────────
   db.exec(`

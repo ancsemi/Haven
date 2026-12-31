@@ -152,7 +152,7 @@ module.exports = function register(socket, ctx) {
       'login_show_icon', 'login_show_banner', 'login_message', 'login_css', // (#5819) the login page's look
       'role_icon_sidebar', 'role_icon_chat', 'role_icon_after_name',
       'auto_backup_enabled', 'auto_backup_interval_hours', 'auto_backup_retention', 'auto_backup_sections',
-      'session_duration_days', 'idle_signout_hours', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
+      'session_duration_days', 'idle_signout_hours', 'browser_sign_in', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
       'default_join_channels', 'registration_token_enabled', 'invites_bypass_registration_token', // (#5344, #5345), registration_token has its own generate/clear handlers
       'admin_password_reset_enabled', // (#5300) admin password reset feature gate
       'guests_enabled', 'guest_channels', // (#5381) Join-as-Guest toggle + per-channel whitelist (CSV of channel ids)
@@ -469,7 +469,7 @@ module.exports = function register(socket, ctx) {
     if (key === 'automod_ai_enabled') {
       if (!['true', 'false'].includes(value)) return;
     }
-    if (key === 'guests_enabled' || key === 'guests_allow_voice') {
+    if (key === 'guests_enabled' || key === 'guests_allow_voice' || key === 'browser_sign_in') {
       if (!['true', 'false'].includes(value)) return;
     }
     if (key === 'guest_channels') {

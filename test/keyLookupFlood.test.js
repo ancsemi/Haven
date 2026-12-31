@@ -110,6 +110,16 @@ test('a page that opens gets its server settings after a burst of other requests
   assert.strictEqual(answered, 35, 'limited all the same');
 });
 
+test('the phone app asking for threads in every channel leaves room to send', async () => {
+  const u = await register('manychannels');
+  const s = await connect(u.token);
+  const slow = [];
+  s.on('error-msg', (m) => { if (/Slow down/.test(m)) slow.push(m); });
+  for (let i = 0; i < 100; i++) s.emit('get-channel-threads', { code: 'abcdef12' });
+  assert.strictEqual(await burst(s, 40, 'ping-check', undefined, 'pong-check'), 40);
+  assert.deepStrictEqual(slow, []);
+});
+
 test('a request dropped over the limit is answered rate_limited when it waits on an ack', async () => {
   const u = await register('ackwaiter');
   const s = await connect(u.token);
