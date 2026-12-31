@@ -62,8 +62,9 @@ const ferryReactions = require('../ferryReactions');
 
 const registerChannels   = require('./channels');
 const registerChannelLayout = require('./channelLayout');
-const registerChannelPresence = require('./channelPresence');
 const registerMessages   = require('./messages');
+const registerChannelPresence = require('./channelPresence');
+const { mentionableMembers } = registerChannelPresence;
 const registerVoice      = require('./voice');
 const registerVoiceRelay = require('./voiceRelay');
 const { createVoiceRelay } = require('../voiceRelay');
@@ -111,7 +112,7 @@ const registerMessageStats = require('./messageStats');
 const { createMessageLog } = require('../messageLog');
 const { createAuditEvents } = require('../auditEvents');
 const createLiveAccess = require('./liveAccess');
-const { createMemberView, mentionableMembers } = require('../memberView');
+const { createMemberView } = require('../memberView');
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
 
 // Some failures would repeat on every timer tick, connection or message.
@@ -2849,9 +2850,9 @@ function setupSocketHandlers(io, db, opts = {}) {
 
     // ── Register domain modules ───────────────────────────
     registerChannels(socket, ctx);
-    registerChannelPresence(socket, ctx);
     registerChannelLayout(socket, ctx);
     registerMessages(socket, ctx);
+    registerChannelPresence(socket, ctx);
     registerVoice(socket, ctx);
     registerVoiceRelay(socket, ctx);
     registerMusic(socket, ctx);

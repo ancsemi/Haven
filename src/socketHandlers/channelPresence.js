@@ -19,7 +19,7 @@ const path = require('node:path');
 const { roomCode } = require('../db/channelSettings');
 const { deliverSteps, transactionSteps, inOrder } = require('../db/transactionSteps');
 const { parseStatus, updateStatus } = require('./profileStatus');
-const { viewsChannelMembers, mentionableMembers } = require('../memberView');
+const { seesChannelMembers } = require('../memberView');
 const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS } = require('./settingEffects');
 const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
 const { listSessions } = require('../socketSessions');
@@ -57,6 +57,20 @@ const gifSearchAvailable = rows => rows.some(r => GIF_KEYS.includes(r.key) && !!
   || !!(process.env.GIPHY_API_KEY || process.env.KLIPY_API_KEY || process.env.TENOR_API_KEY);
 
 // The SQLite side of ctx.presence: the in-memory lists in index.js.
+/** A channel's members for @mention autocomplete and the member list. A ban
+ *  leaves channel_members alone on purpose, so an unban puts the person back
+ *  in exactly the channels they were in; banned accounts are left out here. */
+function mentionableMembers(db, channelId) {
+  return db.prepare(`
+    SELECT u.id, COALESCE(u.display_name, u.username) AS username, u.username AS "loginName",
+           CASE WHEN u.birthday_hidden = 0 THEN substr(u.birthday, 6) END AS birthday FROM users u
+    JOIN channel_members cm ON u.id = cm.user_id
+    LEFT JOIN bans b ON b.user_id = u.id
+    WHERE cm.channel_id = ? AND b.user_id IS NULL
+    ORDER BY COALESCE(u.display_name, u.username)
+  `).all(channelId);
+}
+
 function sqlitePresence(ctx) {
   const { db, state: { channelUsers }, emitOnlineUsers, emitDmPresence, resetPresenceSync,
     getEnrichedChannels, getEnrichedChannelsAsync } = ctx;
@@ -188,7 +202,7 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
       const members = yield mentionableMembers(tx, channel.id);
       // SQLite remembers the member list switch (src/memberView.js).
       const sees = channel.is_dm || (pg
-        ? yield* viewsChannelMembers(tx, permissionsIn(tx), user, channel.id)
+        ? yield* seesChannelMembers(tx, permissionsIn(tx), user, channel.id)
         : ctx.memberView.canViewChannelMembers(user, channel.id));
       return () => socket.emit('channel-members', { channelCode: code, members: sees ? members : members.filter(m => m.id === user.id) });
     }, failed('get-channel-members', 'Could not load the member list'), readSteps);
@@ -283,3 +297,4 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
 module.exports = register;
 module.exports.GIF_KEYS = GIF_KEYS;
 module.exports.gifSearchAvailable = gifSearchAvailable;
+module.exports.mentionableMembers = mentionableMembers;
