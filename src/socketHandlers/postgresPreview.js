@@ -31,6 +31,7 @@ const registerForumUnread = require('./forumUnread');
 const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const registerReadMarkers = require('./readMarkers');
+const registerTags = require('./tags');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
@@ -63,6 +64,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   const channelSettings = {
     io, db, logAudit, broadcastChannelLists, roomAudience, postingChecks: posting.postingChecks, roomChanges: new Map(),
   };
+  const tagChanges = new Map();
   const forumVotes = { io, db, broadcastChannelLists, voteChanges: new Map() };
   const calendar = { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks, calendarChanges: new Map() };
   const polls = { io, db, channelMembers, postingChecks: posting.postingChecks, pollChanges: new Map() };
@@ -145,6 +147,17 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
   }, 60000);
   expiryTimer.unref();
 
+  // The picker and tag writes each have their own per-account budget on
+  // top of the shared event limit, as in the SQLite socket handler.
+  function tagFlood(userId, bucket) {
+    const key = userId + ':' + bucket;
+    const now = Date.now();
+    const recent = (floods.get(key) || []).filter(at => now - at < 10000);
+    if (recent.length >= 20) return true;
+    recent.push(now);
+    floods.set(key, recent);
+    return false;
+  }
   const floods = new Map();
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
   const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
@@ -412,6 +425,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false } = {}) {
     registerForumTopics(socket, { io, db, logAudit, roomAudience, postingChecks: posting.postingChecks }, on);
     registerTopicCohosts(socket, { io, db, roomAudience }, on);
     registerPolls(socket, polls, on);
+    registerTags(socket, {
+      io, db, logAudit, roomAudience, tagChanges, floodCheck: bucket => tagFlood(socket.user.id, bucket),
+    }, on);
     registerReadMarkers(socket, { io, db }, on);
     registerCalendar(socket, calendar, on);
     registerBootstrapReads(socket, on);
