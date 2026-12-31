@@ -76,14 +76,17 @@ function* opensProfile(db, permissions, user, targetId, hiding = null) {
   return false;
 }
 
-/** May this person see who is in this channel? The same question as
- *  canViewChannelMembers below, as steps for either backend. Fails closed. */
-function* seesChannelMembers(db, permissions, user, channelId) {
+/** May this person see who is in this channel? The admin and staff may,
+ *  and with the switch on, others only where they hold View Channel
+ *  Members. Fails closed. Steps for either backend; `hiding` as above. */
+function* seesChannelMembers(db, permissions, user, channelId, hiding = null) {
   if (!user) return false;
   try {
-    if ((yield db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING))?.value !== 'true' || user.isAdmin) return true;
-    for (const permission of [['view_channel_members', channelId], ...STAFF_PERMS.map(p => [p])]) {
-      if (yield permissions.userHasPermission(user.id, ...permission)) return true;
+    const on = hiding ?? ((yield db.prepare('SELECT value FROM server_settings WHERE key = ?').get(SETTING))?.value === 'true');
+    if (!on || user.isAdmin) return true;
+    if (yield permissions.userHasPermission(user.id, 'view_channel_members', channelId)) return true;
+    for (const permission of STAFF_PERMS) {
+      if (yield permissions.userHasPermission(user.id, permission)) return true;
     }
   } catch (err) {
     console.warn('[members] could not check who may see the member list, hiding it:', err.message);
