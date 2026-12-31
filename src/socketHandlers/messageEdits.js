@@ -48,8 +48,9 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const { io, db } = ctx;
   const pg = db.kind === 'postgres';
   const permissionsFor = tx => (pg ? createPermissions(tx) : ctx);
-  // The message log is SQLite's alone for now.
-  const log = pg ? null : ctx.messageLog;
+  // What edits and deletes leave in the message log (src/messageLog.js):
+  // kept in the same transaction, told to bots once it is saved.
+  const log = ctx.messageLog;
   const checks = ctx.postingChecks(socket);
   const tell = text => socket.emit('error-msg', text);
   const refuse = text => () => tell(text);
@@ -173,15 +174,16 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       if (editNeedsOriginalImage(content) && !message.original_name) return refuse('Cannot change a text message into an image');
       if (ephemeral) return () => botComponents.changeEphemeral(io, ephemeral, { content });
 
-      const logged = log?.captureEdit(channel.id, message.id);
+      const logged = log ? yield* log.captureEditSteps(tx, channel.id, message.id) : null;
       const updated = yield updateMessageContent(tx, message.id, content);
+      if (log) yield* log.keepEditSteps(tx, logged, content);
       if (forumTopic) yield setEditor(tx, message.id, user.id);
       if (cohost) yield creditCohost(tx, message.id, user.id);
       const author = cohost ? yield messageAuthor(tx, message.user_id) : null;
       const news = cohost ? yield* cohostNews(ctx, tx, channel, message) : null;
       const to = yield* audience(tx, channel);
       return async () => {
-        log?.edited(logged, content, cohost ? actingPerson() : null);
+        log?.tellEdited(logged, content, cohost ? actingPerson() : null);
         const audited = cohost && audit({ action: 'topic_edit', target_type: 'message', target_id: message.id,
           target_name: author?.name || null, details: { channel: channel.name } });
         // SQLite must not wait here: everything goes out in this turn.
@@ -287,13 +289,14 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
 
       const files = filesOf(channel, message, data.attachments);
       const replies = yield* repliesUnder(tx, [message.id]);
-      const logged = log?.capture(channel.id, [message.id]);
+      const logged = log ? yield* log.captureSteps(tx, channel.id, [message.id]) : null;
       yield* removeRows(tx, [message.id]);
+      if (log) yield* log.keepDeletedSteps(tx, logged, actingPerson(), 'moderator');
       // Looked up for the audit entry.
       const author = !own && !channel.is_dm ? yield messageAuthor(tx, message.user_id) : null;
       const to = yield* audience(tx, channel);
       return async () => {
-        log?.deleted(logged, actingPerson(), 'moderator');
+        log?.tellDeleted(logged, actingPerson(), 'moderator');
         // Deleted before its timer ran out: the self-destruct timer may have
         // been waiting for this one, so let it move on to the next, or sleep.
         if (message.destruct_at) selfDestruct.forget(message.destruct_at);
@@ -360,8 +363,9 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
 
       const deletedIds = deletable.map(row => row.id);
       const replies = yield* repliesUnder(tx, deletedIds);
-      const logged = log?.capture(channel.id, deletedIds);
+      const logged = log ? yield* log.captureSteps(tx, channel.id, deletedIds) : null;
       yield* removeRows(tx, deletedIds);
+      if (log) yield* log.keepDeletedSteps(tx, logged, actingPerson(), 'bulk');
       const others = channel.is_dm ? [] : deletable.filter(row => row.user_id !== socket.user.id);
       const authorIds = [...new Set(others.map(row => row.user_id))];
       const authors = authorIds.length
@@ -370,7 +374,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       const to = yield* audience(tx, channel);
       return async () => {
         dropGone();
-        log?.deleted(logged, actingPerson(), 'bulk');
+        log?.tellDeleted(logged, actingPerson(), 'bulk');
         const audited = others.length && audit({ action: 'messages_bulk_delete', target_type: 'channel', target_id: channel.id,
           target_name: channel.name, details: { count: others.length, authors, messageIds: others.map(row => row.id).slice(0, 100) } });
         if (pg) await audited;
@@ -432,12 +436,13 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
           const part = ids.slice(i, i + CHUNK);
           replies.push(...(yield tx.prepare(`SELECT user_id, content FROM messages WHERE thread_id IN (${marks(part)}) AND user_id != ?`).all(...part, user.id)));
         }
-        const logged = log?.capture(null, ids);
+        const logged = log ? yield* log.captureSteps(tx, null, ids) : null;
         for (let i = 0; i < ids.length; i += CHUNK) {
           const part = ids.slice(i, i + CHUNK);
           yield tx.prepare(`DELETE FROM pinned_messages WHERE message_id IN (${marks(part)})`).run(...part);
           yield tx.prepare(`DELETE FROM messages WHERE id IN (${marks(part)})`).run(...part);
         }
+        if (log) yield* log.keepDeletedSteps(tx, logged, actingPerson(), 'purge');
         // One event per channel rather than one per message: years of
         // history would otherwise send thousands of events to every open
         // app. The app drops this author's rows and reloads.
@@ -449,7 +454,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       });
       const { rows, kept } = done;
       if (!rows.length) return cb({ success: true, deleted: 0, kept });
-      log?.deleted(done.logged, actingPerson(), 'purge');
+      log?.tellDeleted(done.logged, actingPerson(), 'purge');
       await release(done.replies, rows.map(row => [filesOf({ is_dm: row.is_dm }, row, null), user.id]));
       for (const row of rows) if (row.destruct_at) selfDestruct.forget(row.destruct_at);
       for (const [code, to] of done.told) emitRoom(io, code, to, 'messages-purged', { channelCode: code, userId: user.id });

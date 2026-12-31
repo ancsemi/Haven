@@ -48,6 +48,8 @@ const registerMessageThreads = require('./messageThreads');
 const registerMessageMoves = require('./messageMoves');
 const registerMessageTags = require('./messageTags');
 const registerMessageEdits = require('./messageEdits');
+const registerMessageLog = require('./messageLog');
+const { createMessageLog } = require('../messageLog');
 const { startBurnSweep } = require('../burnAfterRead');
 const { createSettingEffects } = require('./settingEffects');
 const writeAudit = require('../db/postgres/audit');
@@ -79,6 +81,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   // webhook replies included (routes/webhookMessages.js).
   const threadChanges = new Map();
   const inThreadOrder = (parentId, change) => inOrder(threadChanges, parentId, change);
+  // Deleted and edited messages kept for moderators. Bot accounts, which
+  // follow the changes on SQLite, are not on this server yet.
+  const messageLog = createMessageLog({ db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows });
   const lists = createChannelLists({
     db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
@@ -407,7 +412,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     registerMessageMoves(socket, { io, db, channelMembers, logAudit }, on);
     registerMessageTags(socket, { io, db, channelMembers, floodCheck: bucket => tagFlood(socket.user.id, bucket) }, on);
     registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges }, on);
-    registerMessageEdits(socket, { io, db, logAudit, roomAudience, messageChanges, postingChecks: posting.postingChecks }, on);
+    registerMessageEdits(socket, { io, db, logAudit, roomAudience, messageChanges, messageLog, postingChecks: posting.postingChecks }, on);
+    registerMessageLog(socket, { db, logAudit, messageLog }, on);
     on('request-voice-users', async data => {
       const ch = await accessible(socket, data?.code);
       socket.emit('voice-users', { channelCode: ch.code, users: [] });
