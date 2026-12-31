@@ -104,7 +104,7 @@ function preconditionFailed(req, res) {
   const match = req.headers['if-match'];
   if (match) {
     const etag = res.getHeader('ETag');
-    return !etag || (match !== '*' && match.split(/ *, */).every(m => m !== etag && m !== 'W/' + etag && 'W/' + m !== etag));
+    return !etag || (match !== '*' && match.split(',').map(m => m.trim()).every(m => m !== etag && m !== 'W/' + etag && 'W/' + m !== etag));
   }
   const since = parseHttpDate(req.headers['if-unmodified-since']);
   if (!isNaN(since)) {

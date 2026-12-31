@@ -17,6 +17,7 @@
 
 const { nameRefusal } = require('./blockedNames');
 const createPermissions = require('./socketHandlers/permissions');
+const { closedChannel } = require('./socketHandlers/channelAccess');
 
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
 
@@ -62,8 +63,27 @@ function access(db, actor, botId, userHasPermission) {
     if (bot.is_admin) return null;
     const { getUserEffectiveLevel } = createPermissions(db);
     if (getUserEffectiveLevel(bot.id) > getUserEffectiveLevel(actor.id)) return null;
+    // A role held in one channel counts there.
+    const rooms = db.prepare('SELECT DISTINCT channel_id FROM user_roles WHERE user_id = ? AND channel_id IS NOT NULL').all(bot.id);
+    if (rooms.some(r => getUserEffectiveLevel(bot.id, r.channel_id) > getUserEffectiveLevel(actor.id, r.channel_id))) return null;
   }
   return { bot, full };
+}
+
+// A new token opens every channel the bot is in, so nobody gets one that
+// reads an invite-only or role-gated channel they cannot open. Whoever made
+// the bot is the exception: they had its token from the start, and have to be
+// able to replace one that leaked.
+function tokenOpensTooMuch(db, actor, bot) {
+  if (actor.isAdmin || bot.bot_created_by === actor.id) return false;
+  const { roleGateAllows } = createPermissions(db);
+  const rooms = db.prepare(`
+    SELECT c.id, c.role_gate, me.user_id AS mine FROM channel_members cm
+    JOIN channels c ON c.id = cm.channel_id
+    LEFT JOIN channel_members me ON me.channel_id = c.id AND me.user_id = ?
+    WHERE cm.user_id = ? AND c.is_dm = 0
+  `).all(actor.id, bot.id);
+  return rooms.some(r => closedChannel(db, r.id, { gated: true }) && !(r.mine && roleGateAllows(actor.id, r)));
 }
 
 function isCreatorOf(db, bot, userId) {
@@ -110,4 +130,4 @@ function messageCount(db, botId) {
   return db.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get(botId).n;
 }
 
-module.exports = { NO_PASSWORD, botIds, ensureTable, getBot, access, isBotCreator, checkName, messageCount, streamRefusal };
+module.exports = { NO_PASSWORD, botIds, ensureTable, getBot, access, tokenOpensTooMuch, isBotCreator, checkName, messageCount, streamRefusal };

@@ -32,12 +32,20 @@ const settings = { server_name: 'Test Haven', server_icon: '/uploads/icon.png', 
 for (const [key, value] of Object.entries(settings)) {
   db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)').run(key, value);
 }
+// Saved mutes are listed only for channels the person can open.
+const inChannel = db.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)');
+for (const [code, who] of [['shared', alice], ["new'; SELECT 1; --", alice], ['delayed', alice], ['postgres-only', alice], ['bob-only', bob]]) {
+  inChannel.run(db.prepare('INSERT INTO channels (name, code) VALUES (?, ?)').run(code, code).lastInsertRowid, who);
+}
 // Each backend pass starts from these rows. The SQLite pass leaves unmuted
 // rows behind, and the PostgreSQL fixture is copied from the SQLite tables.
 function seedChannelPrefs() {
   db.prepare('DELETE FROM user_channel_prefs').run();
   db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, ?)').run(alice, 'shared', 1);
   db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, ?)').run(bob, 'bob-only', 1);
+  // Left from a channel alice is no longer in, and from one that is gone.
+  db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, ?)').run(alice, 'bob-only', 1);
+  db.prepare('INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (?, ?, ?)').run(alice, 'no-such-channel', 1);
 }
 
 const intervals = [];
@@ -89,7 +97,7 @@ for (const backend of ['sqlite', 'postgres']) {
     skip: backend === 'postgres' && !process.env.HAVEN_TEST_POSTGRES_URL,
   }, async (t) => {
     seedChannelPrefs();
-    const fixture = backend === 'postgres' ? await createPostgresFixture(db, ['server_settings', 'user_channel_prefs']) : null;
+    const fixture = backend === 'postgres' ? await createPostgresFixture(db, ['server_settings', 'user_channel_prefs', 'users', 'channels', 'channel_members', 'user_roles']) : null;
     const driver = fixture ? fixture.db : sqliteAsync;
     if (fixture) await driver.prepare('CREATE UNIQUE INDEX channel_prefs_key ON user_channel_prefs (user_id, channel_code)').run();
     db.async = driver;

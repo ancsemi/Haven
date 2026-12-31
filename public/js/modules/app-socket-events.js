@@ -244,7 +244,7 @@ _listenFeatureEvents() {
     }
     // The "Message [User]" button and right-click → DM funnel through here:
     // the floating window, or the full view if Settings > Chat says so.
-    this._openDmPreferred?.(data.code);
+    this._dmOpenedByServer?.(data);
     // Scroll the DM channel into view in the sidebar
     const dmEl = document.querySelector(`.channel-item[data-code="${data.code}"]`);
     if (dmEl) dmEl.scrollIntoView({ behavior: this._scrollBehavior(), block: 'nearest' });
@@ -661,10 +661,12 @@ _listenMessageChanges() {
 
   // ── Messages received (destination channel) ──────
   this.socket.on('messages-received', (data) => {
-    if (data.channelCode === this.currentChannel) {
-      // Reload the channel to show the moved messages in correct order
-      this.socket.emit('join-channel', { code: this.currentChannel }, () => {});
-    }
+    if (data.channelCode !== this.currentChannel) return;
+    // They belong between the ones already here, by time, so the page is
+    // loaded again. Someone reading further up keeps their place, and Jump
+    // to latest does it for them.
+    if (this._isForumFeed?.() || this._feedAtEnd()) this._reloadChannelFromPresent();
+    else this._noMoreFuture = false;
   });
 
   // ── Pin / Unpin ──────────────────────────────────

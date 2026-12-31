@@ -10,7 +10,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title>Haven</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.34.7003">
+  <link rel="stylesheet" href="/css/style.css?v=4.35.7302">
   <script src="/js/theme-compat.js?v=4.24.18"></script>
   <script src="/js/theme-init.js?v=4.27.771"></script>
 </head>
@@ -3510,6 +3510,15 @@
           <small class="settings-hint" data-i18n="settings.admin.idle_signout_hint">A device that stays disconnected from this server for longer than this must sign in again, even if its login session has not run out. It protects a lost or stolen phone. Each device is counted on its own, and time the server is down counts as time away.</small>
 
 
+          <div class="select-row" style="margin-top:10px">
+            <span id="browser-sign-in-label" data-i18n="settings.admin.browser_sign_in">Sign in through the browser</span>
+            <div class="choice-group" role="radiogroup" aria-labelledby="browser-sign-in-label">
+              <button type="button" class="choice-opt" id="browser-sign-in-on" role="radio" aria-checked="false" data-i18n="settings.admin.browser_sign_in_on">Allowed</button>
+              <button type="button" class="choice-opt" id="browser-sign-in-off" role="radio" aria-checked="false" data-i18n="settings.admin.browser_sign_in_off">Off</button>
+            </div>
+          </div>
+          <small class="settings-hint" data-i18n="settings.admin.browser_sign_in_hint">Haven Desktop's sign-in page gets a button that opens this server in the member's browser, where their password manager works. They confirm there and type a 6 digit code into the app. Takes effect right away.</small>
+
           <!-- (#12) SSO / OIDC -->
           <small class="settings-group-label" style="margin-top:8px;display:block">🔑 <span data-i18n="settings.admin.oidc_group">Single sign-on (OIDC)</span></small>
           <small class="settings-hint" style="display:block" data-i18n-html="settings.admin.oidc_desc">Let members sign in with an account from your own identity provider (Authentik, Keycloak, Authelia, Auth0 and anything else that speaks OpenID Connect) instead of a Haven password. Fill in the issuer address and client ID here, then put the client secret in your .env file as OIDC_CLIENT_SECRET and restart. The secret is deliberately kept out of the database so your backups never carry it. Register this address with your provider as the redirect URI: <code>https://your-haven-address/api/auth/oidc/callback</code></small>
@@ -5383,12 +5392,12 @@
           </div>
         </div>
       </div>
+      <small class="settings-group-label" style="margin-top:12px;display:block" data-i18n="modals.schedule.pending">Waiting to send</small>
+      <div id="schedule-list" style="max-height:220px;overflow-y:auto"></div>
       <div class="modal-actions">
         <button class="btn-sm" id="schedule-cancel" data-i18n="modals.common.close">Close</button>
         <button class="btn-sm btn-accent" id="schedule-save" data-i18n="modals.schedule.schedule_btn">Schedule</button>
       </div>
-      <small class="settings-group-label" style="margin-top:12px;display:block" data-i18n="modals.schedule.pending">Waiting to send</small>
-      <div id="schedule-list" style="max-height:220px;overflow-y:auto"></div>
     </div>
   </div>
 
@@ -5867,7 +5876,7 @@
   </div>
   <script src="/js/theme.js?v=4.34.7002"></script>
   <script src="/js/theme-gallery.js?v=4.26.1"></script>
-  <script src="/js/notifications.js?v=4.33.7928"></script>
+  <script src="/js/notifications.js?v=4.34.7104"></script>
   <script src="/js/servers.js?v=4.32.9"></script>
   <script src="/js/video-stall.js?v=4.31.0"></script>
   <script src="/js/voice-relay.js?v=4.31.0"></script>
@@ -5882,7 +5891,7 @@
   <script src="/js/notify-preview.js?v=4.31.0"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
   <script src="/js/bot-parts.js?v=4.33.7920"></script>
-  <script type="module" src="/js/app.js?v=4.34.7101"></script>
+  <script type="module" src="/js/app.js?v=4.35.7300"></script>
   <script src="/js/plugin-loader.js?v=4.31.3"></script>
   <script src="/js/modules/stream-debug.js?v=4.21.0"></script>
   <script src="/js/password-eye.js?v=4.21.0"></script>

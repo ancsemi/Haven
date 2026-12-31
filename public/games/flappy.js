@@ -251,8 +251,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       api('POST', '', { game: 'flappy', round: played.round, flaps, ticks: sim.tick })
         .then(renderLeaderboard)
         .catch(err => { notSaved = true; console.warn('[flappy] score not saved:', err.message); });
-    } else if (sim.score > 0) {
-      notSaved = true;
+    } else {
+      notSaved = sim.score > 0;
+      requestLeaderboard();
     }
     fetchRound();
   }

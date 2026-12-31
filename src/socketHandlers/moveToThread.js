@@ -33,7 +33,7 @@
 //                        reloads instead, so no topic is bumped or lit up)
 
 const { utcStamp } = require('./helpers');
-const { reachableChannel, reachableChannelByCode } = require('./channelAccess');
+const { reachableChannel, reachableChannelByCode, emitNaming } = require('./channelAccess');
 const { getActiveMute, muteNotice } = require('../db/messagePosting');
 const { moveIntoThread } = require('../moveToThread');
 const { moveOutOfThread } = require('../moveOutOfThread');
@@ -107,7 +107,8 @@ module.exports = function register(socket, ctx) {
     forumUnread.forget(to.id);
 
     const tell = (code, event, payload) => io.to(`channel:${code}`).emit(event, payload);
-    tell(from.code, 'messages-moved', { channelCode: from.code, messageIds: result.selected, toChannel: to.code, toThread: rootId });
+    emitNaming(ctx, `channel:${from.code}`, 'messages-moved',
+      { channelCode: from.code, messageIds: result.selected, toChannel: to.code, toThread: rootId }, to, ['toChannel']);
     const threaded = {
       channelCode: to.code,
       fromChannel: from.code,
@@ -115,9 +116,9 @@ module.exports = function register(socket, ctx) {
       messageIds: result.moved,
       absorbedRoots: result.absorbedRoots,
     };
-    tell(to.code, 'messages-threaded', threaded);
+    emitNaming(ctx, `channel:${to.code}`, 'messages-threaded', threaded, from, ['fromChannel']);
     // Viewers of the source with a moved thread open, or a forum showing.
-    if (from.id !== to.id) tell(from.code, 'messages-threaded', threaded);
+    if (from.id !== to.id) emitNaming(ctx, `channel:${from.code}`, 'messages-threaded', threaded, to, ['channelCode']);
     tell(to.code, 'thread-updated', { channelCode: to.code, parentId: rootId, thread: threadSummary(rootId) });
 
     const brought = result.moved.length - result.selected.length;

@@ -9,7 +9,6 @@
   max-width: 95vw;
   height: min(85vh, 40rem);
   min-height: 22.5rem;
-  padding-bottom: 1.125rem;
 }
 .role-management-modal > .role-editor-layout {
   flex: 1 1 auto;

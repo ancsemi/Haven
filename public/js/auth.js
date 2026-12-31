@@ -13,7 +13,14 @@
   if (_pendingChannel) sessionStorage.setItem('haven_pending_channel', _pendingChannel);
   if (_pendingMessage) sessionStorage.setItem('haven_pending_message', _pendingMessage);
 
+  // A browser sign-in for an app waits in this tab until its owner is signed
+  // in here: go back to it instead of into Haven (browser-sign-in-approve.js).
+  const _forAnApp = (() => {
+    try { return Date.now() - JSON.parse(sessionStorage.getItem('haven_browser_sign_in') || '{}').at < 5 * 60 * 1000; } catch { return false; } // unreadable: nothing waits
+  })();
+
   function _buildAppUrl() {
+    if (_forAnApp) return '/browser-sign-in';
     const _appQuery = (() => {
       const parts = [];
       if (_pendingInvite) parts.push('invite=' + encodeURIComponent(_pendingInvite));
@@ -56,19 +63,33 @@
   // which is what the passphrase avoids), so it asks for the passphrase.
   async function enterApp(user, password) {
     if (user && user.e2ePassphrase) {
-      sessionStorage.removeItem('haven_e2e_wrap');
+      keepDmKey(null);
       showE2EPassStep(true, (wrapKey) => {
-        if (wrapKey) sessionStorage.setItem('haven_e2e_wrap', wrapKey);
+        keepDmKey(wrapKey, user);
         window.location.href = _appUrl;
       }, 'auth.e2e_pass.unlock_desc_own');
       return;
     }
-    sessionStorage.setItem('haven_e2e_wrap', await deriveE2EWrappingKey(password));
+    keepDmKey(await deriveE2EWrappingKey(password), user);
     window.location.href = _appUrl;
+  }
+
+  // The DM key for the app, with whose it is: a browser shared by two people
+  // must not hand one's key to the other (browser-sign-in-approve.js).
+  function keepDmKey(key, user) {
+    if (key) {
+      sessionStorage.setItem('haven_e2e_wrap', key);
+      sessionStorage.setItem('haven_e2e_wrap_for', String(user?.id));
+    } else {
+      sessionStorage.removeItem('haven_e2e_wrap');
+      sessionStorage.removeItem('haven_e2e_wrap_for');
+    }
   }
 
   // ── E2E wrapping key derivation (mirrors HavenE2E.deriveWrappingKey) ───
   async function deriveE2EWrappingKey(password) {
+    // Plain http away from localhost has no encryption, so no DMs to unlock.
+    if (!window.crypto?.subtle) return null;
     const enc = new TextEncoder();
     const raw = await crypto.subtle.importKey(
       'raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']
@@ -217,7 +238,7 @@
   // via data-i18n-html and re-created on every language change, so bind it by
   // delegation instead of a direct reference a re-render would orphan.
   document.addEventListener('click', (e) => {
-    if (e.target.closest?.('#login-tos-link')) {
+    if (e.target.closest?.('#login-tos-link, .tos-link')) {
       e.preventDefault();
       eulaModal.style.display = 'flex';
     }
@@ -341,6 +362,7 @@
     registerForm.style.display = target === 'register' ? 'flex' : 'none';
     if (ssoForm) ssoForm.style.display = target === 'sso' ? 'flex' : 'none';
     totpForm.style.display = 'none';
+    document.getElementById('browser-sign-in-form').style.display = 'none';
     document.getElementById('recover-form').style.display = 'none';
     // The age / ToS checkboxes are only for creating an account, so they show on
     // the register and SSO tabs and stay hidden on login (where the consent note
@@ -368,6 +390,11 @@
 
   function hideError() {
     errorEl.style.display = 'none';
+  }
+
+  window.HavenBrowserSignIn?.init({ showError, hideError, appUrl: () => _appUrl });
+  if (_forAnApp) {
+    document.getElementById('auth-for-an-app').hidden = false;
   }
 
   // ── Admin Recovery ────────────────────────────────────
@@ -965,8 +992,7 @@
         }
 
         // Derive E2E wrapping key from password
-        const e2eWrap = await deriveE2EWrappingKey(password);
-        sessionStorage.setItem('haven_e2e_wrap', e2eWrap);
+        keepDmKey(await deriveE2EWrappingKey(password), data.user);
 
         localStorage.setItem('haven_token', data.token);
         localStorage.setItem('haven_user', JSON.stringify(data.user));
@@ -1120,8 +1146,7 @@
       }
 
       // Derive E2E wrapping key from password (client-side only, never sent to server)
-      const e2eWrap = await deriveE2EWrappingKey(password);
-      sessionStorage.setItem('haven_e2e_wrap', e2eWrap);
+      keepDmKey(await deriveE2EWrappingKey(password), data.user);
 
       // The account exists by now, so a refused picture only leaves it
       // without one, and Edit Profile can still add it.
@@ -1224,7 +1249,7 @@
         localStorage.setItem('haven_token', data.token);
         localStorage.setItem('haven_user', JSON.stringify(data.user));
         localStorage.setItem('haven_eula_accepted', '2.0');
-        sessionStorage.removeItem('haven_e2e_wrap');
+        keepDmKey(null);
         window.location.href = _appUrl;
       } catch {
         showError(t('auth.errors.connection_error'));
@@ -1311,8 +1336,7 @@
 
   if (_oidcHandoff && _oidcHandoff.token) {
     showE2EPassStep(!!_oidcHandoff.e2eReady, (wrapKey) => {
-      if (wrapKey) sessionStorage.setItem('haven_e2e_wrap', wrapKey);
-      else sessionStorage.removeItem('haven_e2e_wrap');
+      keepDmKey(wrapKey, _oidcHandoff.user);
       localStorage.setItem('haven_token', _oidcHandoff.token);
       localStorage.setItem('haven_user', JSON.stringify(_oidcHandoff.user));
       window.location.href = _appUrl;

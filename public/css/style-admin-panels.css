@@ -169,6 +169,13 @@
   gap: 0.375rem;
   flex-shrink: 0;
 }
+.btn-xs.message-log-delete {
+  color: var(--danger, #ed4245);
+}
+@media (max-width: 600px) {
+  .message-log-head { flex-wrap: wrap; }
+  .message-log-actions { flex-basis: 100%; flex-wrap: wrap; }
+}
 .message-log-preserved {
   font-size: 0.75rem;
   color: var(--accent, #7c5cfc);
@@ -1624,7 +1631,8 @@
   #all-members-modal .modal {
     width: 96vw !important;
     max-width: 96vw !important;
-    padding: 0.875rem 0.625rem;
+    --modal-pad: 0.625rem;
+    padding: 0.875rem var(--modal-pad) var(--modal-pad);
     max-height: 88vh !important;
   }
   #all-members-modal .modal h3 { font-size: 1rem; margin-bottom: 0.125rem; }
@@ -1671,7 +1679,8 @@
   .role-assign-center-box {
     width: 97vw !important;
     max-width: 97vw !important;
-    padding: 0.75rem 0.5rem !important;
+    --modal-pad: 0.5rem;
+    padding: 0.75rem var(--modal-pad) var(--modal-pad) !important;
     max-height: 90vh !important;
   }
   .role-assign-center-box h3 { font-size: 0.9375rem; margin-bottom: 0.125rem; }

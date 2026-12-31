@@ -3,6 +3,7 @@
 const { deleteChannelRows } = require('./db/channelDeletion');
 const { transactionSteps } = require('./db/transactionSteps');
 const { protectedCount, keepChannel } = require('./protectedMessages');
+const { roleGateAllows } = require('./roleGate');
 
 function persistChannelCodeRotation(db, channelId, oldCode, newCode) {
   if (oldCode === newCode) throw new Error('New channel code must differ from the current code');
@@ -14,6 +15,19 @@ function persistChannelCodeRotation(db, channelId, oldCode, newCode) {
     `).run(newCode, channelId, oldCode);
     if (result.changes !== 1) throw new Error('Channel code changed before rotation completed');
     db.prepare('UPDATE channels SET afk_sub_code = ? WHERE afk_sub_code = ?').run(newCode, oldCode);
+    // A saved mute follows the code only for people who can open the channel.
+    // Anyone else reads their own list, and would find the new code in it.
+    const channel = db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channelId);
+    const saved = db.prepare(`
+      SELECT p.user_id, u.is_admin, cm.user_id AS member FROM user_channel_prefs p
+      LEFT JOIN users u ON u.id = p.user_id
+      LEFT JOIN channel_members cm ON cm.channel_id = ? AND cm.user_id = p.user_id
+      WHERE p.channel_code = ?
+    `).all(channelId, oldCode);
+    const drop = db.prepare('DELETE FROM user_channel_prefs WHERE user_id = ? AND channel_code = ?');
+    for (const row of saved) {
+      if (!row.is_admin && !(row.member && roleGateAllows(db, row.user_id, channel))) drop.run(row.user_id, oldCode);
+    }
     db.prepare(`
       UPDATE user_channel_prefs
       SET channel_code = ?, updated_at = CURRENT_TIMESTAMP

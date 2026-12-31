@@ -46,7 +46,7 @@ test('taking or dropping your own role keeps the picker names', () => {
   app._markSelfRole(1, true);
   assert.match(buttons[0].title, /role_menu\.leave Gamer\nrole_menu\.picked_by ann, bob/);
 });
-const h = createHarness(3593, 'role-menu-pickers');
+const h = createHarness(3705, 'role-menu-pickers');
 test.before(() => h.start());
 test.after(() => h.stop());
 test('the server lists who holds each role the menu hands out, live and on load', async (t) => {

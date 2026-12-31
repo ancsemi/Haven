@@ -61,9 +61,12 @@ test('notes, self-deletes and history ids are on the audit log', async () => {
   row = (await rows(A, 'user_ban'))[0];
   assert.strictEqual(JSON.parse(row.details).caseId, banCase.id);
 
-  // A member deleting their own account.
+  // A member deleting their own account. Their other devices go with it.
+  const phone = await h.connect(carol.token, { reconnection: false });
+  const phoneOut = new Promise((res) => phone.once('disconnect', res));
   const gone = await h.ask(C, 'self-delete-account', { password: 'access12345' });
   assert.ok(gone.success);
+  assert.strictEqual(await phoneOut, 'io server disconnect');
   row = (await rows(A, 'user_self_delete'))[0];
   assert.ok(row, 'self-delete logged');
   // The account is gone, but the log keeps its id and username, and shows

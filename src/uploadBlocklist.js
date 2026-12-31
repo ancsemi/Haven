@@ -22,9 +22,14 @@ function normalizeBlockedExtensions(value) {
 
 // The type a file name ends in, read the way Windows reads it: trailing dots
 // and spaces are dropped, so "setup.exe." is still an exe.
+// Walked by hand, because a pattern is very slow on a name made of dots.
 function fileExtension(name) {
-  const m = /\.([^.\\/]+)$/.exec(String(name || '').replace(/[.\s]+$/, ''));
-  return m ? m[1].toLowerCase() : '';
+  const s = String(name || '');
+  let end = s.length;
+  while (end > 0 && /[.\s]/.test(s[end - 1])) end--;
+  let start = end;
+  while (start > 0 && !/[.\\/]/.test(s[start - 1])) start--;
+  return start > 0 && s[start - 1] === '.' ? s.slice(start, end).toLowerCase() : '';
 }
 
 // The blocked type a file name has, or '' when it may be uploaded.

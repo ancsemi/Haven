@@ -6,7 +6,7 @@
 const rateLimit = require('express-rate-limit');
 const { isKnownGame, issueRound, scoreRound, leaderboard, saveScore } = require('../highScores');
 
-module.exports = function registerHighScoreRoutes({ app, verifyToken, verifyAdminFromDb, getDb, getIo, getLogAudit }) {
+module.exports = function registerHighScoreRoutes({ app, verifyToken, userHasPermission, getDb, getIo, getLogAudit }) {
   const limiter = rateLimit({ windowMs: 60 * 1000, max: 120, message: { error: 'Rate limit exceeded' } });
 
   const signedIn = (req) => {
@@ -14,11 +14,15 @@ module.exports = function registerHighScoreRoutes({ app, verifyToken, verifyAdmi
     return token ? verifyToken(token) : null;
   };
 
+  const isBanned = (user) => !!getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id);
+  // Whoever runs the server day to day keeps its leaderboards honest.
+  const mayRemove = (user) => !!user && !isBanned(user) && userHasPermission(user.id, 'manage_server');
+
   // Signed in, not banned, and asking about a game that keeps scores.
   function player(req, res, next) {
     const user = signedIn(req);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (getDb().prepare('SELECT 1 FROM bans WHERE user_id = ?').get(user.id)) return res.status(403).json({ error: 'Not allowed' });
+    if (isBanned(user)) return res.status(403).json({ error: 'Not allowed' });
     if (!isKnownGame(req.body?.game)) return res.status(400).json({ error: 'Invalid game id' });
     req.player = user;
     next();
@@ -26,12 +30,12 @@ module.exports = function registerHighScoreRoutes({ app, verifyToken, verifyAdmi
 
   const tellEveryone = (game) => getIo()?.except('bot-sockets').emit('high-scores', { game, leaderboard: leaderboard(getDb(), game) });
 
-  // Answered without a sign-in, so it carries names and scores only. An admin
-  // also gets the account ids, to be able to remove an entry.
+  // Answered without a sign-in, so it carries names and scores only. People
+  // who may remove an entry also get the account ids that takes.
   app.get('/api/high-scores/:game', (req, res) => {
     const { game } = req.params;
     if (!/^[a-z0-9_-]{1,32}$/.test(game)) return res.status(400).json({ error: 'Invalid game id' });
-    const canRemove = verifyAdminFromDb(signedIn(req));
+    const canRemove = mayRemove(signedIn(req));
     const board = leaderboard(getDb(), game);
     res.json({ game, canRemove, leaderboard: canRemove ? board : board.map(({ username, score }) => ({ username, score })) });
   });
@@ -55,13 +59,13 @@ module.exports = function registerHighScoreRoutes({ app, verifyToken, verifyAdmi
       if (rooms.size) getIo().to([...rooms]).emit('new-high-score', { user_id: req.player.id, username: row?.name, game, score, previous });
       tellEveryone(game);
     }
-    res.json({ game, score, canRemove: verifyAdminFromDb(req.player), leaderboard: leaderboard(db, game) });
+    res.json({ game, score, canRemove: mayRemove(req.player), leaderboard: leaderboard(db, game) });
   });
 
   app.delete('/api/high-scores/:game/:userId', limiter, (req, res) => {
     const user = signedIn(req);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!mayRemove(user)) return res.status(403).json({ error: 'You need the Manage Server permission' });
     const { game } = req.params;
     const userId = /^\d{1,15}$/.test(req.params.userId) ? Number(req.params.userId) : null;
     if (!isKnownGame(game) || !userId) return res.status(400).json({ error: 'Invalid request' });

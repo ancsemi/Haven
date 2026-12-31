@@ -69,7 +69,9 @@ test('a page only counts as read while someone is looking, and a phone needs a r
   assert.match(src('app-attention.js'), /_isPhoneDevice\(\)\) return Date\.now\(\) - \(this\._lastInputAt \|\| 0\) < PHONE_LOOK_MS/);
   assert.match(src('app-socket-channels.js'), /const isActivelyViewing = this\._isActivelyViewing\(\);/);
   assert.match(src('app-socket-channels.js'), /data\.channelCode === this\._activeDMPip && this\._isActivelyViewing\(\)/);
-  assert.match(src('app-channel-unread.js'), /if \(!this\._isActivelyViewing\(\) \|\| !code/);
+  assert.match(src('app-channel-unread.js'), /_clearSeenUnread\(\) \{\s*if \(!this\._isActivelyViewing\(\)\) return;/);
+  // The feed scrolls by itself when a message arrives: not a touch.
+  assert.doesNotMatch(src('app-attention.js'), /'wheel', 'scroll'/);
   // The server hears it from the attention module only, not straight from
   // document.hidden, which a locked phone gets wrong.
   assert.doesNotMatch(src('app-socket.js'), /'visibility-change', \{ visible: !document\.hidden \}/);
@@ -89,6 +91,10 @@ test('an open chat in a window behind others, or minimised, is not being read (#
     assert.strictEqual(look({ hidden: true }), false, 'minimised');
     assert.strictEqual(look({ focus: false, desktop: { pageFocusFollowsWindow: true } }), false, 'Desktop unfocused');
     assert.strictEqual(look({ focus: false, desktop: {} }), true, 'old Desktop: focus says nothing');
+    const says = (front) => ({ pageFocusFollowsWindow: true, inFront: () => front });
+    assert.strictEqual(look({ focus: false, desktop: says(true) }), true, 'Desktop in front, menu bar holds the keyboard');
+    assert.strictEqual(look({ focus: true, desktop: says(false) }), false, 'Desktop behind another window');
+    assert.strictEqual(look({ focus: false, desktop: says(null) }), false, 'Desktop has not said yet: focus decides');
     assert.strictEqual(look({ phone: true, focus: false }), true, 'phone just touched');
     assert.strictEqual(look({ phone: true, touchedAgo: 10 * 60 * 1000 }), false, 'phone untouched for minutes');
   } finally {

@@ -198,20 +198,21 @@ test('an unreadable keep setting holds the files', async () => {
   setKeep('true');
 });
 
-test('a deadline reached during a sweep does not wait for the failure retry', async () => {
+test('a deadline that passes while it is looking is not mistaken for a failed delete', async () => {
   selfDestruct.stop();
-  const head = add('timed head', at(1));
-  const plain = add('timed message', at(1));
-  const reply = add('protected reply', null);
-  db.prepare('UPDATE messages SET thread_id = ?, is_archived = 1 WHERE id = ?').run(head, reply);
-
-  // The first sweep has read what was due, but has not armed its next timer.
-  const started = selfDestruct.start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload });
-  test.mock.timers.tick(1);
-  await started;
+  db.prepare('UPDATE messages SET destruct_at = NULL').run();
+  const id = add('due any moment', at(5));
+  // The clock moves on between looking for due messages and picking the
+  // next deadline, as it does when a timer fires a hair early.
+  const slow = Object.create(db);
+  slow.transaction = db.transaction.bind(db);
+  slow.prepare = (sql) => {
+    const st = db.prepare(sql);
+    if (!sql.includes('keep_self_destructed_attachments')) return st;
+    return { get: () => { test.mock.timers.setTime(Date.now() + 10); return st.get(); } };
+  };
+  await selfDestruct.start({ db: slow, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload });
+  assert.ok(exists(id), 'it was not due yet when it looked');
   await tick(1);
-
-  assert.deepEqual(db.prepare('SELECT destruct_at FROM messages WHERE id = ?').get(head), { destruct_at: null });
-  assert.ok(exists(reply));
-  assert.equal(exists(plain), false);
+  assert.ok(!exists(id), 'gone at once, not half a minute later');
 });

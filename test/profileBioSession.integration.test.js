@@ -13,7 +13,7 @@ const assert = require('node:assert');
 const { io } = require('socket.io-client');
 const { createHarness } = require('./socketServerHarness');
 
-const h = createHarness(3501, 'profile-bio-session');
+const h = createHarness(3704, 'profile-bio-session');
 test.before(() => h.start());
 test.after(() => h.stop());
 
@@ -26,7 +26,7 @@ test('the session carries the bio and birthday settings', async () => {
 
   // A fresh connection (a reload, another device) gets it back. Listen
   // before connecting: session info is sent the moment the socket joins.
-  const again = io('http://localhost:3501', { auth: { token: me.token }, transports: ['websocket'], forceNew: true });
+  const again = io('http://localhost:3704', { auth: { token: me.token }, transports: ['websocket'], forceNew: true });
   const info = await new Promise((res) => {
     const timer = setTimeout(() => res(null), 5000);
     again.once('session-info', (d) => { clearTimeout(timer); res(d); });

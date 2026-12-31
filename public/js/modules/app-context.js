@@ -95,7 +95,7 @@ _showUserContextMenu(e, targetUserId, targetNameOverride) {
   // Direct Message
   addBtn(`💬 ${t('users.direct_message')}`, () => {
     this._hideUserContextMenu();
-    this.socket.emit('start-dm', { targetUserId });
+    this._startDm(targetUserId);
     this._showToast(t('users.opening_dm', { name: targetName }), 'info');
   });
 
@@ -1130,20 +1130,17 @@ _closeGameIframe() {
 
 // "Playing Shippy Container" in the member list while a game is open. A game
 // in its own window is checked every few seconds, since a closed window sends
-// nothing back.
+// nothing back (app-game-window.js).
 _setGameActivity(gameId) {
   clearInterval(this._gameWindowWatch);
   this._gameWindowWatch = null;
   this.socket?.emit('set-game-activity', { game: gameId });
   if (!gameId || !this._gameWindow || this._gameWindow.closed) return;
   const win = this._gameWindow;
-  this._gameWindowWatch = setInterval(() => {
-    if (!win.closed) return;
-    clearInterval(this._gameWindowWatch);
-    this._gameWindowWatch = null;
+  this._watchGameWindow(win, () => {
     if (this._gameWindow === win) this._gameWindow = null;
     if (!this._currentGame || !this._gameIframe) this._setGameActivity('');
-  }, 3000);
+  });
 },
 
 _popoutGame() {
