@@ -15,7 +15,7 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'haven-feed-index-'));
 process.env.HAVEN_DATA_DIR = DATA;
 const { initDatabase } = require('../src/database');
 const createReadPositions = require('../src/db/readPositions');
-const { deletableSql } = require('../src/protectedMessages');
+const { dueSql } = require('../src/burnAfterRead');
 const db = initDatabase();
 
 test.after(() => {
@@ -78,6 +78,5 @@ test('the channel list, mark all read and the burn sweep seek an index instead o
   assert.equal(await createReadPositions(db).markAllRead(902), 1);
   assert.equal(db.prepare('SELECT last_read_message_id AS n FROM read_positions WHERE user_id = 902 AND channel_id = ?').get(ids[0]).n, top);
   assert.match(plan(latest, ...ids), /CORRELATED SCALAR SUBQUERY/);
-  const sweep = source.match(/const expired = db\.prepare\(`([\s\S]*?)`\)\.all\(\);/)[1].replace("${protectedMessages.deletableSql('m')}", deletableSql('m'));
-  assert.match(plan(sweep), /SEARCH m USING INDEX idx_messages_burning/);
+  assert.match(plan(dueSql(db)), /SEARCH m USING INDEX idx_messages_burning/);
 });

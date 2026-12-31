@@ -7,7 +7,6 @@ const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
 const { cleanHexColor, cleanProfileTheme, parseBorderTransform, profileLinksFromRow } = require('./helpers');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
-const { createPostgresMessageActions } = require('./postgresMessageActions');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
@@ -48,6 +47,8 @@ const registerMessageSending = require('./messageSending');
 const registerMessageThreads = require('./messageThreads');
 const registerMessageMoves = require('./messageMoves');
 const registerMessageTags = require('./messageTags');
+const registerMessageEdits = require('./messageEdits');
+const { startBurnSweep } = require('../burnAfterRead');
 const { createSettingEffects } = require('./settingEffects');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
@@ -72,7 +73,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   const activity = createActivity({ db, onChange: userId => { refreshAccount(userId); } });
   const logAudit = entry => writeAudit(db, entry);
   const posting = createPostgresPosting(db);
-  const messageActions = createPostgresMessageActions(io, db, channelMembers, roomAudience);
+  // Live events for one message, in the order its changes were saved.
+  const messageChanges = new Map();
   // One thread's history and live events in the order they were saved,
   // webhook replies included (routes/webhookMessages.js).
   const threadChanges = new Map();
@@ -122,6 +124,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     },
   };
   const scheduleSweep = registerScheduledMessages.startScheduleSweep({ io, db, roomAudience, postingChecks: posting.postingChecks });
+  const burnSweep = startBurnSweep({ io, db, audience: roomAudience });
   // Snapshot recipients while the room and its grants still exist. A stale
   // Socket.IO subscription alone does not grant access to forum or timer events.
   async function roomAudience(tx, room) {
@@ -403,9 +406,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     registerMessageThreads(socket, { io, db, channelMembers, threadChanges, postingChecks: posting.postingChecks }, on);
     registerMessageMoves(socket, { io, db, channelMembers, logAudit }, on);
     registerMessageTags(socket, { io, db, channelMembers, floodCheck: bucket => tagFlood(socket.user.id, bucket) }, on);
-    on('edit-message', data => messageActions.edit(socket, data));
-    on('delete-message', data => messageActions.remove(socket, data));
-    registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges: messageActions.pending }, on);
+    registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges }, on);
+    registerMessageEdits(socket, { io, db, logAudit, roomAudience, messageChanges, postingChecks: posting.postingChecks }, on);
     on('request-voice-users', async data => {
       const ch = await accessible(socket, data?.code);
       socket.emit('voice-users', { channelCode: ch.code, users: [] });
@@ -496,11 +498,12 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     state: { channelUsers: viewers }, activity: null,
     logAudit, broadcastChannelLists, roomAudience,
     settingEffects, refreshRoleHolders, syncRoleGateMemberships,
-    messageChanges: messageActions.pending, inThreadOrder,
+    messageChanges, inThreadOrder,
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;
       await scheduleSweep.stop();
+      await burnSweep.stop();
       viewers.clear(); floods.clear(); listSubscribers.clear(); posting.close();
     },
   };
