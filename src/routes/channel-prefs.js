@@ -2,6 +2,15 @@
 
 const express = require('express');
 const { lockUserPreferences } = require('../db/userPreferences');
+const { parseRoleGate } = require('../roleGate');
+
+// src/roleGate.js decides this too, but reads the database synchronously.
+function gateOpen(channel, roles) {
+  const gate = parseRoleGate(channel.role_gate);
+  if (!gate || channel.is_admin) return true;
+  const held = new Set(roles.filter(r => r.channel_id === null || Number(r.channel_id) === Number(channel.id)).map(r => Number(r.role_id)));
+  return gate.mode === 'all' ? gate.roles.every(r => held.has(r)) : gate.roles.some(r => held.has(r));
+}
 
 function muteUpsert(db) {
   return db.prepare(`
@@ -28,9 +37,20 @@ module.exports = function registerChannelPrefs({ app, verifyToken }) {
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
     try {
       const { getAsyncDb } = require('../database');
-      const rows = await getAsyncDb().prepare(
-        'SELECT channel_code, muted FROM user_channel_prefs WHERE user_id = ?'
-      ).all(user.id);
+      // Only channels they can still open: an older version moved a removed
+      // person's saved mute to the channel's new code.
+      const db = getAsyncDb();
+      const saved = await db.prepare(`
+        SELECT p.channel_code, p.muted, c.id, c.role_gate, c.is_dm, u.is_admin, cm.user_id AS member
+        FROM user_channel_prefs p
+        JOIN users u ON u.id = p.user_id
+        JOIN channels c ON c.code = p.channel_code
+        LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = p.user_id
+        WHERE p.user_id = ?
+      `).all(user.id);
+      const gated = saved.some(r => parseRoleGate(r.role_gate));
+      const roles = gated ? await db.prepare('SELECT role_id, channel_id FROM user_roles WHERE user_id = ?').all(user.id) : [];
+      const rows = saved.filter(r => (r.is_admin && !r.is_dm) || (r.member && gateOpen(r, roles)));
       res.json({ muted: rows.filter(r => r.muted).map(r => r.channel_code), all: rows.filter(r => !r.muted).map(r => r.channel_code) });
     } catch (err) {
       console.error('[user/channel-prefs GET]', err);

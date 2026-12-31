@@ -14,6 +14,7 @@
 const { mergeChannels, preview } = require('../mergeChannels');
 const forumUnread = require('../forumUnread');
 const { clearChannelRuntimeState } = require('../channelRotation');
+const { emitNaming } = require('./channelAccess');
 
 const CODE = /^[a-f0-9]{8}$/i;
 
@@ -60,9 +61,9 @@ module.exports = function register(socket, ctx) {
     forumUnread.forget(to.id);
     botAudioManager?.stopChannel(from.code, 'channel-deleted');
     broadcastChannelLists();
-    io.to(`channel:${from.code}`).to(`voice:${from.code}`).emit('channel-merged', { code: from.code, into: to.code, name: to.name });
+    emitNaming(ctx, [`channel:${from.code}`, `voice:${from.code}`], 'channel-merged', { code: from.code, into: to.code, name: to.name }, to, ['into', 'name']);
     clearChannelRuntimeState(state, from.code);
-    io.to(`channel:${to.code}`).emit('messages-received', { channelCode: to.code, fromChannel: from.code, messageIds: [] });
+    io.to(`channel:${to.code}`).emit('messages-received', { channelCode: to.code, messageIds: [] });
 
     if (typeof logAudit === 'function') {
       logAudit({

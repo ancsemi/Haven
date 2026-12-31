@@ -474,6 +474,7 @@ _applyServerSettings() {
     }
     const idleSignout = document.getElementById('idle-signout-hours');
     if (idleSignout) idleSignout.value = this.serverSettings.idle_signout_hours ?? '0';
+    this._syncBrowserSignIn();
     const maxMsgChars = document.getElementById('max-message-chars');
     if (maxMsgChars) {
       maxMsgChars.value = this.serverSettings.max_message_chars || '2000';

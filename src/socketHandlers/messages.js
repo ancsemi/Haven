@@ -38,6 +38,7 @@ const { parseSlash } = require('../slashParse');
 const { tagAccess } = require('../uploadTagRoles');
 const { moveToChannel } = require('../moveMessages');
 const storage = require('../storage');
+const { emitNaming } = require('./channelAccess');
 const { groupHistoryFloor } = require('../groupHistory');
 const { isSafeUploadRelPath } = storage;
 const createReadPositions = require('../db/readPositions');
@@ -1843,12 +1844,14 @@ module.exports = function register(socket, ctx) {
     if (ts < Date.now() + 15000 || ts > Date.now() + SCHEDULE_MAX_DAYS * 86400000) return null;
     return new Date(ts).toISOString();
   }
+  // Only channels they can still open: the row outlives a removal until it
+  // comes due, and it would hand them the channel's new code.
   function scheduledList(userId) {
     return db.prepare(`
-      SELECT s.id, s.content, s.send_at, c.code AS channelCode, c.name AS channelName
+      SELECT s.id, s.content, s.send_at, s.channel_id, c.code AS channelCode, c.name AS channelName
       FROM scheduled_messages s JOIN channels c ON c.id = s.channel_id
       WHERE s.user_id = ? ORDER BY s.send_at ASC
-    `).all(userId).map(r => ({ id: r.id, content: r.content, sendAt: r.send_at, channelCode: r.channelCode, channelName: r.channelName }));
+    `).all(userId).filter(r => hasChannelAccess(r.channel_id)).map(r => ({ id: r.id, content: r.content, sendAt: r.send_at, channelCode: r.channelCode, channelName: r.channelName }));
   }
   function scheduleMaxChars() {
     return parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_message_chars'").get()?.value) || 2000;
@@ -1908,7 +1911,7 @@ module.exports = function register(socket, ctx) {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (!data || typeof data !== 'object' || !isInt(data.id)) return cb({ error: 'Invalid request' });
     const row = db.prepare('SELECT id, channel_id FROM scheduled_messages WHERE id = ? AND user_id = ?').get(data.id, socket.user.id);
-    if (!row) return cb({ error: 'That scheduled message is gone' });
+    if (!row || !hasChannelAccess(row.channel_id)) return cb({ error: 'That scheduled message is gone' });
     if (!isString(data.content, 1, sizeCeiling(scheduleMaxChars()))) return cb({ error: 'Nothing to send, or the message is too long' });
     const sendAt = parseSendAt(data.sendAt);
     if (!sendAt) return cb({ error: `Pick a time in the future, up to ${SCHEDULE_MAX_DAYS} days away` });
@@ -2250,8 +2253,8 @@ module.exports = function register(socket, ctx) {
     if (!fromCode || !toCode || fromCode === toCode) return cb({ error: 'Invalid channels' });
     if (!/^[a-f0-9]{8}$/i.test(fromCode) || !/^[a-f0-9]{8}$/i.test(toCode)) return cb({ error: 'Invalid channel codes' });
 
-    const fromCh = db.prepare('SELECT id, name, is_dm, is_forum FROM channels WHERE code = ?').get(fromCode);
-    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled FROM channels WHERE code = ?').get(toCode);
+    const fromCh = db.prepare('SELECT id, name, is_dm, is_forum, role_gate FROM channels WHERE code = ?').get(fromCode);
+    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled, role_gate FROM channels WHERE code = ?').get(toCode);
     if (!fromCh || !toCh) return cb({ error: 'Channel not found' });
     if (fromCh.is_dm || toCh.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
 
@@ -2286,17 +2289,17 @@ module.exports = function register(socket, ctx) {
     // messageIds are the top-level messages: the source drops them from its
     // feed and the destination reloads, which shows their threads' chips.
     // No new-thread-message goes out for the replies, so no sounds or markers.
-    io.to(`channel:${fromCode}`).emit('messages-moved', {
+    emitNaming(ctx, `channel:${fromCode}`, 'messages-moved', {
       channelCode: fromCode,
       messageIds: result.moved,
       toChannel: toCode
-    });
-    io.to(`channel:${toCode}`).emit('messages-received', {
+    }, toCh, ['toChannel']);
+    emitNaming(ctx, `channel:${toCode}`, 'messages-received', {
       channelCode: toCode,
       fromChannel: fromCode,
       messageIds: result.moved,
       brought: result.brought
-    });
+    }, fromCh, ['fromChannel']);
 
     if (typeof logAudit === 'function') {
       logAudit({

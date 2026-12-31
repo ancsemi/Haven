@@ -30,6 +30,12 @@ _initChannelMerge() {
     if (here && data.into) {
       this.switchChannel(data.into);
       this._showToast(t('modals.merge_channel.merged_away', { name: data.name || '' }), 'info');
+    } else if (here) {
+      // Merged into a channel this person cannot open: for them it is gone.
+      this._renderVoiceUsers([]);
+      this.currentChannel = null;
+      this._showWelcome();
+      this._showToast(t('toasts.channel_deleted'), 'info');
     }
   });
 },

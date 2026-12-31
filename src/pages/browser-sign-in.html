@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="haven" class="auth-root">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Haven</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
+  <link rel="stylesheet" href="/css/style.css?v=4.35.7302">
+  <script src="/js/theme-compat.js"></script>
+  <script src="/js/theme-init.js"></script>
+</head>
+<body class="auth-page">
+  <div class="auth-container">
+    <main class="auth-card browser-sign-in-card">
+      <div class="auth-header">
+        <div class="logo">⬡</div>
+        <h1>HAVEN</h1>
+      </div>
+
+      <p id="step-loading" data-step class="browser-sign-in-text" data-i18n="browser_sign_in.loading">One moment...</p>
+
+      <form id="step-approve" data-step class="auth-form" hidden>
+        <h2 class="browser-sign-in-question" data-i18n="browser_sign_in.question">Sign in to this app?</h2>
+        <dl class="browser-sign-in-facts">
+          <dt data-i18n="browser_sign_in.app">App</dt><dd id="approve-app"></dd>
+          <dt data-i18n="browser_sign_in.account">Account</dt><dd id="approve-name"></dd>
+          <dt data-i18n="browser_sign_in.asked">Asked</dt><dd id="approve-when"></dd>
+        </dl>
+        <p id="approve-network" class="browser-sign-in-warning" data-i18n="browser_sign_in.other_network" hidden>This request came from a different network than the one you are on now. If you didn't just start it yourself, press Cancel.</p>
+        <p class="browser-sign-in-text" data-i18n="browser_sign_in.only_yours">Only continue if you just clicked "Sign in with your browser" in your own Haven app.</p>
+        <input type="text" id="approve-username" class="browser-sign-in-username" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+        <div class="form-group" id="approve-password-group" hidden>
+          <label for="approve-password" data-i18n="auth.login.password_label">Password</label>
+          <input type="password" id="approve-password" autocomplete="current-password">
+          <small id="approve-password-hint"></small>
+        </div>
+        <div class="form-group" id="approve-passphrase-group" hidden>
+          <label for="approve-passphrase" data-i18n="browser_sign_in.passphrase">Encryption passphrase</label>
+          <input type="password" id="approve-passphrase" autocomplete="off">
+          <small data-i18n="browser_sign_in.passphrase_hint">Unlocks your DMs in the app. You can leave it empty and unlock them there later.</small>
+        </div>
+        <div class="form-group" id="approve-code-group" hidden>
+          <label for="approve-code" data-i18n="auth.totp.code_label">Authentication Code</label>
+          <input type="text" id="approve-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+          <small data-i18n="browser_sign_in.code_hint">Each code works once. If you just used one to sign in here, wait for the next.</small>
+        </div>
+        <div class="browser-sign-in-actions">
+          <button type="button" class="btn-secondary" id="approve-cancel" data-i18n="browser_sign_in.cancel">Cancel</button>
+          <button type="submit" class="btn-primary" id="approve-submit" data-i18n="browser_sign_in.approve">Sign in</button>
+        </div>
+        <div id="approve-error" class="auth-error" role="alert" style="display:none"></div>
+      </form>
+
+      <div id="step-code" data-step hidden>
+        <p class="browser-sign-in-text" data-i18n="browser_sign_in.type_code">Type this code into your Haven app:</p>
+        <p class="browser-sign-in-digits" id="code-digits" aria-live="polite"></p>
+        <p class="browser-sign-in-warning" data-i18n="browser_sign_in.never_share">Don't give this code to anyone. Nobody from this server will ever ask you for it.</p>
+        <p class="browser-sign-in-text" id="code-locked" data-i18n="browser_sign_in.dms_locked" hidden>Your DMs stay locked in the app until you unlock them there.</p>
+        <p class="browser-sign-in-text"><a href="/app" data-i18n="browser_sign_in.open_here">Open Haven here</a></p>
+      </div>
+
+      <div id="step-end" data-step hidden>
+        <p class="browser-sign-in-text" id="step-end-text"></p>
+        <p class="browser-sign-in-text"><a href="/app" data-i18n="browser_sign_in.open_here">Open Haven here</a></p>
+      </div>
+    </main>
+  </div>
+  <script src="/js/i18n.js?v=4.29.11"></script>
+  <script src="/js/sign-in-seal.js?v=4.35.7300"></script>
+  <script src="/js/e2e.js?v=4.35.7300"></script>
+  <script src="/js/browser-sign-in-approve.js?v=4.35.7303"></script>
+</body>
+</html>

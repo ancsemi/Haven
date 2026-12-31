@@ -152,8 +152,8 @@ function register(socket, ctx, on = socket.on.bind(socket)) {
       return () => {
         socket.emit('preference-saved', { key, value: stored });
         // The member list shows (or stops showing) a score badge or activity
-        // right away, not on its next update. PostgreSQL shows neither yet.
-        if (SHOWN_TO_OTHERS.includes(key) && socket.currentChannel) ctx.emitOnlineUsers?.(socket.currentChannel);
+        // right away, not on its next update. PostgreSQL shows no score badges yet.
+        if (SHOWN_TO_OTHERS.includes(key) && socket.currentChannel) return ctx.emitOnlineUsers?.(socket.currentChannel);
       };
     }, failed('set-preference'));
   });

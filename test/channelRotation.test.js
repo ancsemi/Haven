@@ -42,8 +42,14 @@ test('channel rotation updates the channel and durable code references atomicall
         code TEXT UNIQUE,
         code_rotation_counter INTEGER DEFAULT 0,
         code_last_rotated TEXT,
-        afk_sub_code TEXT
+        afk_sub_code TEXT,
+        role_gate TEXT
       );
+      CREATE TABLE users (id INTEGER PRIMARY KEY, is_admin INTEGER DEFAULT 0);
+      CREATE TABLE channel_members (channel_id INTEGER, user_id INTEGER);
+      CREATE TABLE user_roles (user_id INTEGER, role_id INTEGER, channel_id INTEGER);
+      INSERT INTO users (id, is_admin) VALUES (3, 0), (4, 0), (5, 1);
+      INSERT INTO channel_members (channel_id, user_id) VALUES (1, 3);
       CREATE TABLE user_channel_prefs (
         user_id INTEGER,
         channel_code TEXT,
@@ -54,7 +60,7 @@ test('channel rotation updates the channel and durable code references atomicall
       CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT);
       INSERT INTO channels (id, code, code_rotation_counter) VALUES (1, '11111111', 5);
       INSERT INTO channels (id, code, afk_sub_code) VALUES (2, 'aaaaaaaa', '11111111');
-      INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (3, '11111111', 1);
+      INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (3, '11111111', 1), (4, '11111111', 1), (5, '11111111', 1);
       INSERT INTO server_settings (key, value) VALUES ('audit_events_channel', '11111111');
     `);
 
@@ -66,6 +72,8 @@ test('channel rotation updates the channel and durable code references atomicall
     assert.ok(rotated.code_last_rotated);
     assert.equal(db.prepare('SELECT afk_sub_code FROM channels WHERE id = 2').get().afk_sub_code, '22222222');
     assert.equal(db.prepare('SELECT channel_code FROM user_channel_prefs WHERE user_id = 3').get().channel_code, '22222222');
+    assert.equal(db.prepare('SELECT channel_code FROM user_channel_prefs WHERE user_id = 5').get().channel_code, '22222222');
+    assert.equal(db.prepare('SELECT 1 FROM user_channel_prefs WHERE user_id = 4').get(), undefined, 'someone not in the channel does not follow its code');
     assert.equal(db.prepare("SELECT value FROM server_settings WHERE key = 'audit_events_channel'").get().value, '22222222');
     db.prepare("INSERT INTO user_channel_prefs (user_id, channel_code, muted) VALUES (3, '33333333', 0)").run();
     assert.throws(

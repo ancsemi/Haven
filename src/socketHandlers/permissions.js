@@ -1,6 +1,8 @@
 // ── Permission system helpers (factory, closes over db) ──
 const roleGate = require('../roleGate');
 const nameColor = require('../nameColor');
+const { memberRoles } = require('../db/memberRoles');
+const { runSync } = require('../db/transactionSteps');
 const { parseRoleGate } = roleGate;
 
 // A failed read of the per-user overrides (user_role_perms) means an explicit
@@ -216,50 +218,7 @@ module.exports = function createPermissions(db) {
   // { id, name, level, color, icon, scope, channel_id }. Used for multi-role
   // display so the member tooltip / chat hover can list all roles a user holds.
   function getUserAllRoles(userId, channelId = null) {
-    // Dedupe by role.id for display purposes: if a user holds the same
-    // role in multiple channels (or both server-wide and a channel), we
-    // surface it once with the highest effective level. Channel scope is
-    // not meaningful in chat/tooltip/profile-card surfaces; permission
-    // checks use getUserEffectiveLevel/getUserPermissions, which correctly
-    // walk every assignment row independently. (Without this dedupe,
-    // hover cards rendered "Channel Mod Channel Mod" for users who held
-    // the same role in two channels; issue raised on experimental/multi-role.)
-    const byId = new Map();
-    const consider = (r) => {
-      const existing = byId.get(r.id);
-      if (!existing || (r.level || 0) > (existing.level || 0)) byId.set(r.id, r);
-    };
-
-    const serverRows = db.prepare(`
-      SELECT r.id, r.name, COALESCE(ur.custom_level, r.level) as level,
-             r.color, r.color2, r.color_shimmer, r.icon, r.transparent, r.scope, ur.channel_id
-      FROM roles r JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL
-    `).all(userId);
-    serverRows.forEach(consider);
-
-    if (channelId) {
-      const chain = getChannelRoleChain(channelId);
-      if (chain.length > 0) {
-        const placeholders = chain.map(() => '?').join(',');
-        const chRows = db.prepare(`
-          SELECT r.id, r.name, COALESCE(ur.custom_level, r.level) as level,
-                 r.color, r.color2, r.color_shimmer, r.icon, r.transparent, r.scope, ur.channel_id
-          FROM roles r JOIN user_roles ur ON r.id = ur.role_id
-          WHERE ur.user_id = ? AND ur.channel_id IN (${placeholders})
-        `).all(userId, ...chain);
-        chRows.forEach(consider);
-      }
-    }
-
-    const out = Array.from(byId.values());
-    // These rows ride on every member list entry, so a role without a
-    // gradient leaves the gradient fields out instead of sending empty ones.
-    for (const r of out) {
-      if (!r.color2) { delete r.color2; delete r.color_shimmer; }
-    }
-    out.sort((a, b) => (b.level || 0) - (a.level || 0));
-    return out;
+    return runSync(memberRoles(db, userId, channelId ? getChannelRoleChain(channelId) : []));
   }
 
   // ── Role gate ───────────────────────────────────────────

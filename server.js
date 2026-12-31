@@ -533,6 +533,15 @@ app.use('/fonts', express.static(path.join(__dirname, 'public', 'fonts'), {
   immutable: true,
 }));
 
+// ── Games ────────────────────────────────────────────────
+// A window opened from the chat page normally shares its thread, so the game
+// froze whenever the chat was busy with something. This header puts the game
+// in a process of its own. Browsers honour it over HTTPS and on localhost.
+app.use('/games', (req, res, next) => {
+  if (req.path === '/flappy' || req.path.endsWith('.html')) res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  next();
+});
+
 // ── Flash player (Ruffle) ────────────────────────────────
 // Served from the npm package pinned in package.json. It used to come from
 // unpkg, which meant whatever version was newest that day, fetched from a
@@ -1472,6 +1481,13 @@ app.get('/api/games', (req, res) => {
   } catch {
     res.json({ games: [] });
   }
+});
+
+// ── Sign in through the browser ──
+require('./src/routes/browserSignIn')({
+  app, auth: require('./src/auth'),
+  getDb: () => require('./src/database').getDb(),
+  getIo: () => io,
 });
 
 // ── Game leaderboards ──

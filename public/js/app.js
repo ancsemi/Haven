@@ -33,7 +33,7 @@ import AttachmentMethods from './modules/app-attachments.js?v=4.32.7004';
 import AvatarEditorMethods from './modules/app-avatar-editor.js?v=4.33.7910';
 import BannerEditorMethods from './modules/app-banner-editor.js?v=4.33.7910';
 import ProfileThemeMethods from './modules/app-profile-theme.js?v=4.33.7926';
-import AttentionMethods from './modules/app-attention.js?v=4.34.7104';
+import AttentionMethods from './modules/app-attention.js?v=4.34.7105';
 import VoiceCueSoundMethods from './modules/app-voice-cue-sounds.js?v=4.34.7104';
 import AppearanceMethods from './modules/app-appearance.js?v=4.33.7910';
 import AccessibilityMethods from './modules/app-accessibility.js?v=4.29.771';
@@ -41,14 +41,15 @@ import SoundMethods from './modules/app-sounds.js?v=4.33.7933';
 import EmojiStickerMethods from './modules/app-emoji-stickers.js?v=4.33.7910';
 import EmojiSearchMethods from './modules/app-emoji-search.js?v=4.31.7313';
 import BotMethods from './modules/app-bots.js?v=4.32.7';
-import ContextMethods  from './modules/app-context.js?v=4.34.7104';
+import ContextMethods  from './modules/app-context.js?v=4.34.7105';
+import GameWindowMethods from './modules/app-game-window.js?v=4.34.7105';
 import ChannelMethods  from './modules/app-channels.js?v=4.34.7002';
 import ChannelContextMethods from './modules/app-channel-context.js?v=4.33.7901';
 import ChannelTypeMethods from './modules/app-channel-types.js?v=4.27.42';
 import ChannelOrganizeMethods from './modules/app-channel-organize.js?v=4.33.7901';
-import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.29.60';
+import ChannelMergeMethods from './modules/app-channel-merge.js?v=4.35.1';
 import ChannelManagerMethods from './modules/app-channel-manager.js?v=4.34.7002';
-import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.34.7104';
+import ChannelUnreadMethods from './modules/app-channel-unread.js?v=4.34.7105';
 import DmPinMethods from './modules/app-dm-pins.js?v=4.29.30';
 import DmSortMethods from './modules/app-dm-sort.js?v=4.29.65';
 import MessageMethods  from './modules/app-messages.js?v=4.33.7923';
@@ -73,7 +74,7 @@ import MessageContentMethods from './modules/app-message-content.js?v=4.33.7922'
 import EmojiPickerMethods from './modules/app-emoji-picker.js?v=4.32.7318';
 import GifPickerMethods from './modules/app-gif-picker.js?v=4.29.20';
 import ThreadMethods from './modules/app-threads.js?v=4.32.7700';
-import AdminMethods    from './modules/app-admin.js?v=4.32.7601';
+import AdminMethods    from './modules/app-admin.js?v=4.35.7300';
 import BrandingMethods from './modules/app-branding.js?v=4.33.7921';
 import MembersAdminMethods from './modules/app-members-admin.js?v=4.34.7104';
 import AutocompleteMethods from './modules/app-autocomplete.js?v=4.32.7704';
@@ -82,7 +83,8 @@ import DiscordImportMethods from './modules/app-discord-import.js?v=4.33.7933';
 import RoleMethods from './modules/app-roles.js?v=4.32.7702';
 import RoleAssignMethods from './modules/app-role-assign.js?v=4.32.7702';
 import ModerationMethods from './modules/app-moderation.js?v=4.32.7600';
-import MessageLogMethods from './modules/app-message-logs.js?v=4.32.7601';
+import BrowserSignInMethods from './modules/app-browser-sign-in.js?v=4.35.7300';
+import MessageLogMethods from './modules/app-message-logs.js?v=4.35.7200';
 import PlatformMethods from './modules/app-platform.js?v=4.34.7102';
 import SearchMethods   from './modules/app-search.js?v=4.32.7600';
 import FerryMethods    from './modules/app-ferry.js?v=4.29.82';
@@ -525,6 +527,7 @@ class HavenApp {
     this._setupReplyPing();
     this._setupCategoryLayoutPicker();
     this._setupDebugSection();
+    this._setupBrowserSignIn();
     this._setupLightbox();
     this._setupImageZoom();
     this._setupMediaGrid();
@@ -671,6 +674,7 @@ Object.assign(HavenApp.prototype,
   EmojiSearchMethods,
   BotMethods,
   ContextMethods,
+  GameWindowMethods,
   ChannelMethods,
   ChannelContextMethods,
   ChannelOrganizeMethods,
@@ -706,6 +710,7 @@ Object.assign(HavenApp.prototype,
   RoleAssignMethods,
   ModerationMethods,
   MessageLogMethods,
+  BrowserSignInMethods,
   PlatformMethods,
   SearchMethods,
   FerryMethods,

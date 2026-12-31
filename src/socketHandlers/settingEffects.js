@@ -74,7 +74,7 @@ function createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onRe
     if (!_quietKeys.has(key) && typeof logAudit === 'function') {
       const _short = (v) => typeof v === 'string' && v.length > 120 ? v.slice(0, 117) + '...' : v;
       const _secret = NEVER_SENT_SETTINGS.has(key) || ADMIN_ONLY_SETTINGS.has(key);
-      logAudit({
+      return logAudit({
         actor, action: 'server_setting_update',
         target_type: 'setting', target_name: key,
         details: {
