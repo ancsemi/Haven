@@ -131,7 +131,6 @@ onBothServers('sending in a channel', async (t, server) => {
     const asks = [
       { code, content: 'gone soon', destructSeconds: 30 },
       { code, content: 'look', highlight: true },
-      { code, content: 'tagged /uploads/a.png', attachmentTags: ['cats'] },
     ];
     for (const ask of asks) {
       if (server.kind === 'postgres') assert.equal(await refusal(other, ask), UNAVAILABLE);

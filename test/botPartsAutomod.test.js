@@ -35,8 +35,9 @@ test('every word and link a member would see is handed to AutoMod', () => {
 });
 
 test('sending and editing bot parts both go through AutoMod', () => {
-  assert.match(read('src/socketHandlers/messageSending.js'), /for \(const text of \[content, parts\.any \? botComponents\.plainText\(parts\) : null\]\)/, 'a message');
-  assert.match(read('src/socketHandlers/messages.js'), /parts\.any && enforceAutomod\(botComponents\.plainText\(parts\)/, 'a thread reply');
+  for (const [file, what] of [['messageSending.js', 'a message'], ['messageThreads.js', 'a thread reply']]) {
+    assert.match(read(`src/socketHandlers/${file}`), /for \(const text of \[content, parts\.any \? botComponents\.plainText\(parts\) : null\]\)/, what);
+  }
   assert.match(read('src/socketHandlers/botInteractions.js'), /!ctx\.enforceAutomod \|\| ctx\.enforceAutomod\(botComponents\.plainText\(parts\)/);
 });
 

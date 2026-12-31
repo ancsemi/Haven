@@ -8,7 +8,6 @@ const createChannelLists = require('./channelList');
 const { cleanHexColor, cleanProfileTheme, parseBorderTransform, profileLinksFromRow } = require('./helpers');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
-const { createPostgresThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
@@ -23,7 +22,7 @@ const registerMessageStats = require('./messageStats');
 const { createActivity } = require('../activity');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
-const { runAsync, transactionSteps } = require('../db/transactionSteps');
+const { runAsync, transactionSteps, inOrder } = require('../db/transactionSteps');
 const { syncGateMemberships } = require('../roleGate');
 const createRoleNews = require('./postgresRoleNews');
 const { registerRoleViews } = require('./roleViews');
@@ -46,6 +45,9 @@ const registerTags = require('./tags');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const registerMessageSending = require('./messageSending');
+const registerMessageThreads = require('./messageThreads');
+const registerMessageMoves = require('./messageMoves');
+const registerMessageTags = require('./messageTags');
 const { createSettingEffects } = require('./settingEffects');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
@@ -58,22 +60,23 @@ const { rotateLiveChannelState } = require('../channelRotation');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
-const createReadPositions = require('../db/readPositions');
 const registerCalendar = require('./calendar');
 const registerChannelPresence = require('./channelPresence');
 const automod = require('../automod');
 
 function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPolicyChange = () => {} } = {}) {
   const permissions = createPermissions(db);
-  const readPositions = createReadPositions(db);
   const presence = createPostgresPresence(io, db, permissions, () => activity);
   // Games and apps members report themselves. Its pollers are never started:
   // linked accounts (Steam, Spotify, Last.fm) are outside this preview.
   const activity = createActivity({ db, onChange: userId => { refreshAccount(userId); } });
   const logAudit = entry => writeAudit(db, entry);
-  const posting = createPostgresPosting(io, db, readPositions, channelMembers);
+  const posting = createPostgresPosting(db);
   const messageActions = createPostgresMessageActions(io, db, channelMembers, roomAudience);
-  const threads = createPostgresThreads(io, db, posting, channelMembers);
+  // One thread's history and live events in the order they were saved,
+  // webhook replies included (routes/webhookMessages.js).
+  const threadChanges = new Map();
+  const inThreadOrder = (parentId, change) => inOrder(threadChanges, parentId, change);
   const lists = createChannelLists({
     db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
@@ -397,9 +400,9 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
       for (const ch of channels) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, ch)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
     });
     registerMessageSending(socket, { io, db, channelMembers, generateChannelCode, postingChecks: posting.postingChecks }, on);
-    on('get-channel-threads', data => threads.list(socket, data));
-    on('get-thread-messages', data => threads.load(socket, data));
-    on('send-thread-message', (data, callback) => threads.send(socket, data, callback));
+    registerMessageThreads(socket, { io, db, channelMembers, threadChanges, postingChecks: posting.postingChecks }, on);
+    registerMessageMoves(socket, { io, db, channelMembers, logAudit }, on);
+    registerMessageTags(socket, { io, db, channelMembers, floodCheck: bucket => tagFlood(socket.user.id, bucket) }, on);
     on('edit-message', data => messageActions.edit(socket, data));
     on('delete-message', data => messageActions.remove(socket, data));
     registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges: messageActions.pending }, on);
@@ -493,7 +496,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     state: { channelUsers: viewers }, activity: null,
     logAudit, broadcastChannelLists, roomAudience,
     settingEffects, refreshRoleHolders, syncRoleGateMemberships,
-    messageChanges: messageActions.pending, inThreadOrder: threads.inThreadOrder,
+    messageChanges: messageActions.pending, inThreadOrder,
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;

@@ -1,14 +1,8 @@
 'use strict';
 
 const automod = require('../automod');
-const { switchRefusal } = require('../messageFiles');
-const { parseSlash } = require('../slashParse');
-const { sanitizeText, stripRoleMentions } = require('./helpers');
 const { waitMessage } = require('./postingWait');
-const { getActiveMute, muteNotice } = require('../db/messagePosting');
 const { runAsync } = require('../db/transactionSteps');
-
-const unavailable = 'This message feature is not available on this server yet';
 
 async function postingSettings(db) {
   const rows = await db.prepare(`
@@ -51,14 +45,7 @@ function refuseYoungAccount(socket, saved, effectiveLevel) {
   return !!wait;
 }
 
-function needsUnmigratedSend(data, content) {
-  return data.highlight === true || data.ephemeral === true
-    || data.burnSeconds > 0 || data.destructSeconds > 0 || Number.isInteger(data.quoteOf)
-    || data.ferryDiscordUserId || data.mediaTags?.length || data.attachmentTags?.length
-    || content.startsWith('::') || /^=>\S/.test(content);
-}
-
-function createPostgresPosting(io, db, readPositions, channelMembers) {
+function createPostgresPosting(db) {
   const floodTimes = new Map();
   const slowTimes = new Map();
   const pendingPosts = new Map();
@@ -102,47 +89,6 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     }
   }
 
-  async function checkChannelPosting(tx, socket, channel, permissions, saved) {
-    const user = socket.user;
-    if (!channel.is_dm) {
-      // Timeout changes lock this account through commit. Once we hold the
-      // shared lock, the mute read and the room or thread insert stay together.
-      await tx.prepare('SELECT id FROM users WHERE id = ? FOR SHARE').get(user.id);
-      const mute = muteNotice(await getActiveMute(tx, user.id));
-      if (mute) throw new Error(mute);
-    }
-    if (!user.isAdmin && !await permissions.roleGateAllows(user.id, channel)) {
-      throw new Error('This channel needs a role you do not hold');
-    }
-    let level = 0;
-    if (!user.isAdmin && (saved.automod_enabled === 'true' || channel.slow_mode_interval > 0)) {
-      level = await permissions.getUserEffectiveLevel(user.id, channel.id);
-    }
-    if (!channel.is_self_dm && refuseYoungAccount(socket, saved, level)) return null;
-    if (channel.read_only === 1 && !user.isAdmin &&
-        !await permissions.userHasPermission(user.id, 'read_only_override', channel.id)) {
-      throw new Error('This channel is read-only');
-    }
-    return level;
-  }
-
-  async function cleanRoomText(tx, data, content, user, channel, permissions, saved, level, { thread = false } = {}) {
-    // Thread composers send text directly. The main composer also parses
-    // slash commands before a message can reach the database.
-    if ((!thread && parseSlash(content)) || needsUnmigratedSend(data, content)) throw new Error(unavailable);
-    // Cleaned first, so the ping and automod checks read what is stored.
-    let cleaned = sanitizeText(content.trim());
-    if (cleaned.includes('@') && !user.isAdmin &&
-        !await permissions.userHasPermission(user.id, 'mention_everyone', channel.id)) {
-      const roles = await tx.prepare('SELECT name FROM roles').all();
-      cleaned = stripRoleMentions(cleaned.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
-    }
-    await checkText(tx, cleaned, user, saved, { surface: 'message', effectiveLevel: level, markdown: true });
-    const why = switchRefusal(channel, cleaned, user);
-    if (why) throw new Error(why);
-    return cleaned;
-  }
-
   // What the handlers shared with SQLite ask before posting (messages.js has
   // the SQLite set). Slow mode counts the post once its transaction commits.
   function postingChecks(socket) {
@@ -173,8 +119,7 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   }
 
   return {
-    postingChecks, checkFlood, checkSlowMode, withPostingTransaction, checkChannelPosting, cleanRoomText,
-    creationTopicRefusal,
+    postingChecks, creationTopicRefusal,
     close: () => { floodTimes.clear(); slowTimes.clear(); pendingPosts.clear(); },
   };
 }

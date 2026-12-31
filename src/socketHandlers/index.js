@@ -97,7 +97,6 @@ const registerDmReceipts = require('./dmReceipts');
 const registerForumVotes = require('./forumVotes');
 const registerCalendar = require('./calendar');
 const registerBadges = require('./badges');
-const registerMoveToThread = require('./moveToThread');
 const registerChannelAddAll = require('./channelAddAll');
 const registerChannelMerge = require('./channelMerge');
 const registerMessageNsfw = require('./messageNsfw');
@@ -2843,7 +2842,6 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerForumVotes(socket, ctx);
     registerCalendar(socket, ctx);
     registerBadges(socket, ctx);
-    registerMoveToThread(socket, ctx);
     registerChannelAddAll(socket, ctx);
     registerChannelMerge(socket, ctx);
     registerMessageNsfw(socket, ctx);

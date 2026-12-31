@@ -24,6 +24,6 @@ test('staff see invisible members in All Members', () => {
 });
 
 test('a closed forum topic refuses replies from anyone but moderators and admins', () => {
-  const messages = read('src/socketHandlers/messages.js');
-  assert.match(messages, /if \(parent\.is_forum && parent\.closed && !socket\.user\.isAdmin &&\s*!userHasPermission\(socket\.user\.id, 'delete_message', channel\.id\)\) \{\s*return socket\.emit\('error-msg', 'This topic is closed'\);/);
+  const threads = read('src/socketHandlers/messageThreads.js');
+  assert.match(threads, /if \(parent\.is_forum && parent\.closed && !user\.isAdmin && !\(yield perms\.userHasPermission\(user\.id, 'delete_message', channel\.id\)\)\) \{\s*return refused\('This topic is closed'\);/);
 });

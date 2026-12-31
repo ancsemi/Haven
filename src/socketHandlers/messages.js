@@ -5,57 +5,35 @@ const { runSync, deliverSteps } = require('../db/transactionSteps');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const registerMessageSending = require('./messageSending');
+const registerMessageThreads = require('./messageThreads');
+const registerMessageMoves = require('./messageMoves');
+const registerMessageTags = require('./messageTags');
 const createBotPosting = require('./botPosting');
 const registerForumTopics = require('./forumTopics');
 const registerTopicCohosts = require('./topicCohosts');
 const topicCohosts = require('../topicCohosts');
-const { editChannelCode, isString, isInt, sanitizeText, toReplyContext, stripRoleMentions, releasableUploads } = require('./helpers');
+const { editChannelCode, isString, isInt, sanitizeText, stripRoleMentions, releasableUploads } = require('./helpers');
 const selfDestruct = require('../selfDestruct');
-const { applyTagsToMessage, applyTagsToFiles, fileTags, messageTags, setMessageTags, normalizeTagName, escapeLike, extractUploadPath, extractUploadPaths, effectiveLimits } = require('../uploadTags');
-const forumBlog = require('../forumBlog');
-const { isBlogPart } = require('../db/forums');
-const { forumTopics, topicThreadFields } = require('./forumLists');
-const ferryReactions = require('../ferryReactions');
-const forumUnread = require('../forumUnread');
-const threadNotify = require('../threadNotify');
+const { forumTopics } = require('./forumLists');
 const protectedMessages = require('../protectedMessages');
 const mediaGroup = require('../mediaGroup');
 const messageFiles = require('../messageFiles');
 const { UPLOAD_PATH_RE, UPLOAD_PATH_EXACT_RE } = messageFiles;
 const { sizeCeiling, sizeRefusal, isGroupEnvelope, editNeedsOriginalImage } = require('../messageLimits');
 const { getActiveMute, muteNotice, updateMessageContent } = require('../db/messagePosting');
-const { reactionsForMessages, reactionsByMessage } = require('../db/messageReactions');
-const { threadParent, threadMessages, threadReplyContexts, insertThreadReply,
-        channelThreads, formatChannelThreads, formatThreadParent, formatThreadMessage } = require('../db/messageThreads');
 const { messageChannel, messageChannelMember, messageForAction, messageAuthor,
         ownDeleteOverride, deleteMessage, deletePin } = require('../db/messageManagement');
-const { takeSilent } = require('../silentMessages');
 const botComponents = require('../botComponents');
-const { botIds } = require('../botAccounts');
-const { tagAccess } = require('../uploadTagRoles');
-const { moveToChannel } = require('../moveMessages');
 const storage = require('../storage');
-const { emitNaming } = require('./channelAccess');
 const { isSafeUploadRelPath } = storage;
-const createReadPositions = require('../db/readPositions');
-const { advanceThreadRead, openThreadRead } = createReadPositions;
 
 module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel, getChannelRoleChain,
-          sendPushNotifications, fireWebhookCallbacks, fireWebhookEvent, processSlashCommand,
-          touchVoiceActivity, floodCheck, enforceAutomod, parseFerryTarget, ferryRelay, ferryRelayReply,
-          logAudit, messageLog } = ctx;
+          fireWebhookEvent, floodCheck, enforceAutomod, logAudit, messageLog } = ctx;
   const { slowModeTracker } = state;
   // Who deleted, for bots that hear of deletes (src/messageLog.js).
   const actingPerson = () => ({ id: socket.user.id, username: socket.user.username, displayName: socket.user.displayName });
-  const readPositions = createReadPositions(db);
   const { refuseYoungAccount } = require('./postingWait')(socket, ctx);
-  // The upload tags this person may use in a channel: those not limited to a
-  // role, and those limited to one they hold there (src/uploadTagRoles.js).
-  const tagAccessIn = (channelId) => tagAccess(db, {
-    userId: socket.user.id, isAdmin: !!socket.user.isAdmin, channelIds: getChannelRoleChain(channelId),
-  });
-
   // Membership alone is not access. A person can hold a membership row for a
   // channel whose required roles they lack (joining with the server code adds
   // every public channel, gate or not), and the gate is what hides it from
@@ -113,37 +91,7 @@ module.exports = function register(socket, ctx) {
   const releaseReplyUploads = replies => messageFiles.releaseReplyFiles(db, replies);
 
   // What bot accounts send along with their text (botPosting.js).
-  const { botParts, encryptionRefusal, sendEphemeral } = createBotPosting(socket, io);
-
-  // ── Channel thread list (#5506) ─────────────────────────
-  // Every thread in the channel, newest activity first, so people can find a
-  // conversation again without scrolling the channel back to where it started.
-  socket.on('get-channel-threads', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const channel = messageChannel(db, code);
-    if (!channel) return;
-
-    const member = hasChannelAccess(channel.id);
-    if (!member && (!socket.user.isAdmin || channel.is_dm)) {
-      return socket.emit('error-msg', 'Not a member of this channel');
-    }
-
-    // A thread is a message that has replies hanging off it, so the join is
-    // what defines one: no replies, no thread, nothing to list. Capped like
-    // the media gallery so a long-lived channel cannot produce an unbounded
-    // payload. Ordered by last reply, because "which thread is alive" is the
-    // question people open this to answer.
-    const threads = channelThreads(db, channel.id);
-
-    const threadNew = threadNotify.newCounts(db, socket.user.id, threads.map(t => ({ id: t.id, userId: t.user_id })));
-    socket.emit('channel-threads', {
-      channelCode: code,
-      threads: formatChannelThreads(threads, threadNew),
-    });
-  });
+  const { encryptionRefusal } = createBotPosting(socket, io);
 
   // ── Shared bulk message delete ──────────────────────────
   // Deletes many messages by id in one transaction using the same
@@ -390,152 +338,6 @@ module.exports = function register(socket, ctx) {
   socket.on('delete-messages', (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     bulkDeleteMessagesByIds(data, cb);
-  });
-
-  // ── Retroactively edit an attachment's tags (#tagging phase 3) ──────────────
-  // Replace the full tag set on a message that carries an upload. Editing your
-  // own message is always allowed; editing someone else's needs manage_tags.
-  // Minting a NEW tag needs manage_tags either way (same rule as the composer).
-  // Applying an existing tag to your own message is open. Broadcast so every
-  // viewer's Tags footer updates live. Not for DMs (E2E; server has no plaintext).
-  socket.on('set-message-tags', (data) => {
-    if (!data || typeof data !== 'object' || !isInt(data.messageId)) return;
-    if (!Array.isArray(data.tags)) return;
-    if (floodCheck('tagEdit')) return socket.emit('error-msg', 'Slow down a moment');
-
-    const msg = db.prepare('SELECT id, channel_id, user_id, content FROM messages WHERE id = ?').get(data.messageId);
-    if (!msg) return socket.emit('error-msg', 'Message not found');
-    if (!extractUploadPath(msg.content)) return socket.emit('error-msg', 'That message has no attachment to tag');
-
-    const channel = db.prepare('SELECT id, code, is_dm FROM channels WHERE id = ?').get(msg.channel_id);
-    if (!channel || channel.is_dm) return;   // DMs are E2E; no server-side tags
-
-    const isAdmin = socket.user.isAdmin;
-    const member = hasChannelAccess(channel.id);
-    if (!member && !isAdmin) return socket.emit('error-msg', 'Not a member of this channel');
-
-    const isOwn = msg.user_id === socket.user.id;
-    const canManage = isAdmin || userHasPermission(socket.user.id, 'manage_tags', channel.id);
-    if (!isOwn && !canManage) return socket.emit('error-msg', 'You cannot edit tags on this message');
-
-    // One picture of several sent together (#5799) can be named by `url`.
-    const relPath = typeof data.url === 'string' ? data.url : null;
-    if (relPath && !extractUploadPaths(msg.content).includes(relPath)) return socket.emit('error-msg', 'That message has no attachment to tag');
-
-    try {
-      const { maxTags, maxLen } = effectiveLimits(db);
-      const applied = setMessageTags(db, {
-        messageId: msg.id,
-        content: msg.content,
-        tagNames: data.tags,
-        userId: socket.user.id,
-        canCreate: canManage,   // creating a new tag always needs manage_tags
-        maxTags,
-        maxLen,
-        relPath,
-        access: tagAccessIn(channel.id),
-      });
-      io.to(`channel:${channel.code}`).emit('message-tags-updated', {
-        channelCode: channel.code,
-        messageId: msg.id,
-        tags: relPath ? messageTags(db, msg.id) : applied,
-      });
-    } catch (e) {
-      console.error('set-message-tags error:', e.message);
-      socket.emit('error-msg', 'Failed to update tags');
-    }
-  });
-
-  // ── Bulk tag management from the media gallery (#tagging phase 3b) ───
-  // Replace or append tags across many selected attachments in one action.
-  // Gated to manage_tags (or admin), the curation permission, which also
-  // lets it mint new tags. Per message: replace clears then relinks (an empty
-  // list wipes all tags); append is additive and deduped. Broadcasts
-  // message-tags-updated per message so any open footers repaint live, and
-  // returns each message's full resulting set so the gallery updates in place.
-  socket.on('bulk-tag-messages', (data, cb) => {
-    const ack = typeof cb === 'function' ? cb : () => {};
-    if (!data || typeof data !== 'object') return ack({ error: 'Bad request' });
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return ack({ error: 'Bad channel' });
-    const mode = data.mode === 'append' ? 'append' : (data.mode === 'replace' ? 'replace' : null);
-    if (!mode) return ack({ error: 'Bad mode' });
-    if (!Array.isArray(data.tags)) return ack({ error: 'Bad request' });
-    // The gallery names each file it changes (`items`), so one picture of
-    // several sent together (#5799) keeps its own set. `messageIds` alone
-    // still works, on each message's first file as before.
-    const items = Array.isArray(data.items)
-      ? data.items.filter(it => it && isInt(it.messageId) && typeof it.url === 'string').slice(0, 500)
-      : null;
-    const messageIds = items
-      ? Array.from(new Set(items.map(it => it.messageId)))
-      : Array.isArray(data.messageIds)
-        ? Array.from(new Set(data.messageIds.filter(isInt))).slice(0, 500)
-        : [];
-    if (!messageIds.length) return ack({ error: 'No messages selected' });
-    if (floodCheck('tagEdit')) return ack({ error: 'Slow down a moment' });
-
-    // Appending nothing is a deliberate no-op (replacing with nothing clears).
-    if (mode === 'append' && data.tags.length === 0) return ack({ ok: true, updated: 0, results: [] });
-
-    const channel = db.prepare('SELECT id, code, is_dm FROM channels WHERE code = ?').get(code);
-    if (!channel) return ack({ error: 'Channel not found' });
-    if (channel.is_dm) return ack({ error: 'Cannot tag in DMs' });
-
-    const isAdmin = socket.user.isAdmin;
-    const member = hasChannelAccess(channel.id);
-    if (!member && !isAdmin) return ack({ error: 'Not a member of this channel' });
-
-    const canManage = isAdmin || userHasPermission(socket.user.id, 'manage_tags', channel.id);
-    if (!canManage) return ack({ error: 'You need the manage tags permission' });
-
-    const readFull = db.prepare(
-      `SELECT ut.name FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
-        WHERE at.message_id = ? ORDER BY ut.name_norm`
-    );
-    const results = [];
-    const { maxTags, maxLen } = effectiveLimits(db);
-    const access = tagAccessIn(channel.id);
-    try {
-      if (items) {
-        const msgs = new Map();
-        for (const it of items) {
-          if (!msgs.has(it.messageId)) msgs.set(it.messageId, db.prepare('SELECT id, content, channel_id FROM messages WHERE id = ?').get(it.messageId) || null);
-          const msg = msgs.get(it.messageId);
-          if (!msg || msg.channel_id !== channel.id) continue;
-          if (!extractUploadPaths(msg.content).includes(it.url)) continue;
-          const args = { messageId: msg.id, content: msg.content, userId: socket.user.id, canCreate: true, maxTags, maxLen, access };
-          if (mode === 'replace') setMessageTags(db, { ...args, tagNames: data.tags, relPath: it.url });
-          else applyTagsToFiles(db, { ...args, perFile: [{ url: it.url, tags: data.tags }] });
-          results.push({ messageId: msg.id, url: it.url, tags: fileTags(db, msg.id, it.url) });
-        }
-        for (const msg of msgs.values()) {
-          if (!msg || msg.channel_id !== channel.id) continue;
-          io.to(`channel:${channel.code}`).emit('message-tags-updated', {
-            channelCode: channel.code, messageId: msg.id, tags: messageTags(db, msg.id),
-          });
-        }
-        return ack({ ok: true, updated: results.length, results });
-      }
-      for (const id of messageIds) {
-        const msg = db.prepare('SELECT id, content, channel_id FROM messages WHERE id = ?').get(id);
-        if (!msg || msg.channel_id !== channel.id) continue;
-        if (!extractUploadPath(msg.content)) continue;
-        const args = { messageId: msg.id, content: msg.content, tagNames: data.tags, userId: socket.user.id, canCreate: true, maxTags, maxLen, access };
-        if (mode === 'replace') setMessageTags(db, args);
-        else applyTagsToMessage(db, args);
-        // Read the full current set (append's return is only the new names).
-        const full = readFull.all(msg.id).map(r => r.name);
-        results.push({ messageId: msg.id, tags: full });
-        io.to(`channel:${channel.code}`).emit('message-tags-updated', {
-          channelCode: channel.code, messageId: msg.id, tags: full,
-        });
-      }
-    } catch (e) {
-      console.error('bulk-tag-messages error:', e.message);
-      return ack({ error: 'Failed to update tags' });
-    }
-    ack({ ok: true, updated: results.length, results });
   });
 
   // ── Burn-after-read mark + sweep (#5280) ────────────────────
@@ -812,77 +614,6 @@ module.exports = function register(socket, ctx) {
     });
   });
 
-  // ── Move messages ───────────────────────────────────────
-  socket.on('move-messages', (data, callback) => {
-    if (!data || typeof data !== 'object') return;
-    const cb = typeof callback === 'function' ? callback : () => {};
-
-    const messageIds = Array.isArray(data.messageIds) ? data.messageIds.filter(id => isInt(id)) : [];
-    if (messageIds.length === 0 || messageIds.length > 200) return cb({ error: 'Select between 1 and 200 messages' });
-
-    const fromCode = typeof data.fromChannel === 'string' ? data.fromChannel.trim() : '';
-    const toCode   = typeof data.toChannel   === 'string' ? data.toChannel.trim()   : '';
-    if (!fromCode || !toCode || fromCode === toCode) return cb({ error: 'Invalid channels' });
-    if (!/^[a-f0-9]{8}$/i.test(fromCode) || !/^[a-f0-9]{8}$/i.test(toCode)) return cb({ error: 'Invalid channel codes' });
-
-    const fromCh = db.prepare('SELECT id, name, is_dm, is_forum, role_gate FROM channels WHERE code = ?').get(fromCode);
-    const toCh   = db.prepare('SELECT id, name, is_dm, is_forum, read_only, text_enabled, media_enabled, role_gate FROM channels WHERE code = ?').get(toCode);
-    if (!fromCh || !toCh) return cb({ error: 'Channel not found' });
-    if (fromCh.is_dm || toCh.is_dm) return cb({ error: 'Cannot move messages to or from DMs' });
-
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'move_messages', fromCh.id)) {
-      return cb({ error: 'You need the Move Messages permission to move messages' });
-    }
-    // Moving is reading one channel and posting into another, so the mover
-    // needs to be able to do both: access to each end, and the right to post
-    // at the destination. Each message's text and files are checked against
-    // the destination in moveMessages.js.
-    if (!socket.user.isAdmin) {
-      if (!hasChannelAccess(fromCh.id) || !hasChannelAccess(toCh.id)) return cb({ error: 'Channel not found' });
-      if (toCh.read_only === 1 && !userHasPermission(socket.user.id, 'read_only_override', toCh.id)) {
-        return cb({ error: 'That channel is read-only' });
-      }
-      const muted = activeMuteNotice(socket.user.id);
-      if (muted) return cb({ error: muted });
-    }
-
-    // A thread comes along with its message; the rules are in moveMessages.js.
-    let result;
-    try {
-      result = moveToChannel(db, { from: fromCh, to: toCh, messageIds, isAdmin: socket.user.isAdmin });
-    } catch (err) {
-      console.error('Move messages error:', err);
-      return cb({ error: 'Failed to move messages' });
-    }
-    if (result.error) return cb({ error: result.error });
-    forumUnread.forget(fromCh.id);
-    forumUnread.forget(toCh.id);
-
-    // messageIds are the top-level messages: the source drops them from its
-    // feed and the destination reloads, which shows their threads' chips.
-    // No new-thread-message goes out for the replies, so no sounds or markers.
-    emitNaming(ctx, `channel:${fromCode}`, 'messages-moved', {
-      channelCode: fromCode,
-      messageIds: result.moved,
-      toChannel: toCode
-    }, toCh, ['toChannel']);
-    emitNaming(ctx, `channel:${toCode}`, 'messages-received', {
-      channelCode: toCode,
-      fromChannel: fromCode,
-      messageIds: result.moved,
-      brought: result.brought
-    }, fromCh, ['fromChannel']);
-
-    if (typeof logAudit === 'function') {
-      logAudit({
-        actor: socket.user, action: 'messages_move',
-        target_type: 'channel', target_id: toCh.id, target_name: toCh.name,
-        details: { fromChannel: fromCh.name, messages: result.moved.length, broughtReplies: result.brought.length, messageIds: result.moved },
-      });
-    }
-    cb({ success: true, moved: result.moved.length, brought: result.brought.length, kept: result.kept.length });
-  });
-
   // ── Pins, protection and reactions ──────────────────────
   registerMessageMarks(socket, ctx);
 
@@ -901,302 +632,10 @@ module.exports = function register(socket, ctx) {
     }),
   });
   registerMessageSending(socket, shared);
+  registerMessageThreads(socket, shared);
+  registerMessageMoves(socket, shared);
+  registerMessageTags(socket, shared);
   registerPolls(socket, shared);
   registerForumTopics(socket, shared);
   registerTopicCohosts(socket, shared);
-
-  // ═══════════════════════════════════════════════════════
-  // THREADS
-  // ═══════════════════════════════════════════════════════
-
-  // ── Get thread messages ─────────────────────────────────
-  socket.on('get-thread-messages', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const parentId = isInt(data.parentId) ? data.parentId : null;
-    if (!parentId) return;
-
-    // Look up the channel from the parent message rather than relying on
-    // socket.currentChannel: the thread panel can persist across channel
-    // switches, and a stale currentChannel would silently empty the thread
-    // (issue: web users seeing 28 replies but no messages, mobile fine).
-    const parent = threadParent(db, parentId);
-    if (!parent) return;
-    if (parent.is_dm) return; // Threads are not available in DMs
-    const channel = { id: parent.channel_id };
-
-    // Verify the user is a member of the channel (admins exempt).
-    const member = messageChannelMember(db, channel.id, socket.user.id);
-    if (!member && !socket.user.isAdmin) return;
-    // A role gate on the channel covers its threads too (#5597).
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id))) return;
-
-    // Opening a thread marks every reply in it seen for this account, and the
-    // person's other devices drop the unread dot too (#5641).
-    try {
-      openThreadRead(db, socket.user.id, parentId);
-      for (const [, s] of io.sockets.sockets) {
-        if (s !== socket && s.user && s.user.id === socket.user.id) s.emit('thread-read', { channelCode: parent.channel_code, parentId });
-      }
-    } catch (err) {
-      console.error('Thread read error:', err);
-    }
-
-    const messages = threadMessages(db, parentId);
-
-    // Enrich with reactions and reply context
-    const msgIds = messages.map(m => m.id);
-    const replyIds = [...new Set(messages.filter(m => m.reply_to).map(m => m.reply_to))];
-
-    const replyMap = new Map(threadReplyContexts(db, replyIds).map(row => [row.id, row]));
-    const reactionMap = reactionsByMessage(reactionsForMessages(db, msgIds));
-    if (msgIds.length > 0) ferryReactions.mergeInto(db, msgIds, reactionMap);
-
-    // Attachment tags on the replies' pictures, for their footers and the
-    // Edit tags entry on the image menu (#5682).
-    const threadTagMap = new Map();
-    if (msgIds.length > 0) {
-      const ph = msgIds.map(() => '?').join(',');
-      db.prepare(`
-        SELECT at.message_id, ut.name
-        FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
-        WHERE at.message_id IN (${ph}) ORDER BY ut.name_norm
-      `).all(...msgIds).forEach(r => {
-        if (!threadTagMap.has(r.message_id)) threadTagMap.set(r.message_id, []);
-        const arr = threadTagMap.get(r.message_id);
-        if (!arr.includes(r.name)) arr.push(r.name);
-      });
-    }
-
-    const threadBotParts = botComponents.lookup(db, msgIds);
-    const threadBots = botIds(db, messages.map(m => m.user_id));
-    const enriched = messages.map(m => {
-      const obj = formatThreadMessage(m, replyMap.get(m.reply_to), reactionMap.get(m.id));
-      if (threadBotParts.has(m.id)) Object.assign(obj, threadBotParts.get(m.id));
-      if (threadBots.has(m.user_id)) obj.bot = true;
-      const atags = threadTagMap.get(m.id);
-      if (atags && atags.length) obj.attachmentTags = atags;
-      return obj;
-    });
-
-    socket.emit('thread-messages', {
-      parentId,
-      // Closed and blog mode: the client shows the post_part replies with the
-      // post and the rest under Comments.
-      ...runSync(topicThreadFields(db, { id: channel.id, is_forum: parent.is_forum }, parent, socket.user.id, enriched)),
-      ...formatThreadParent(parent),
-      messages: enriched
-    });
-  });
-
-  // ── Send message to thread ──────────────────────────────
-  socket.on('send-thread-message', (data, callback) => {
-    if (!data || typeof data !== 'object') return;
-    const parentId = isInt(data.parentId) ? data.parentId : null;
-    let content = typeof data.content === 'string' ? data.content.trim() : '';
-    const parts = botParts(data);
-    if (parts.error) return socket.emit('error-msg', parts.error);
-    // A bot account's ephemeral reply, as in the channel (send-message).
-    const ephemeralTo = socket.user.botAccount && data.ephemeral === true ? Number(data.recipientId) : null;
-    if (ephemeralTo !== null && !(Number.isInteger(ephemeralTo) && ephemeralTo > 0)) {
-      return socket.emit('error-msg', 'recipientId is required when ephemeral is true');
-    }
-    if (!parentId || (!content && !parts.any)) return;
-    // A silent reply makes no sound for anyone (src/silentMessages.js).
-    const tSilent = takeSilent(content, data.silent);
-    content = tSilent.content.trim();
-
-    if (floodCheck('message')) return;
-
-    // Resolve channel via the parent message (not socket.currentChannel) so
-    // sending from a thread panel still works after the user has navigated
-    // away from the parent's channel. (#thread-blank-web)
-    const parent = threadParent(db, parentId);
-    if (!parent || parent.thread_id) return; // Can't create sub-threads
-    if (parent.is_dm) return socket.emit('error-msg', 'Threads are not available in DMs');
-    const code = parent.channel_code;
-    const channel = { id: parent.channel_id, is_dm: parent.is_dm };
-
-    // Verify the user is a member of the channel (admins exempt).
-    const tMember = messageChannelMember(db, channel.id, socket.user.id);
-    if (!tMember && !socket.user.isAdmin) return;
-    // A role gate on the channel covers its threads too (#5597).
-    if (!socket.user.isAdmin && !ctx.roleGateAllows(socket.user.id, db.prepare('SELECT id, role_gate FROM channels WHERE id = ?').get(channel.id))) return;
-
-    // A closed forum topic takes no more replies, except from moderators
-    // (delete_message, the same people who may close it) and admins.
-    if (parent.is_forum && parent.closed && !socket.user.isAdmin &&
-        !userHasPermission(socket.user.id, 'delete_message', channel.id)) {
-      return socket.emit('error-msg', 'This topic is closed');
-    }
-    if (ephemeralTo && !messageChannelMember(db, channel.id, ephemeralTo)) {
-      return socket.emit('error-msg', 'recipientId must be a member of this channel');
-    }
-
-    // ── Moderation controls (#5483) ───────────────────────
-    // This handler grew up alongside send-message but never picked up the
-    // checks that live there, so a thread reply was a way around all of them.
-    // @birdcrazy noticed links posting freely in threads; the mute bypass and
-    // the missing length cap were sitting in the same gap.
-    const tMaxRow = db.prepare("SELECT value FROM server_settings WHERE key = 'max_message_chars'").get();
-    const tMax = parseInt(tMaxRow?.value) || 2000;
-    // Pictures sent together are one reply too (#5799), held to the same
-    // count and typed length as in the channel.
-    const tSizeWhy = mediaGroup.refusal(content, { maxChars: tMax, maxAttachments: maxAttachmentsSetting() });
-    if (tSizeWhy) return socket.emit('error-msg', tSizeWhy);
-
-    const tMute = muteNotice(getActiveMute(db, socket.user.id));
-    if (tMute) return socket.emit('error-msg', tMute);
-
-    const tChannelRow = db.prepare('SELECT read_only, text_enabled, media_enabled FROM channels WHERE id = ?').get(channel.id);
-    if (tChannelRow && tChannelRow.read_only === 1 && !socket.user.isAdmin &&
-        !userHasPermission(socket.user.id, 'read_only_override', channel.id)) {
-      return socket.emit('error-msg', 'This channel is read-only');
-    }
-    // The channel's text and media switches, as send-message applies them.
-    const tSwitchWhy = tChannelRow && messageFiles.switchRefusal(tChannelRow, content, socket.user);
-    if (tSwitchWhy) return socket.emit('error-msg', tSwitchWhy);
-
-    if (refuseYoungAccount(channel.id)) return;
-    content = sanitizeText(content);
-    if (enforceAutomod(content, { surface: 'message', channelId: channel.id, markdown: true })) return;
-    if (parts.any && enforceAutomod(botComponents.plainText(parts), { surface: 'message', channelId: channel.id, markdown: true })) return;
-    const tSlow = slowModeRefusal(channel.id);
-    if (tSlow) return socket.emit('error-msg', tSlow);
-
-    const safeContent = pingSafe(content, socket.user.id, channel.id);
-    if (!safeContent && !parts.any) return;
-
-    let replyTo = isInt(data.replyTo) ? data.replyTo : null;
-    const blog = runSync(forumBlog.blogMode(db, channel.id));
-    if (replyTo) {
-      // A reply in the thread, or the topic's own opening post (a comment on
-      // the first picture of a blog post, #5753).
-      const replyMsg = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(replyTo);
-      if (!replyMsg || (replyMsg.thread_id !== parentId && replyTo !== parentId)) replyTo = null;
-      // Outside a blog, a reply to the thread's first message is just a
-      // reply in the thread; some clients send it on every message.
-      if (replyTo === parentId && !blog.on) replyTo = null;
-    }
-    if (blog.picsOnly && !runSync(forumBlog.commentAllowed(db, parent, { userId: socket.user.id, replyTo }))) {
-      return socket.emit('error-msg', 'In this blog, comments go on a picture: open its comments and write there');
-    }
-    if (ephemeralTo) {
-      sendEphemeral({ code, channelId: channel.id, recipientId: ephemeralTo, content: safeContent, parts, fields: {
-        reply_to: replyTo,
-        replyContext: replyTo ? toReplyContext(threadReplyContexts(db, [replyTo])[0]) : null,
-        thread_id: parentId,
-        silent: tSilent.silent ? true : undefined,
-      } });
-      if (typeof callback === 'function') callback({ success: true });
-      return;
-    }
-
-    const blogComment = forumBlog.authorComment(parent, { userId: socket.user.id, replyTo, asComment: data.asComment });
-
-    try {
-      const result = insertThreadReply(db, {
-        channelId: channel.id, userId: socket.user.id, content: safeContent, parentId, replyTo,
-        silent: tSilent.silent ? 1 : 0, blogComment,
-      });
-      // Your own reply is not news to you (#5641).
-      advanceThreadRead(db, socket.user.id, parentId, result.lastInsertRowid);
-
-      const message = {
-        id: result.lastInsertRowid,
-        content: safeContent,
-        created_at: new Date().toISOString(),
-        username: socket.user.displayName,
-        user_id: socket.user.id,
-        bot: socket.user.botAccount || undefined,
-        avatar: socket.user.avatar || null,
-        avatar_shape: socket.user.avatar_shape || 'circle',
-        border: socket.user.border || null,
-        borderTransform: socket.user.borderTransform || null,
-        animateProfile: socket.user.animate_profile || 'trigger',
-        reply_to: replyTo,
-        replyContext: null,
-        reactions: [],
-        edited_at: null,
-        thread_id: parentId,
-        silent: tSilent.silent ? true : undefined
-      };
-      if (parts.any) {
-        botComponents.record(db, message.id, parts);
-        if (parts.embeds?.length) message.embeds = parts.embeds;
-        if (parts.components?.length) message.components = parts.components;
-      }
-
-      if (replyTo) message.replyContext = toReplyContext(threadReplyContexts(db, [replyTo])[0]);
-      // Blog mode (#5742): the server, not the sender, says whether this is
-      // part of the post or a comment.
-      if (blog.on) message.post_part = !!isBlogPart(db, message.id);
-
-      // Everyone in the channel gets the reply; the ones taking part in the
-      // thread are named so only they hear it (threadNotify.js).
-      const followers = threadNotify.followerIds(db, parentId);
-      const startedFor = threadNotify.startedFor(db, parentId, socket.user.id, followers);
-      io.to(`channel:${code}`).emit('new-thread-message', {
-        channelCode: code,
-        parentId,
-        message,
-        followerIds: followers,
-        ...(startedFor ? { threadStartedFor: startedFor } : {})
-      });
-      if (startedFor) {
-        sendPushNotifications(channel.id, code, channel.name, socket.user.id, socket.user.displayName,
-          `Started a thread on your message: ${safeContent}`,
-          { onlyUserIds: [startedFor], replyToUserId: startedFor, silent: !!tSilent.silent });
-      }
-      // A reply in the thread pushes its author too, unless the sender turned that off.
-      const repliedTo = message.replyContext?.user_id;
-      if (repliedTo && repliedTo !== socket.user.id && repliedTo !== startedFor && socket.replyPing !== false) {
-        sendPushNotifications(channel.id, code, channel.name, socket.user.id, socket.user.displayName, safeContent,
-          { onlyUserIds: [repliedTo], replyToUserId: repliedTo, silent: !!tSilent.silent });
-      }
-
-      // Update thread preview on the parent message for all users
-      const threadCount = db.prepare('SELECT COUNT(*) as count FROM messages WHERE thread_id = ?').get(parentId);
-      const lastMsg = db.prepare(`
-        SELECT m.id, m.content, m.created_at, COALESCE(u.display_name, u.username) as username
-        FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.thread_id = ? ORDER BY m.created_at DESC LIMIT 1
-      `).get(parentId);
-
-      // Get up to 5 unique participants
-      const participants = db.prepare(`
-        SELECT DISTINCT COALESCE(u.display_name, u.username) as username, u.avatar, COALESCE(u.avatar_shape, 'circle') as avatar_shape
-        FROM messages m JOIN users u ON m.user_id = u.id
-        WHERE m.thread_id = ? ORDER BY m.created_at DESC LIMIT 5
-      `).all(parentId);
-
-      io.to(`channel:${code}`).emit('thread-updated', {
-        channelCode: code,
-        parentId,
-        thread: {
-          count: threadCount.count,
-          lastReplyAt: lastMsg ? lastMsg.created_at : null,
-          lastReplyId: lastMsg ? lastMsg.id : null,
-          // Lets forum cards light up for everyone but the person who replied (#5641).
-          senderId: socket.user.id,
-          participants: participants.map(p => ({ username: p.username, avatar: p.avatar, avatarShape: p.avatar_shape })),
-          ...runSync(forumBlog.threadExtras(db, channel.id, parentId))
-        }
-      });
-
-      // A reply in a forum topic follows the topic to its Discord post, after
-      // the broadcast so Discord never holds up the Haven side.
-      ferryRelayReply?.({
-        channelId: channel.id,
-        parentId,
-        user: socket.user,
-        body: safeContent,
-        notify: (msg) => socket.emit('error-msg', msg),
-      });
-
-      if (typeof callback === 'function') callback({ success: true });
-    } catch (err) {
-      console.error('send-thread-message error:', err.message);
-      if (typeof callback === 'function') callback({ error: 'Failed to send thread message' });
-    }
-  });
 };

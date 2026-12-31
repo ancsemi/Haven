@@ -11,7 +11,7 @@
 // Some of what a message can carry is SQLite only for now, and the PostgreSQL
 // server refuses it rather than sending the message without it: messages that
 // delete themselves or burn after reading (their timers run on SQLite only),
-// official marks, attachment tags, Discord targets, and what bot accounts
+// official marks, Discord targets, and what bot accounts
 // send. Push, outgoing webhooks and the Discord bridge are not on PostgreSQL
 // either; those are simply not called there.
 
@@ -32,8 +32,8 @@ const { pollVotesView, parsePoll } = require('../polls');
 const { pingSafeSteps } = require('./polls');
 const { topicList, forumTopics, decorateTopics } = require('./forumLists');
 const { topicTitle, pickTopicTags } = require('../forumTopics');
-const { applyTagsToMessage, applyTagsToFiles, effectiveLimits } = require('../uploadTags');
-const { tagAccess } = require('../uploadTagRoles');
+const { applyTagsToMessageSteps, applyTagsToFilesSteps, readLimits } = require('../uploadTags');
+const { heldRoleSteps } = require('../uploadTagRoles');
 const { utcStamp, isInt, isString, sanitizeText, parseBorderTransform, toReplyContext, NEW_DMS_PER_HOUR } = require('./helpers');
 const { sizeCeiling, sizeRefusal, isGroupEnvelope } = require('../messageLimits');
 const { REPLY_CONTEXT_SELECT, insertMessage, getActiveMute, muteNotice } = require('../db/messagePosting');
@@ -142,20 +142,24 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   // upload's URL, or `mediaTags`, one entry per picture sent together
   // (#5799). Not on E2E DMs (the server never sees their plaintext).
   // Minting a new tag needs manage_tags; applying an existing one is open to
-  // uploaders. Best effort: a failure here never sinks the message. SQLite.
-  function applyTags(channel, messageId, content, data) {
+  // uploaders. On SQLite a failure here only drops the tags; on PostgreSQL
+  // it fails the send, since the transaction cannot carry on past it.
+  function* applyTags(tx, perms, channel, messageId, content, data) {
     if (channel.is_dm) return [];
     const perFile = Array.isArray(data.mediaTags) && data.mediaTags.length;
     if (!perFile && !(Array.isArray(data.attachmentTags) && data.attachmentTags.length)) return [];
+    const user = socket.user;
     try {
       const options = {
-        messageId, content, userId: socket.user.id, ...effectiveLimits(db),
-        canCreate: socket.user.isAdmin || ctx.userHasPermission(socket.user.id, 'manage_tags', null),
-        access: tagAccess(db, { userId: socket.user.id, isAdmin: !!socket.user.isAdmin, channelIds: ctx.getChannelRoleChain(channel.id) }),
+        messageId, content, userId: user.id, ...(yield* readLimits(tx)),
+        canCreate: user.isAdmin || !!(yield perms.userHasPermission(user.id, 'manage_tags', null)),
+        access: user.isAdmin ? { all: true, held: new Set() }
+          : { all: false, held: yield* heldRoleSteps(tx, user.id, yield perms.getChannelRoleChain(channel.id)) },
       };
-      return (perFile ? applyTagsToFiles(db, { ...options, perFile: data.mediaTags })
-        : applyTagsToMessage(db, { ...options, tagNames: data.attachmentTags })) || [];
+      return (perFile ? yield* applyTagsToFilesSteps(tx, { ...options, perFile: data.mediaTags })
+        : yield* applyTagsToMessageSteps(tx, { ...options, tagNames: data.attachmentTags })) || [];
     } catch (err) {
+      if (pg) throw err;
       console.warn('send-message attachment tagging failed:', err.message);
       return [];
     }
@@ -312,8 +316,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
       // Burn after reading, in DMs only, for up to five minutes (#5280).
       const burnAsked = parseInt(data.burnSeconds);
       const burnSeconds = channel.is_dm && Number.isFinite(burnAsked) && burnAsked >= 1 && burnAsked <= 300 ? burnAsked : 0;
-      const tagged = !channel.is_dm && ((Array.isArray(data.mediaTags) && data.mediaTags.length) || (Array.isArray(data.attachmentTags) && data.attachmentTags.length));
-      if (pg && (burnSeconds || data.highlight === true || tagged || data.ferryDiscordUserId || /^=>\S/.test(content.trim()))) {
+      if (pg && (burnSeconds || data.highlight === true || data.ferryDiscordUserId || /^=>\S/.test(content.trim()))) {
         return refuse(UNAVAILABLE);
       }
 
@@ -389,7 +392,7 @@ module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
         topicTitle: topic?.title ?? null, topicTags: topic?.tags.length ? JSON.stringify(topic.tags) : null, topicNsfw: topic?.nsfw ? 1 : 0,
       });
       const id = row.lastInsertRowid;
-      const appliedTags = pg ? [] : applyTags(channel, id, content, data);
+      const appliedTags = yield* applyTags(tx, perms, channel, id, content, data);
       const message = {
         id, content,
         title: topic?.title || undefined, tags: topic?.tags.length ? topic.tags : undefined, nsfw: topic?.nsfw || undefined,
