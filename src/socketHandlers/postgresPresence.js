@@ -24,7 +24,8 @@ async function channelMembers(db, channel, permissions) {
   return allowed;
 }
 
-function createPostgresPresence(io, db, permissions) {
+// activity: what each member is doing right now (src/activity.js), if known.
+function createPostgresPresence(io, db, permissions, activity = () => null) {
   const statusWrites = new Map();
 
   async function emitMembers(code) {
@@ -49,6 +50,8 @@ function createPostgresPresence(io, db, permissions) {
           animateProfile: row.animate_profile || 'trigger', birthday: row.birthday,
           status: row.status || 'online', statusText: row.status_text || '',
           roles: await permissions.getUserRoles(row.id), effectiveLevel: await permissions.getUserEffectiveLevel(row.id, channel.id),
+          role: await permissions.getUserHighestRole(row.id, channel.id),
+          activity: (online && await activity()?.getPublicActivity(row.id)) || null,
         });
       }
     }
@@ -61,6 +64,7 @@ function createPostgresPresence(io, db, permissions) {
       if (!user) continue;
       member.status = user.status;
       member.statusText = user.statusText;
+      if (user.status === 'invisible') member.activity = null;
     }
     const publicUsers = [];
     const hidden = new Map();

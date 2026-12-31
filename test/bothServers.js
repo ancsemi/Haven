@@ -62,7 +62,7 @@ async function openDatabase(kind, data, cleanup) {
   } };
 }
 
-async function startServer(kind, t) {
+async function startServer(kind, t, { preload = [] } = {}) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), `haven-both-${kind}-`));
   const cleanup = [];
   const sockets = [];
@@ -88,7 +88,7 @@ async function startServer(kind, t) {
   const base = `http://127.0.0.1:${port}`;
   const env = { ...process.env, HAVEN_DATA_DIR: data, JWT_SECRET, ADMIN_USERNAME: 'admin', FORCE_HTTP: 'true', HOST: '127.0.0.1', PORT: String(port) };
   delete env.HAVEN_DATABASE_URL;
-  server = spawn(process.execPath, ['-r', path.join(__dirname, 'allowPostgresPreview.js'), 'server.js'], {
+  server = spawn(process.execPath, ['allowPostgresPreview.js', ...preload].flatMap(file => ['-r', path.join(__dirname, file)]).concat('server.js'), {
     cwd: path.join(__dirname, '..'), env: { ...env, ...backend.env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output += chunk; });
@@ -126,13 +126,14 @@ async function startServer(kind, t) {
   }
   // Resolves once the server has handled everything this socket sent.
   const drain = socket => socket.timeout(10000).emitWithAck('get-thread-read-state', { parentIds: [] });
-  return { kind, db, account, connect, channelWith, drain };
+  return { kind, db, base, data, account, connect, channelWith, drain };
 }
 
-function onBothServers(name, scenario) {
+// `preload` names files in test/ for the server to load before it starts.
+function onBothServers(name, scenario, options) {
   for (const kind of ['sqlite', 'postgres']) {
     test(`${name} (${kind})`, { skip: kind === 'postgres' && !process.env.HAVEN_TEST_POSTGRES_URL, timeout: 90000 },
-      async t => scenario(t, await startServer(kind, t)));
+      async t => scenario(t, await startServer(kind, t, options)));
   }
 }
 

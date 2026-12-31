@@ -52,10 +52,8 @@ const registrationSettings = {
 };
 const setSetting = db.prepare('INSERT OR REPLACE INTO server_settings (key, value) VALUES (?, ?)');
 for (const [key, value] of Object.entries(registrationSettings)) setSetting.run(key, value);
-// The Postgres preview takes no uploads, so it offers no profile picture.
-const avatarMb = (mb) => (db.async.kind === 'postgres' ? null : mb);
 const registrationInfo = () => ({
-  requiresToken: true, invitesBypassToken: true, captchaEnabled: true, turnstileSiteKey: 'public-site-key', maxAvatarMb: avatarMb(5),
+  requiresToken: true, invitesBypassToken: true, captchaEnabled: true, turnstileSiteKey: 'public-site-key', maxAvatarMb: 5,
 });
 const registrationFallback = { requiresToken: false, captchaEnabled: false, turnstileSiteKey: '' };
 const token = jwt.sign({ id: alice, username: 'alice', pwv: 1 }, process.env.JWT_SECRET);
@@ -196,7 +194,7 @@ for (const backend of ['sqlite', 'postgres']) {
         }
         await update.run('99', 'max_avatar_mb');
         assert.deepEqual(await call('GET', '/registration-info', null, ''), { status: 200, body: {
-          requiresToken: false, invitesBypassToken: false, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
+          requiresToken: false, invitesBypassToken: false, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: 2,
         } });
 
         await update.run('true', 'registration_token_enabled');
@@ -205,12 +203,12 @@ for (const backend of ['sqlite', 'postgres']) {
         await update.run('true', 'registration_captcha_enabled');
         await update.run('   ', 'turnstile_site_key');
         assert.deepEqual(await call('GET', '/registration-info', null, ''), { status: 200, body: {
-          requiresToken: false, invitesBypassToken: true, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
+          requiresToken: false, invitesBypassToken: true, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: 2,
         } });
 
         for (const key of Object.keys(registrationSettings)) await remove.run(key);
         assert.deepEqual(await call('GET', '/registration-info', null, ''), { status: 200, body: {
-          requiresToken: false, invitesBypassToken: false, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: avatarMb(2),
+          requiresToken: false, invitesBypassToken: false, captchaEnabled: false, turnstileSiteKey: '', maxAvatarMb: 2,
         } });
       } finally {
         for (const [key, value] of Object.entries(registrationSettings)) {
