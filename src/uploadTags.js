@@ -19,6 +19,7 @@
 // without one, restricted tags are left out, so a caller that forgets fails
 // closed.
 
+const { runSync, runAsync } = require('./db/transactionSteps');
 const { canUseTag, usableTagSql } = require('./uploadTagRoles');
 
 // Defaults, plus the hard technical ceilings the admin setting is clamped to.
@@ -38,11 +39,16 @@ function clampInt(raw, lo, hi, def) {
   return Math.max(lo, Math.min(hi, n));
 }
 function effectiveLimits(db) {
+  const steps = readLimits(db);
+  return db.kind === 'postgres' ? runAsync(steps) : runSync(steps);
+}
+
+function* readLimits(db) {
   let maxTags = MAX_TAGS_PER_ATTACHMENT, maxLen = MAX_TAG_LEN;
   try {
     const get = db.prepare('SELECT value FROM server_settings WHERE key = ?');
-    maxTags = clampInt(get.get('max_tags_per_attachment')?.value, 1, MAX_TAGS_CEIL, MAX_TAGS_PER_ATTACHMENT);
-    maxLen  = clampInt(get.get('max_tag_len')?.value, 1, MAX_TAG_LEN_CEIL, MAX_TAG_LEN);
+    maxTags = clampInt((yield get.get('max_tags_per_attachment'))?.value, 1, MAX_TAGS_CEIL, MAX_TAGS_PER_ATTACHMENT);
+    maxLen  = clampInt((yield get.get('max_tag_len'))?.value, 1, MAX_TAG_LEN_CEIL, MAX_TAG_LEN);
   } catch { /* keep defaults */ }
   return { maxTags, maxLen };
 }
@@ -268,7 +274,7 @@ function setMessageTags(db, { messageId, content, tagNames, userId, canCreate, m
 // to (roleId, null for anyone), for the management list.
 function listAllTags(db) {
   return db.prepare(
-    `SELECT ut.id, ut.name, ut.role_id AS roleId, COUNT(at.tag_id) AS uses
+    `SELECT ut.id, ut.name, ut.role_id AS "roleId", COUNT(at.tag_id) AS uses
        FROM upload_tags ut
        LEFT JOIN attachment_tags at ON at.tag_id = ut.id
       GROUP BY ut.id
@@ -282,7 +288,7 @@ function listAllTags(db) {
 // messages' footers afterwards.
 function messageTargetsForTag(db, tagId) {
   return db.prepare(
-    `SELECT DISTINCT at.message_id AS messageId, c.code AS channelCode
+    `SELECT DISTINCT at.message_id AS "messageId", c.code AS "channelCode", c.id, c.is_dm, c.role_gate
        FROM attachment_tags at
        JOIN messages m ON m.id = at.message_id
        JOIN channels c ON c.id = m.channel_id
@@ -293,64 +299,72 @@ function messageTargetsForTag(db, tagId) {
 // Mint a vocabulary entry from the admin panel. get-or-create by normalized
 // name: returns { error:'invalid' } for a bad name, { error:'exists', id, name }
 // if it already exists, else { id, name }.
-function createTag(db, { name, userId, maxLen = MAX_TAG_LEN }) {
+function createTag(db, options) {
+  const steps = insertTag(db, options);
+  return db.kind === 'postgres' ? runAsync(steps) : runSync(steps);
+}
+
+function* insertTag(db, { name, userId, maxLen = MAX_TAG_LEN }) {
   const norm = normalizeTagName(name, maxLen);
   if (!norm) return { error: 'invalid' };
-  const existing = db.prepare('SELECT id, name FROM upload_tags WHERE name_norm = ?').get(norm.norm);
-  if (existing) return { error: 'exists', id: existing.id, name: existing.name };
-  const res = db.prepare(
-    'INSERT INTO upload_tags (name, name_norm, created_by) VALUES (?, ?, ?)'
-  ).run(norm.name, norm.norm, userId || null);
-  return { id: res.lastInsertRowid, name: norm.name };
+  const created = yield db.prepare(
+    `INSERT INTO upload_tags (name, name_norm, created_by) VALUES (?, ?, ?)
+     ON CONFLICT (name_norm) DO NOTHING RETURNING id, name`
+  ).get(norm.name, norm.norm, userId || null);
+  if (created) return created;
+  const existing = yield db.prepare('SELECT id, name FROM upload_tags WHERE name_norm = ?').get(norm.norm);
+  return { error: 'exists', id: existing.id, name: existing.name };
 }
 
 // Rename a tag in place. A rename whose normalized form collides with a
 // DIFFERENT existing tag is a MERGE: this tag's links are repointed onto the
 // existing one (deduped) and this tag row is dropped, so no duplicate vocabulary
-// entry is created. Returns { ok, merged, targets } (targets = affected messages
+// entry is created. Returns { ok, before, merged, targets } (affected messages
 // gathered before the change) or { error }.
-function renameTag(db, { tagId, newName, maxLen = MAX_TAG_LEN }) {
-  const tag = db.prepare('SELECT id, name, name_norm FROM upload_tags WHERE id = ?').get(tagId);
+function* renameTag(db, { tagId, newName, maxLen = MAX_TAG_LEN }) {
+  const tag = yield db.prepare('SELECT id, name, name_norm FROM upload_tags WHERE id = ?' + db.sql.lock('update')).get(tagId);
   if (!tag) return { error: 'not_found' };
   const norm = normalizeTagName(newName, maxLen);
   if (!norm) return { error: 'invalid' };
 
-  // Same key (only a casing/spacing change): just update the display name.
+  const targets = yield messageTargetsForTag(db, tag.id);
+  // A display-only change keeps the same key and associations.
   if (norm.norm === tag.name_norm) {
     if (norm.name !== tag.name) {
-      db.prepare('UPDATE upload_tags SET name = ? WHERE id = ?').run(norm.name, tag.id);
+      yield db.prepare('UPDATE upload_tags SET name = ? WHERE id = ?').run(norm.name, tag.id);
     }
-    return { ok: true, merged: false, targets: messageTargetsForTag(db, tag.id) };
+    return { ok: true, before: tag.name, merged: false, targets };
   }
 
-  const targets = messageTargetsForTag(db, tag.id);
-  const collision = db.prepare('SELECT id FROM upload_tags WHERE name_norm = ? AND id != ?').get(norm.norm, tag.id);
-  db.transaction(() => {
-    if (collision) {
-      // Repoint links onto the surviving tag; OR IGNORE drops rows that would
-      // duplicate an existing (message, file, tag) association, and the follow-up
-      // delete clears those skipped leftovers. Then retire this tag.
-      db.prepare('UPDATE OR IGNORE attachment_tags SET tag_id = ? WHERE tag_id = ?').run(collision.id, tag.id);
-      db.prepare('DELETE FROM attachment_tags WHERE tag_id = ?').run(tag.id);
-      db.prepare('DELETE FROM upload_tags WHERE id = ?').run(tag.id);
-    } else {
-      db.prepare('UPDATE upload_tags SET name = ?, name_norm = ? WHERE id = ?').run(norm.name, norm.norm, tag.id);
-    }
-  })();
-  return { ok: true, merged: !!collision, targets };
+  const collision = yield db.prepare('SELECT id FROM upload_tags WHERE name_norm = ?' + db.sql.lock('update')).get(norm.norm);
+  if (collision) {
+    // Preserve the destination's name and role. A file may already carry
+    // both tags, so copy only missing links before retiring the source.
+    yield db.prepare(
+      `INSERT INTO attachment_tags (message_id, rel_path, tag_id)
+       SELECT message_id, rel_path, ? FROM attachment_tags WHERE tag_id = ?
+       ON CONFLICT (message_id, rel_path, tag_id) DO NOTHING`
+    ).run(collision.id, tag.id);
+    yield* removeTag(db, tag.id);
+  } else {
+    yield db.prepare('UPDATE upload_tags SET name = ?, name_norm = ? WHERE id = ?').run(norm.name, norm.norm, tag.id);
+  }
+  return { ok: true, before: tag.name, merged: !!collision, targets };
 }
 
-// Hard-delete a tag and every attachment association it has. Returns
-// { ok, targets } (affected messages, gathered before deletion) or { error }.
-function deleteTag(db, { tagId }) {
-  const tag = db.prepare('SELECT id FROM upload_tags WHERE id = ?').get(tagId);
+function* removeTag(db, tagId) {
+  yield db.prepare('DELETE FROM attachment_tags WHERE tag_id = ?').run(tagId);
+  yield db.prepare('DELETE FROM upload_tags WHERE id = ?').run(tagId);
+}
+
+// Like renameTag, run within the caller's edit transaction so that the
+// affected messages, old name and final footers come from the same change.
+function* deleteTag(db, { tagId }) {
+  const tag = yield db.prepare('SELECT id, name FROM upload_tags WHERE id = ?' + db.sql.lock('update')).get(tagId);
   if (!tag) return { error: 'not_found' };
-  const targets = messageTargetsForTag(db, tag.id);
-  db.transaction(() => {
-    db.prepare('DELETE FROM attachment_tags WHERE tag_id = ?').run(tag.id);
-    db.prepare('DELETE FROM upload_tags WHERE id = ?').run(tag.id);
-  })();
-  return { ok: true, targets };
+  const targets = yield messageTargetsForTag(db, tag.id);
+  yield* removeTag(db, tag.id);
+  return { ok: true, before: tag.name, targets };
 }
 
 module.exports = {
