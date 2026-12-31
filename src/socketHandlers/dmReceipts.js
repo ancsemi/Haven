@@ -1,6 +1,7 @@
 'use strict';
 const { enabled, peerOf, markDelivered, status, logRead, readers } = require('../dmReceipts');
-module.exports = function register(socket, ctx) {
+const createPermissions = require('./asyncPermissions');
+module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const { io, db } = ctx;
   const uid = socket.user.id;
   const socketsOf = (id) => [...io.sockets.sockets.values()].filter(s => s.user?.id === id);
@@ -10,7 +11,7 @@ module.exports = function register(socket, ctx) {
   setImmediate(async () => { try { if (await hidden(uid)) return; for (const d of await markDelivered(db, uid)) await tell(d.peer, d.code, d.cid, uid); } catch (err) { console.error('dm-receipt delivered error:', err); } });
   let recent = [];
   const limited = () => { const now = Date.now(); recent = recent.filter(t => now - t < 10000); return recent.length >= 40 || (recent.push(now), false); };
-  socket.on('get-dm-receipt', async (data, callback) => {
+  on('get-dm-receipt', async (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (limited()) return cb({ error: 'Slow down a little' });
     try {
@@ -20,15 +21,20 @@ module.exports = function register(socket, ctx) {
       cb({ code: data.code, ...await status(db, p.cid, p.peer, socketsOf(p.peer).length > 0 && !(await hidden(p.peer)), uid) });
     } catch (err) { console.error('get-dm-receipt error:', err); cb({ error: 'Could not load the receipt' }); }
   });
-  socket.on('get-message-readers', async (data, callback) => {
+  // The author still has to pass the channel's role gate, as to read it.
+  const passesGate = async (messageId) => {
+    const ch = await (db.async || db).prepare('SELECT c.id, c.role_gate FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?').get(messageId);
+    return socket.user.isAdmin || (db.kind === 'postgres' ? createPermissions(db) : ctx).roleGateAllows(uid, ch);
+  };
+  on('get-message-readers', async (data, callback) => {
     const cb = typeof callback === 'function' ? callback : () => {};
     if (limited()) return cb({ error: 'Slow down a little' });
     try {
       const r = Number.isInteger(data?.messageId) && data.messageId > 0 ? await readers(db, data.messageId, uid) : null;
-      cb(r || { error: 'Only your own messages in channels and group chats show who saw them' });
+      cb((r && await passesGate(data.messageId)) ? r : { error: 'Only your own messages in channels and group chats show who saw them' });
     } catch (err) { console.error('get-message-readers error:', err); cb({ error: 'Could not load who saw this' }); }
   });
-  socket.on('mark-read', async (data) => {
+  on('mark-read', async (data) => {
     try {
       const code = typeof data?.code === 'string' ? data.code : '';
       if (!code || !Number.isInteger(data?.messageId) || data.messageId <= 0) return;

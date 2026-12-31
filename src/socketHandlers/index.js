@@ -98,6 +98,9 @@ const registerMoveToThread = require('./moveToThread');
 const registerChannelAddAll = require('./channelAddAll');
 const registerChannelMerge = require('./channelMerge');
 const registerMessageNsfw = require('./messageNsfw');
+const registerMessageSearch = require('./messageSearch');
+const registerChannelMedia = require('./channelMedia');
+const registerScheduledMessages = require('./scheduledMessages');
 const registerBlockedNames = require('./blockedNames');
 const registerAuditStream = require('./auditStream');
 const { createAuditStream } = require('../auditStream');
@@ -2922,6 +2925,11 @@ function setupSocketHandlers(io, db, opts = {}) {
     registerChannelAddAll(socket, ctx);
     registerChannelMerge(socket, ctx);
     registerMessageNsfw(socket, ctx);
+    registerMessageSearch(socket, ctx);
+    registerChannelMedia(socket, ctx);
+    registerScheduledMessages(socket, ctx);
+    // One for the whole server, started by the first connection.
+    global.__havenScheduleSweep ??= registerScheduledMessages.startScheduleSweep(ctx);
     registerBlockedNames(socket, ctx);
     registerAuditStream(socket, ctx);
     registerMessageLog(socket, ctx);
