@@ -95,7 +95,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     members: { sessionToken: generateTokenAsync, refresh: refreshMember, refreshAccount, announceRename },
     state: { activity },
   };
-  const settingEffects = createSettingEffects({ io, automod, channelUsers: new Map(), logAudit });
   const listSubscribers = new Set();
   const listRequests = new WeakMap();
   let listBroadcastRunning = false;
@@ -565,7 +564,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   const openRooms = () => new Set(viewers.values());
   const emitMembers = code => presence.emitMembers(code)
     .catch(err => console.warn('[postgres-preview] member list refresh failed:', err.code || err.message));
-  // What a server template sets off once it is applied.
+  // What a saved setting sets off, from the member defaults or a server template.
   const settingEffects = createSettingEffects({
     io, logAudit, onReferrerPolicyChange, emitOnlineUsers: emitMembers,
     automod: { linkPolicy, invalidate() { /* no settings are kept in memory here */ } },
