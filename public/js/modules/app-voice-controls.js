@@ -8,8 +8,8 @@ _bindVoiceControls() {
   // Voice buttons
   document.getElementById('voice-join-btn').addEventListener('click', () => this._joinVoice());
   document.getElementById('voice-join-mobile')?.addEventListener('click', () => {
+    // The panel stays open: mute, camera and hang up appear in it.
     this._joinVoice();
-    this._closeMobilePanels();
   });
   document.getElementById('voice-mute-btn').addEventListener('click', () => this._toggleMute());
   document.getElementById('voice-deafen-btn').addEventListener('click', () => this._toggleDeafen());

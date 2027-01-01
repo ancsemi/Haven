@@ -102,4 +102,27 @@
     flex-flow: row wrap;
     width: calc(4 * 2.125rem + 3 * 0.125rem + 0.5rem + 2px);
   }
+
+  /* Small controls keep their looks and take taps from around them too. */
+  .status-picker-btn,
+  .donate-btn,
+  .sp-tip-btn { position: relative; }
+  .status-picker-btn::before,
+  .donate-btn::before,
+  .sp-tip-btn::before,
+  .code-block-copy::before,
+  .profile-popup-close::before,
+  .haven-pw-eye::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 2.25rem);
+    height: max(100%, 2.25rem);
+    transform: translate(-50%, -50%);
+  }
+  /* Follow-up lines are one line tall, so theirs grows sideways only. */
+  .message-compact .msg-dots-btn::before { content: ''; position: absolute; inset: 0 -6px 0 -4px; }
+  .voice-header-actions { gap: 0.375rem; }
+  .voice-header-btn { width: 2.25rem; height: 2.25rem; font-size: 1rem; }
 }
