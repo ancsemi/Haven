@@ -94,4 +94,12 @@
   .user-item .user-admin-actions { display: flex; }
   .user-item .user-admin-actions .user-dm-btn { display: none; } /* tapping the name offers Message */
   .user-item .user-gear-btn { width: 2.25rem; height: 2.25rem; }
+
+  /* A message's extra actions sit in rows of four. In one column they were
+     taller than a short screen, and the last ones could not be reached. */
+  .msg-toolbar-overflow,
+  .thread-msg-overflow {
+    flex-flow: row wrap;
+    width: calc(4 * 2.125rem + 3 * 0.125rem + 0.5rem + 2px);
+  }
 }
