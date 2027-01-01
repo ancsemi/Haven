@@ -468,6 +468,10 @@
           <div style="flex:1"></div>
           <!-- Right-side: dynamic indicators, then voice (always furthest right) -->
           <div class="voice-controls">
+            <!-- Phones: everything in header-actions-box, as a menu (app-mobile.js) -->
+            <button id="mobile-actions-btn" class="mobile-users-btn mobile-actions-btn" aria-haspopup="menu" data-i18n-title="users.more_actions" data-i18n-aria-label="users.more_actions" title="More Actions" aria-label="More Actions">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
+            </button>
             <button id="mobile-users-btn" class="mobile-users-btn" data-i18n-title="modals.all_members.title" data-i18n-aria-label="modals.all_members.title" title="Members" aria-label="Members">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                 <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>

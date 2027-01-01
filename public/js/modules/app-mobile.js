@@ -79,6 +79,14 @@ _setupMobile() {
     }
   }, { passive: true });
 
+  document.getElementById('mobile-actions-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    this._toggleMobileActions(e.currentTarget);
+  });
+  document.addEventListener('click', () => this._closeMobileActions());
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') this._closeMobileActions(); });
+  window.addEventListener('resize', () => this._closeMobileActions());
+
   // ── Mobile server dropdown ──
   const mobileServerBtn = document.getElementById('mobile-server-btn');
   const mobileServerMenu = document.getElementById('mobile-server-menu');
@@ -210,6 +218,73 @@ _setupMobile() {
       _scrollStart = messagesEl.scrollTop;
     }, { passive: true });
   }
+},
+
+// ── The header's ⋯ menu ──
+// The header's own buttons are hidden on a phone. This lists the ones that
+// apply to the open channel and presses the real button, so each keeps the
+// one place that decides who may see it and what it does.
+_mobileActionItems() {
+  const off = (el) => !el || el.style.display === 'none';
+  const items = [];
+  const add = (btn, icon, label) => items.push({ btn, icon, label });
+  for (const btn of document.querySelectorAll('#header-actions-box > button')) {
+    if (off(btn)) continue;
+    const badge = btn.querySelector('.threads-btn-badge, #thread-mentions-pill-count')?.textContent.trim();
+    const svg = btn.querySelector('svg');
+    const face = [...btn.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+    // The keyboard shortcut in some of these names means nothing on a phone.
+    let label = (btn.getAttribute('aria-label') || btn.title).replace(/\s*\(Ctrl\+[^)]*\)/i, '');
+    if (btn.id === 'copy-code-btn') label += ` · ${document.getElementById('channel-code-display')?.textContent.trim() || ''}`;
+    if (badge) label += ` (${badge})`;
+    add(btn, svg ? svg.cloneNode(true) : document.createTextNode(face?.textContent.trim() || ''), label);
+  }
+  if (!off(document.getElementById('e2e-menu-wrapper'))) {
+    for (const btn of document.querySelectorAll('#e2e-dropdown > button')) {
+      add(btn, document.createTextNode(btn.firstChild.textContent.trim()), btn.querySelector('span')?.textContent || '');
+    }
+  }
+  return items;
+},
+
+_toggleMobileActions(anchor) {
+  if (document.getElementById('mobile-actions-menu')) return this._closeMobileActions();
+  const menu = document.createElement('div');
+  menu.id = 'mobile-actions-menu';
+  menu.className = 'channel-ctx-menu';
+  menu.setAttribute('role', 'menu');
+  for (const { btn, icon, label } of this._mobileActionItems()) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'channel-ctx-item';
+    item.setAttribute('role', 'menuitem');
+    const face = document.createElement('span');
+    face.setAttribute('aria-hidden', 'true');
+    face.append(icon);
+    const text = document.createElement('span');
+    text.textContent = label;
+    item.append(face, text);
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._closeMobileActions();
+      btn.click();
+    });
+    menu.append(item);
+  }
+  if (!menu.childElementCount) return;
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+  this._fitCtxMenu(menu, r);
+  anchor.setAttribute('aria-expanded', 'true');
+},
+
+_closeMobileActions() {
+  const menu = document.getElementById('mobile-actions-menu');
+  if (!menu) return;
+  menu.remove();
+  document.getElementById('mobile-actions-btn')?.setAttribute('aria-expanded', 'false');
 },
 
 _closeMobilePanels() {
@@ -537,6 +612,11 @@ _handleMobileBack() {
       m.style.display = 'none';
       return;
     }
+  }
+
+  if (document.getElementById('mobile-actions-menu')) {
+    this._closeMobileActions();
+    return;
   }
 
   // 2. Search container / results

@@ -4,6 +4,32 @@
    "Phone layout" is a narrow screen, or a touch screen on its side that is too
    short for the computer layout. js/modules/phone-layout.js asks the same. */
 
+/* ── The header's ⋯ menu ──────────────────────────────── */
+/* The header's own buttons (search, pins, files, threads, encryption) have no
+   room on a phone; this one lists them (app-mobile.js). */
+.mobile-users-btn.mobile-actions-btn { display: none !important; position: relative; }
+
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .mobile-users-btn.mobile-actions-btn { display: flex !important; }
+  .channel-header:has(#header-actions-box[style*="none"]) .mobile-users-btn.mobile-actions-btn { display: none !important; }
+  /* Something behind it has news: new pins or thread replies, or a DM that is
+     not encrypted. */
+  .channel-header:has(#pinned-toggle-btn.has-pins) .mobile-actions-btn::after,
+  .channel-header:has(#threads-toggle-btn.threads-btn-has-new) .mobile-actions-btn::after,
+  .channel-header:has(#thread-mentions-pill:not([style*="none"])) .mobile-actions-btn::after,
+  .channel-header:has(#e2e-menu-wrapper:not([style*="none"]) > :is(.e2e-off, .e2e-changed)) .mobile-actions-btn::after {
+    content: '';
+    position: absolute;
+    top: 0.375rem;
+    right: 0.375rem;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--danger);
+  }
+  #mobile-actions-menu .channel-ctx-item { min-height: 2.75rem; font-size: 0.9375rem; }
+}
+
 @media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   /* They rise from the message box, so they get what is left above it. */
   .message-input-area .emoji-picker,
