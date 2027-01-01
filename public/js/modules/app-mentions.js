@@ -107,6 +107,7 @@ async _mentionsOpen() {
     if (!home) return;
     await this.switchChannel(home.code);
   }
+  this._closeMobilePanels?.(); // the button is in the sidebar, which would cover the list
   const token = 'mentions:me';
   const sc = document.getElementById('search-container');
   if (sc) sc.style.display = 'flex';

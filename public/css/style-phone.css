@@ -28,6 +28,30 @@
     background: var(--danger);
   }
   #mobile-actions-menu .channel-ctx-item { min-height: 2.75rem; font-size: 0.9375rem; }
+
+  /* ── Search ─────────────────────────────────────────── */
+  /* The results live in the right sidebar, which is off screen here. While
+     they are open that sidebar fills the page under the header instead. */
+  #app-body .right-sidebar:has(> #search-panel:not([style*="none"])) {
+    transform: none;
+    transition: none;
+    top: var(--search-top, 3rem);
+    left: 0;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding-top: 0 !important;
+    z-index: 99999;
+    box-shadow: none;
+  }
+  .right-sidebar:has(> #search-panel:not([style*="none"])) .mobile-panel-close { display: none; } /* lay on the results' own */
+  /* The filter list hangs from the header, over the results. */
+  .main:has(#search-container:not([style*="none"])) { isolation: auto; }
+  .channel-header:has(#search-container:not([style*="none"])) { overflow: visible; z-index: 100000; background: var(--bg-primary); }
+  .channel-header:has(#search-container:not([style*="none"])) > :not(.mobile-menu-btn, .search-container) { display: none; }
+  .search-container .icon-btn { min-width: 2.25rem; min-height: 2.25rem; }
+  .search-container { flex: 1; min-width: 0; margin-right: 0; }
+  .search-input { flex: 1; width: auto; min-width: 0; }
 }
 
 @media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {

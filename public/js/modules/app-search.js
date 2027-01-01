@@ -71,6 +71,7 @@ _searchInit() {
   });
 
   this._searchFilterInit();
+  window.addEventListener('resize', () => this._searchPlaceOnPhone());
 },
 
 // Which context the open channel belongs to.
@@ -257,6 +258,7 @@ _searchRerun() {
 // history loads (same pattern as the ?channel=&message= deep link).
 _searchJumpTo(code, msgId) {
   if (!msgId) return;
+  this._searchStepAside();
   if (code && code !== this.currentChannel) {
     this.switchChannel(code);
     setTimeout(() => this._jumpToMessage(msgId), 600);
@@ -265,8 +267,30 @@ _searchJumpTo(code, msgId) {
   }
 },
 
+// On a phone the results cover the chat, so going to a message or a channel
+// puts them away. What was found is kept: the search button brings it back.
+_searchStepAside() {
+  if (!this._isPhoneLayout?.()) return;
+  this._searchNextToken(); // an answer still on its way must not reopen it
+  this._searchSetLoading(false);
+  for (const st of Object.values(this._searchState)) st.open = false;
+  document.getElementById('search-panel').style.display = 'none';
+  for (const id of ['search-container', 'search-filter-popover']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  }
+},
+
+// The results start right under the header, whatever its height.
+_searchPlaceOnPhone() {
+  const header = document.querySelector('.channel-header');
+  if (!header || !this._isPhoneLayout?.()) return;
+  document.documentElement.style.setProperty('--search-top', `${header.getBoundingClientRect().bottom}px`);
+},
+
 // Called from switchChannel: hide/show the panel for the new context.
 _searchOnChannelSwitch() {
+  this._searchStepAside();
   const key = this._searchContextKey();
   const st = this._searchGetState(key);
   const sc = document.getElementById('search-container');
@@ -315,9 +339,10 @@ _searchMarkStale() {
 
 // The panel overlays the right sidebar, so a collapsed sidebar would hide it.
 // Temporarily un-collapse it when the panel shows; _searchRestoreSidebar puts
-// the user's preference back when it hides. Mobile portrait has no search bar,
-// so only the desktop collapse state is handled. (search-overhaul)
+// the user's preference back when it hides. Phones show it as a page of its
+// own instead (style-phone.css). (search-overhaul)
 _searchEnsureVisible() {
+  this._searchPlaceOnPhone();
   const rs = document.getElementById('right-sidebar');
   if (rs && rs.classList.contains('collapsed') && !this._searchForcedExpand) {
     this._applySidebarCollapsed?.(false);
@@ -370,7 +395,7 @@ _searchFilterInit() {
   // DM search has no filters. If it's already open we leave it alone.
   document.getElementById('search-input')?.addEventListener('click', () => {
     const ch = (this.channels || []).find(c => c.code === this.currentChannel);
-    if (ch && ch.is_dm) return;
+    if (ch && ch.is_dm || this._isPhoneLayout?.()) return;
     if (pop.style.display === 'none' || !pop.style.display) {
       this._sfpShowRoot();
       pop.style.display = 'flex';
@@ -396,7 +421,8 @@ _sfpSync() {
   const show = open && !(ch && ch.is_dm);
   const btn = document.getElementById('search-filter-btn');
   if (btn) btn.style.display = show ? '' : 'none';
-  if (show) { this._sfpShowRoot(); pop.style.display = 'flex'; keepInColumn(pop); }
+  // On a phone the filters would cover the results, so they wait for their button.
+  if (show && !this._isPhoneLayout?.()) { this._sfpShowRoot(); pop.style.display = 'flex'; keepInColumn(pop); }
   else pop.style.display = 'none';
 },
 
