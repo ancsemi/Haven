@@ -572,25 +572,29 @@
   .image-mode-full .chat-image { max-width: 100%; max-height: 17.5rem; }
   .message-compact .chat-image { margin-top: 0.25rem; }
 
-  /* Input area: single-row inline layout */
+  /* Input area: text box and Send on one row, the media buttons under them */
   .message-input-area {
     padding: 0.375rem 0.5rem calc(0.375rem + env(safe-area-inset-bottom, 0px));
     gap: 0.25rem;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: flex-end;
   }
   .message-input-area textarea { min-width: auto; }
 
-  /* Media buttons: compact inline, not a separate row */
+  /* Media buttons: a row of their own. Beside the text box they left it a few
+     characters wide. They wrap when a larger text size makes them bigger. */
   .input-actions-box {
     border-radius: 1rem;
     padding: 0.125rem 0.125rem;
     gap: 0.0625rem;
-    flex-shrink: 0;
-    order: 0;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    order: 3;
     border: none;
     background: none;
   }
+  /* No text box in a media-only channel: Send stays beside the buttons */
+  .message-input-area.media-only .input-actions-box { flex: 0 1 auto; order: 0; }
   /* Hide dividers on phone (too cramped) */
   .input-actions-box .input-actions-divider { display: none; }
   .input-actions-box .btn-upload,
@@ -635,11 +639,14 @@
     order: 2;
   }
 
+  /* Clear of the input area, which is one button row taller here */
+  .jump-to-bottom { bottom: calc(120px + 2.25rem); }
+
   /* GIF picker: full width on phone */
   .gif-picker {
     left: 4px;
     right: 4px;
-    bottom: 56px;
+    bottom: 100%; /* sits on top of the input area, whatever its height */
     max-width: none;
     width: auto;
     max-height: 50vh;
@@ -652,7 +659,7 @@
     position: fixed;
     left: 4px;
     right: 4px;
-    bottom: 56px;
+    bottom: 5.75rem; /* above the input area and its button row */
     top: auto;
     max-width: none;
     width: auto;
@@ -770,6 +777,15 @@
 
 .ios-keyboard-open .emoji-grid {
   max-height: 25vh;
+}
+
+/* On a phone the button row under the text box takes 2.25rem of the little
+   room left above the keyboard, so these windows give it back. The GIF and
+   formatting windows also rise no further when the text box grows. */
+@media (max-width: 480px) {
+  .ios-keyboard-open .emoji-picker,
+  .ios-keyboard-open .gif-picker { max-height: calc(40vh - 2.25rem); }
+  .ios-keyboard-open .gif-picker:not(.gif-picker-floating) { bottom: min(100%, 5.25rem); }
 }
 
 

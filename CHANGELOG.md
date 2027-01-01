@@ -23,6 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - Signing in with a password on a server reached over plain http no longer stops at "connection error".
 - Opening the Activity screen of the phone app on a server with many channels no longer shows "Slow down: too many requests" or drops the message you send right after (reported by Malevolent_Q).
 - Voice relay: people on the same network as the server can be given its local address (Settings > Admin > Large Server Setup > Local address). Needed when Haven runs in Docker, which hides that address, and the router can't loop calls back. The relay also no longer picks a container or virtual machine network over the real one by itself (#6048).
+- On a phone held upright, the message buttons left the text box only a few characters wide, and the channel list shrank to a sliver that could not be reached. The buttons now have their own row under the text box, and on phones and small tablets the whole side panel scrolls.
 
 ## [4.34.0] - 2026-12-30
 
