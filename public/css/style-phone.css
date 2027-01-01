@@ -1,0 +1,20 @@
+/* Haven phone fixes. Loaded after the files for each area, so it can adjust
+   them, and before the accessibility settings, which win over it.
+
+   "Phone layout" is a narrow screen, or a touch screen on its side that is too
+   short for the computer layout. js/modules/phone-layout.js asks the same. */
+
+@media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  /* They rise from the message box, so they get what is left above it. */
+  .message-input-area .emoji-picker,
+  .message-input-area .gif-picker,
+  .message-input-area .slash-dropdown { max-height: calc(100dvh - 5rem); }
+  .emoji-picker .emoji-grid,
+  .emoji-picker .sticker-grid { flex: 0 1 auto; min-height: 0; }
+  .gif-picker .gif-picker-grid { min-height: 0; }
+  .sidebar { width: 20rem; min-width: 20rem; }
+  /* A whole row of cameras. Their size slider counts in parts of the screen
+     height, and its usual quarter of a short screen cut them in half. */
+  .webcam-container { flex-shrink: 0; min-height: 8.75rem; }
+  .webcam-grid { flex: 1; min-height: 0; max-height: none !important; }
+}

@@ -88,7 +88,7 @@ _bindVoiceControls() {
     e.stopPropagation();
     // On mobile, open the RIGHT sidebar so the user can access voice controls
     const appBody = document.getElementById('app-body');
-    if (window.innerWidth <= 900 && appBody) {
+    if ((window.innerWidth <= 900 || this._isPhoneLayout?.()) && appBody) {
       appBody.classList.add('mobile-right-open');
       // Activate the mobile-overlay backdrop too, so tap-outside-to-close
       // works the same way as it does for the Members button. Without this

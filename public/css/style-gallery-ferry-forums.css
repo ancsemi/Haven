@@ -23,7 +23,7 @@
 }
 
 /* ── Fix: Mobile servers section, compact circular icon instead of dropdown ── */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   /* Tighten the mobile servers section */
   .mobile-servers-section {
     padding: 0.25rem 1rem 0.25rem;
@@ -76,7 +76,7 @@
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
 /* ── Right sidebar: push content below close button on mobile ── */
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .right-sidebar {
     padding-top: calc(3rem + env(safe-area-inset-top, 0px)); /* room for close button + iOS status bar */
   }
