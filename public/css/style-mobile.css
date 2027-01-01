@@ -224,7 +224,7 @@
 
 /* Ensure mobile buttons are visible immediately on small screens
    (avoids race where media queries in responsive section load late) */
-@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+@media (max-width: 768px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .mobile-menu-btn,
   .mobile-users-btn { display: flex !important; }
 }
@@ -336,7 +336,7 @@
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
 .mobile-settings-btn { display: none; }
-@media (max-width: 900px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+@media (max-width: 900px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   /* Right sidebar slides in as an overlay on tablet widths so the Members
      button works between 769-900px (was previously display:none and the
      button appeared to do nothing). See #5274. */
@@ -370,7 +370,7 @@
    RESPONSIVE: Small Tablet (≤ 768px)
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
-@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+@media (max-width: 768px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   /* Safe area insets: left/right only on #app; top/bottom applied
      directly to edge elements (channel-header, input area, sidebar)
      so iOS Safari honours them reliably with viewport-fit=cover. */

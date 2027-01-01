@@ -666,7 +666,7 @@ video:-webkit-full-screen {
 }
 .stream-pip-maximize.active { background: rgba(255,255,255,0.22); }
 
-@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+@media (max-width: 768px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .stream-pip-overlay {
     width: 17.5rem;
     bottom: 12px;
@@ -713,7 +713,7 @@ video:-webkit-full-screen {
   max-height: none;
   padding: 0;
 }
-@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+@media (max-width: 768px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .sb-pip-overlay {
     width: 17.5rem;
     bottom: 12px;

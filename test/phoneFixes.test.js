@@ -75,7 +75,7 @@ test('going to a search result on a phone uncovers the chat, and a late answer d
   const els = Object.fromEntries(['search-panel', 'search-container', 'search-filter-popover'].map((id) => [id, { style: { display: 'block' } }]));
   withGlobals(t, { document: { getElementById: (id) => els[id] }, matchMedia: screen(true) });
   const seen = [];
-  const app = { ...search, ...(await mod('phone-layout.js')).default, currentChannel: 'a', _searchState: { a: { open: true } }, _searchNextToken: () => seen.push('token'), _searchSetLoading: () => {}, _jumpToMessage: (id) => seen.push(id) };
+  const app = { ...search, ...(await mod('phone-layout.js')).default, currentChannel: 'a', _searchState: { a: { open: true } }, _searchNextToken: () => seen.push('token'), _searchSetLoading: () => {}, _searchRestoreSidebar() {}, _jumpToMessage: (id) => seen.push(id) };
   app._searchJumpTo('a', 7);
   assert.deepEqual(Object.values(els).map((e) => e.style.display), ['none', 'none', 'none']);
   assert.equal(app._searchState.a.open, false);
@@ -141,4 +141,34 @@ test('the phone check is part of the app, where the other modules look for it', 
 
 test('the header menu button is in the page and has a translated name', () => {
   assert.match(read('app.html'), /<button id="mobile-actions-btn"[^>]*aria-haspopup="menu"[^>]*data-i18n-aria-label="users\.more_actions"/);
+});
+
+test('results put aside on a phone are still emptied when access changes', async () => {
+  const search = (await mod('app-search.js')).default;
+  const st = { open: false, query: 'x', results: [{ id: 1 }] };
+  search._searchMarkStale.call({ ...search, _searchState: { __public__: st }, _searchContextKey: () => 'dm' });
+  assert.deepEqual([st.results, st.stale], [[], true]);
+});
+
+test('the back button puts search away for good, so its button opens it again', async (t) => {
+  const mobile = (await mod('app-mobile.js')).default;
+  const search = (await mod('app-search.js')).default;
+  const els = { 'search-panel': { style: { display: 'flex' } }, 'search-container': { style: { display: 'flex' } }, 'app-body': { classList: { contains: () => false } } };
+  withGlobals(t, { matchMedia: screen(true), document: { getElementById: (id) => els[id] || null, querySelector: () => null, querySelectorAll: () => [] } });
+  const app = { ...search, ...mobile, _searchState: { a: { open: true, query: 'x' } }, _searchSetLoading() {}, _searchRestoreSidebar() {} };
+  app._handleMobileBack();
+  assert.equal(els['search-panel'].style.display, 'none');
+  assert.equal(app._searchState.a.open, false);
+  assert.equal(app._searchState.a.query, 'x', 'what was searched for is kept');
+});
+
+test('a tablet with its keyboard open keeps the computer layout', () => {
+  const short = [...css.matchAll(/@media ([^{]*max-height: 500px\) and \(orientation: landscape\) and \(pointer: coarse\)[^{]*)\{/g)];
+  assert.ok(short.length >= 9);
+  for (const [, query] of short) assert.match(query, /max-width: 960px\) and \(max-height: 500px/);
+});
+
+test('the menu of someone in a call opens above the members panel', () => {
+  const z = (sel) => Number(css.slice(css.lastIndexOf(sel)).match(/z-index: (\d+)/)[1]);
+  assert.ok(z('.voice-user-menu { z-index') > 100000);
 });

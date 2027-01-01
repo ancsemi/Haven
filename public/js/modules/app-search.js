@@ -270,7 +270,9 @@ _searchJumpTo(code, msgId) {
 // On a phone the results cover the chat, so going to a message or a channel
 // puts them away. What was found is kept: the search button brings it back.
 _searchStepAside() {
-  if (!this._isPhoneLayout?.()) return;
+  if (this._isPhoneLayout?.()) this._searchHide();
+},
+_searchHide() {
   this._searchNextToken(); // an answer still on its way must not reopen it
   this._searchSetLoading(false);
   for (const st of Object.values(this._searchState)) st.open = false;
@@ -279,6 +281,7 @@ _searchStepAside() {
     const el = document.getElementById(id);
     if (el) el.style.display = 'none';
   }
+  this._searchRestoreSidebar();
 },
 
 // The results start right under the header, whatever its height.
@@ -329,7 +332,8 @@ _searchInvalidate(channels) {
 // (See search-overhaul.md.)
 _searchMarkStale() {
   const st = this._searchState['__public__'];
-  if (!st || !st.open || !(st.results?.length || st.query)) return;
+  // Also while put aside (_searchHide): the rows would come back with it.
+  if (!st || !(st.results?.length || st.query)) return;
   st.stale = true;
   st.results = [];
   // Only repaint if the public panel is the one on screen; if a DM is open the

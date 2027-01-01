@@ -607,7 +607,7 @@
   color: var(--text-primary, #eee);
 }
 
-@media (max-width: 768px), (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+@media (max-width: 768px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .music-panel-header { padding: 4px 8px; font-size: 11px; }
   .music-embed-container { max-height: 180px; }
   .music-pip-overlay {
