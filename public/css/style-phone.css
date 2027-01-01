@@ -52,6 +52,8 @@
   .search-container .icon-btn { min-width: 2.25rem; min-height: 2.25rem; }
   .search-container { flex: 1; min-width: 0; margin-right: 0; }
   .search-input { flex: 1; width: auto; min-width: 0; }
+
+  .status-bar-toggle-tab { display: none !important; } /* sat on Send; Settings has the same switch */
 }
 
 @media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
@@ -79,6 +81,9 @@
   .channel-info { flex-direction: column; align-items: flex-start; gap: 0; }
   /* The header's empty spacer took half the room the name could use. */
   .channel-header > div[style="flex:1"] { display: none; }
+
+  .slash-dropdown { left: 8px; right: 8px; min-width: 0; max-width: none; }
+  .poll-option-text { white-space: normal; overflow-wrap: anywhere; }
 }
 
 @media (max-width: 360px) {
