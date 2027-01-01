@@ -565,7 +565,7 @@ _setupNotifications() {
   // DM single-click default: open fullscreen DM instead of PiP. (#5295)
   const dmFsToggle = document.getElementById('dm-fullscreen-default');
   if (dmFsToggle) {
-    dmFsToggle.checked = localStorage.getItem('haven_dm_fullscreen_default') === 'true';
+    dmFsToggle.checked = (localStorage.getItem('haven_dm_fullscreen_default') ?? String(!!this._isPhoneLayout?.())) === 'true';
     dmFsToggle.addEventListener('change', () => {
       localStorage.setItem('haven_dm_fullscreen_default', String(dmFsToggle.checked));
     });

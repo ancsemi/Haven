@@ -525,7 +525,10 @@ _dmOpenedByServer(data) {
 // "Open DMs in fullscreen" is on, otherwise the floating window. Every way
 // of opening a DM goes through here, not only a click in the sidebar (#6037).
 _openDmPreferred(code) {
-  if (localStorage.getItem('haven_dm_fullscreen_default') !== 'true') return this._openDMPiP(code);
+  // Until someone chooses, a phone uses the full view: the floating window
+  // covers most of the chat there and has nowhere to move to.
+  const choice = localStorage.getItem('haven_dm_fullscreen_default') ?? String(!!this._isPhoneLayout?.());
+  if (choice !== 'true') return this._openDMPiP(code);
   const ch = (this.channels || []).find(c => c.code === code);
   if (!ch || !ch.is_dm) return;
   this._closeDMPiP?.();

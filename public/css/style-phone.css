@@ -69,6 +69,18 @@
   .webcam-grid { flex: 1; min-height: 0; max-height: none !important; }
 }
 
+@media (max-width: 480px) {
+  .dm-safety-notice { flex-wrap: wrap; }
+  .dm-safety-text { flex: 1 1 calc(100% - 2rem); }
+  .dm-safety-dismiss { margin-left: auto; min-height: 2.25rem; }
+
+  /* A DM's "Private conversation" label goes under the name, not beside it,
+     where it left the name two letters. */
+  .channel-info { flex-direction: column; align-items: flex-start; gap: 0; }
+  /* The header's empty spacer took half the room the name could use. */
+  .channel-header > div[style="flex:1"] { display: none; }
+}
+
 @media (max-width: 360px) {
   /* Your name gets its own line; the buttons beside it left it no room. */
   .user-bar { flex-wrap: wrap; row-gap: 0.25rem; }

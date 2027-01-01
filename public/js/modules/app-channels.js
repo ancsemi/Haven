@@ -1168,7 +1168,7 @@ _renderChannels() {
         this._closeMobilePanels?.();
       });
       el.addEventListener('dblclick', () => {
-        if (localStorage.getItem('haven_dm_fullscreen_default') === 'true') {
+        if ((localStorage.getItem('haven_dm_fullscreen_default') ?? String(!!this._isPhoneLayout?.())) === 'true') {
           this._openDMPiP?.(ch.code);
         } else {
           // Double-click switches to the full DM pane (legacy behavior).
