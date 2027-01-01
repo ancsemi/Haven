@@ -142,4 +142,7 @@
   .message-compact .msg-dots-btn::before { content: ''; position: absolute; inset: 0 -6px 0 -4px; }
   .voice-header-actions { gap: 0.375rem; }
   .voice-header-btn { width: 2.25rem; height: 2.25rem; font-size: 1rem; }
+
+  /* iPhones zoom in on a text box with text under 16px and stay zoomed. */
+  .auth-page :is(input:not([type="checkbox"]), select, textarea) { font-size: max(1rem, 16px); }
 }
