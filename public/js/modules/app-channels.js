@@ -721,7 +721,10 @@ _renderChannels() {
     el.addEventListener('click', (e) => {
       // Clicking the forum you are already in, with one of its topics open,
       // goes back to the topic list (#5688).
-      if (ch.code === this.currentChannel && this._activeThreadParent && this._isForumChannel?.(ch.code)) this._closeThread();
+      const backToTopics = ch.code === this.currentChannel && this._activeThreadParent && this._isForumChannel?.(ch.code);
+      // On a phone, opening a channel closes the sidebar its ... menu belongs to.
+      if (this._isPhoneLayout?.() && e.target.closest('.channel-more-btn')) return;
+      if (backToTopics) this._closeThread();
       this.switchChannel(ch.code);
       // A voice-only channel has nothing else to do there, so one click joins.
       // Not from its ... button, which is there to change the channel (#5846).

@@ -75,3 +75,23 @@
   .user-bar .user-names { flex: 1 0 calc(100% - 3rem); }
   .channel-info h3 { max-width: 100%; }
 }
+
+/* ── Touch: things a mouse finds by hovering ──────────── */
+@media (pointer: coarse) {
+  /* Channel, DM, caller and member menus. iPhones have no long press for
+     web pages, so without the button these could not be opened there. */
+  .channel-item .channel-more-btn {
+    opacity: 0.7;
+    max-width: none;
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    margin-block: -0.625rem;
+    padding: 0;
+    pointer-events: auto;
+  }
+  .user-item.voice-user-item { padding-right: 2.5rem; }
+  .voice-user-menu-btn { width: 2.25rem; height: 2.25rem; opacity: 0.7; pointer-events: auto; }
+  .user-item .user-admin-actions { display: flex; }
+  .user-item .user-admin-actions .user-dm-btn { display: none; } /* tapping the name offers Message */
+  .user-item .user-gear-btn { width: 2.25rem; height: 2.25rem; }
+}
