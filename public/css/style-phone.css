@@ -68,3 +68,10 @@
   .webcam-container { flex-shrink: 0; min-height: 8.75rem; }
   .webcam-grid { flex: 1; min-height: 0; max-height: none !important; }
 }
+
+@media (max-width: 360px) {
+  /* Your name gets its own line; the buttons beside it left it no room. */
+  .user-bar { flex-wrap: wrap; row-gap: 0.25rem; }
+  .user-bar .user-names { flex: 1 0 calc(100% - 3rem); }
+  .channel-info h3 { max-width: 100%; }
+}
