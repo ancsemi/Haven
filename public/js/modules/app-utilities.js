@@ -401,10 +401,24 @@ _isImageUrl(str) {
 // up inside the URL; restoring it there would put markup into the href.
 _rawHttpUrl(escapedOrRaw) {
   if (typeof escapedOrRaw !== 'string' || !escapedOrRaw) return null;
-  const decoded = this._decodeHtmlEntities(escapedOrRaw).replace(/['"<>]/g, '');
+  const decoded = this._decodeHtmlEntities(escapedOrRaw).replace(/'/g, '%27').replace(/["<>]/g, '');
   if (/[\u0000-\u001F\u007F]/.test(decoded)) return null;
   try { new URL(decoded); } catch { return null; }
   return decoded;
+},
+
+// Punctuation after a bare link belongs to the sentence, not to the address:
+// "see https://example.com." or "(https://example.com)". A closing bracket
+// stays when the address opened it, as in /wiki/Mercury_(planet).
+_trimLinkEnd(url) {
+  const count = (c) => url.split(c).length;
+  const unopened = { ')': count(')') - count('('), ']': count(']') - count('[') };
+  let end = url.length;
+  for (; ; end--) {
+    const last = url[end - 1];
+    if (unopened[last] > 0) unopened[last]--;
+    else if (!'.,:;!?'.includes(last) || url.endsWith('&amp;', end)) return url.slice(0, end);
+  }
 },
 
 _isRemoteImageUrl(url) {
