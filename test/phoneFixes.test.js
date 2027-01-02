@@ -35,7 +35,7 @@ test('the scripts and the stylesheets agree on what a phone is', async () => {
   assert.equal(widthOnly, 1, 'blocks that look at the width alone');
 });
 
-test('DMs open in the full view on a phone until someone chooses otherwise', async (t) => {
+test('DMs always open in the full view on a phone', async (t) => {
   const pip = (await mod('app-pip-panels.js')).default;
   const phone = (await mod('phone-layout.js')).default;
   const opened = (saved, isPhone) => {
@@ -45,9 +45,43 @@ test('DMs open in the full view on a phone until someone chooses otherwise', asy
     return how;
   };
   assert.equal(opened(null, true), 'full', 'phone, nothing chosen');
-  assert.equal(opened('false', true), 'floating', 'phone, switched off');
+  assert.equal(opened('false', true), 'full', 'phone, switched off on an earlier visit');
   assert.equal(opened(null, false), 'floating', 'computer, nothing chosen');
   assert.equal(opened('true', false), 'full', 'computer, switched on');
+});
+
+test('a DM someone else starts opens a floating window on a computer only', async (t) => {
+  const pip = (await mod('app-pip-panels.js')).default;
+  const phone = (await mod('phone-layout.js')).default;
+  for (const isPhone of [true, false]) {
+    const seen = [];
+    withGlobals(t, { matchMedia: screen(isPhone) });
+    const app = { ...phone, _dmAskedFor: 7, _openDMPiP: () => seen.push('floating'), _openDmPreferred: () => seen.push('asked for') };
+    pip._dmOpenedByServer.call(app, { code: 'd', dm_target: { id: 3 } });
+    pip._dmOpenedByServer.call(app, { code: 'e', dm_target: { id: 7 } });
+    assert.deepEqual(seen, isPhone ? ['asked for'] : ['floating', 'asked for']);
+  }
+});
+
+test('a DM request the server refused does not open that person\'s DM later', async (t) => {
+  const pip = (await mod('app-pip-panels.js')).default;
+  const phone = (await mod('phone-layout.js')).default;
+  withGlobals(t, { matchMedia: screen(true) });
+  const seen = [];
+  const app = { ...phone, socket: { emit() {} }, _openDMPiP: () => seen.push('floating'), _openDmPreferred: () => seen.push('main page') };
+  pip._startDm.call(app, 7);
+  app._dmAskedAt -= 20000;
+  pip._dmOpenedByServer.call(app, { code: 'd', dm_target: { id: 7 } });
+  assert.deepEqual(seen, [], 'the refused request is forgotten');
+  pip._startDm.call(app, 7);
+  pip._dmOpenedByServer.call(app, { code: 'd', dm_target: { id: 7 } });
+  assert.deepEqual(seen, ['main page']);
+});
+
+test('the members drawer opens even when the panel was folded away, and the server list is not cut off', () => {
+  const phone = read('css/style-phone.css').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ');
+  assert.match(phone, /@media \(max-width: 900px\), [^{]+\{ #app-body \.right-sidebar \{ max-width: 85vw; \} #app-body \.right-sidebar\.collapsed \{ width: 16\.25rem !important; min-width: 0 !important; opacity: 1; pointer-events: auto; \}/);
+  assert.match(phone, /\.channel-header:has\(\.mobile-server-menu\.open\) \{ overflow: visible; z-index: 99996; \}/);
 });
 
 test('the header menu lists the buttons that apply and leaves out the hidden ones', async (t) => {

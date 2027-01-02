@@ -54,6 +54,15 @@
   .search-container { flex: 1; min-width: 0; margin-right: 0; }
   .search-input { flex: 1; width: auto; min-width: 0; }
 
+  /* The list of servers hangs from the header, which cuts off what does not
+     fit in it, over the chat and the message box. */
+  .main:has(.mobile-server-menu.open) { isolation: auto; }
+  .channel-header:has(.mobile-server-menu.open) { overflow: visible; z-index: 99996; }
+
+  /* DMs always open in full here (app-pip-panels.js). */
+  .toggle-row:has(#dm-fullscreen-default),
+  .toggle-row:has(#dm-fullscreen-default) + .settings-hint { display: none !important; }
+
   .status-bar-toggle-tab { display: none !important; } /* sat on Send; Settings has the same switch */
 }
 
@@ -93,6 +102,22 @@
   .user-bar { flex-wrap: wrap; row-gap: 0.25rem; }
   .user-bar .user-names { flex: 1 0 calc(100% - 3rem); }
   .channel-info h3 { max-width: 100%; }
+}
+
+/* Folding the members panel away is for the computer layout. Where it is a
+   drawer, a fold saved earlier (a phone on its side can be wide enough) left
+   it with no width, and the Members button only dimmed the page. */
+@media (max-width: 900px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  #app-body .right-sidebar { max-width: 85vw; }
+  #app-body .right-sidebar.collapsed {
+    width: 16.25rem !important;
+    min-width: 0 !important;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (max-width: 480px) {
+  #app-body .right-sidebar.collapsed { width: 85vw !important; }
 }
 
 /* It opens from the members panel, which is a drawer at 100000 up to 900px. */

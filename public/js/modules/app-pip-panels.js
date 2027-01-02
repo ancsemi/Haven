@@ -508,6 +508,7 @@ _bindThreadAndDmPanels() {
 // Ask the server for the DM with someone, starting it if there is none.
 _startDm(targetUserId) {
   this._dmAskedFor = targetUserId;
+  this._dmAskedAt = Date.now();
   this.socket.emit('start-dm', { targetUserId });
 },
 
@@ -515,20 +516,21 @@ _startDm(targetUserId) {
 // when the DM is new. Only what was asked for here may take over the view:
 // someone else writing to you opens the floating window at most.
 _dmOpenedByServer(data) {
-  const asked = !!data.dm_target && this._dmAskedFor === data.dm_target.id;
+  // A request the server refused gets no dm-opened, so it stops counting.
+  const asked = !!data.dm_target && this._dmAskedFor === data.dm_target.id && !(Date.now() - this._dmAskedAt > 15000);
   if (asked) this._dmAskedFor = null;
   if (asked) this._openDmPreferred(data.code);
-  else this._openDMPiP(data.code);
+  // A phone has no floating window; the DM waits in the sidebar there.
+  else if (!this._isPhoneLayout?.()) this._openDMPiP(data.code);
 },
 
 // Open a DM the way the person chose in Settings > Chat: the full view when
 // "Open DMs in fullscreen" is on, otherwise the floating window. Every way
 // of opening a DM goes through here, not only a click in the sidebar (#6037).
 _openDmPreferred(code) {
-  // Until someone chooses, a phone uses the full view: the floating window
-  // covers most of the chat there and has nowhere to move to.
-  const choice = localStorage.getItem('haven_dm_fullscreen_default') ?? String(!!this._isPhoneLayout?.());
-  if (choice !== 'true') return this._openDMPiP(code);
+  // A phone always uses the full view: the floating window covers most of the
+  // chat there and has nowhere to move to. Settings hides the choice.
+  if (!this._isPhoneLayout?.() && localStorage.getItem('haven_dm_fullscreen_default') !== 'true') return this._openDMPiP(code);
   const ch = (this.channels || []).find(c => c.code === code);
   if (!ch || !ch.is_dm) return;
   this._closeDMPiP?.();
