@@ -58,6 +58,8 @@ const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
 const registerChannelStructure = require('./channelStructure');
 const registerChannelMembership = require('./channelMembership');
+const registerChannelAddAll = require('./channelAddAll');
+const registerChannelMerge = require('./channelMerge');
 const { rotateLiveChannelState } = require('../channelRotation');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
@@ -207,7 +209,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   }
 
   const channelMembership = {
-    io, db, generateChannelCode, roomAudience, moveRoom, refreshLists, liveAccess: { cutOff },
+    io, db, generateChannelCode, roomAudience, moveRoom, refreshLists, liveAccess: { cutOff }, broadcastChannelLists,
     emitOnlineUsers: code => presence.emitMembers(code)
       .catch(err => console.warn('[postgres-preview] member list refresh failed:', err.code || err.message)),
   };
@@ -515,6 +517,8 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
       creationTopicRefusal: posting.creationTopicRefusal,
     }, on);
     registerChannelMembership(socket, channelMembership, on);
+    registerChannelAddAll(socket, channelMembership, on);
+    registerChannelMerge(socket, { io, db, roomAudience, forgetRoom, broadcastChannelLists }, on);
     registerModCases(socket, moderation, on);
     registerModerationReview(socket, moderation, on);
     registerForumVotes(socket, forumVotes, on);

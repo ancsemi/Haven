@@ -60,7 +60,6 @@ const ferry = require('../ferry');
 const ferryReactions = require('../ferryReactions');
 
 const registerChannels   = require('./channels');
-const registerChannelLayout = require('./channelLayout');
 const registerMessages   = require('./messages');
 const registerVoice      = require('./voice');
 const registerVoiceRelay = require('./voiceRelay');
@@ -2893,7 +2892,6 @@ function setupSocketHandlers(io, db, opts = {}) {
 
     // ── Register domain modules ───────────────────────────
     registerChannels(socket, ctx);
-    registerChannelLayout(socket, ctx);
     registerMessages(socket, ctx);
     registerVoice(socket, ctx);
     registerVoiceRelay(socket, ctx);

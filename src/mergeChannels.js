@@ -40,29 +40,32 @@
 //    a DM is never merged
 //
 // Everything runs in one transaction, planned again inside it, so what was
-// previewed and what happens cannot drift apart.
+// previewed and what happens cannot drift apart. The functions below are
+// steps for either backend (src/db/transactionSteps.js); the caller locks
+// both channels on PostgreSQL.
 
 const forumBlog = require('./forumBlog');
 const { keptSql } = require('./protectedMessages');
 const { keepForumTags } = require('./moveMessages');
+const { runSync } = require('./db/transactionSteps');
 
 // How many re-post matches a preview lists. The merge itself checks every
 // ticked id against its own plan, so a cut list only means fewer to tick.
 const MAX_LISTED = 500;
 
 // Why these two channels cannot be merged, or null.
-function refusal(db, from, to) {
+function* refusal(db, from, to) {
   if (!from || !to) return 'Channel not found';
   if (from.id === to.id) return 'Pick a different channel to merge into';
   if (from.is_dm || to.is_dm) return 'Direct messages cannot be merged';
   if (!!from.is_forum !== !!to.is_forum) return 'A forum can only be merged into another forum';
   // Merging deletes the channel merged away, and its events with it.
   if (from.is_calendar || to.is_calendar) return 'A calendar cannot be merged';
-  if (forumBlog.blogOn(db, from.id) !== forumBlog.blogOn(db, to.id)) {
+  if ((yield* forumBlog.blogMode(db, from.id)).on !== (yield* forumBlog.blogMode(db, to.id)).on) {
     return 'A blog forum can only be merged into another blog forum';
   }
   if (to.text_enabled === 0) return 'Turn text on in the channel you merge into first';
-  if (db.prepare('SELECT 1 FROM channels WHERE parent_channel_id = ? LIMIT 1').get(from.id)) {
+  if (yield db.prepare('SELECT 1 FROM channels WHERE parent_channel_id = ? LIMIT 1').get(from.id)) {
     return 'Move or merge this channel\'s sub-channels first';
   }
   return null;
@@ -80,7 +83,7 @@ function withDiscordIds(db, channelId) {
       ${keptSql('m')} AS kept,
       COALESCE(m.discord_message_id,
         (SELECT MIN(f.discord_message_id) FROM ferry_message_map f WHERE f.haven_message_id = m.id)) AS discord_id
-    FROM messages m WHERE m.channel_id = ?
+    FROM messages m WHERE m.channel_id = ? ORDER BY m.id
   `).all(channelId);
 }
 
@@ -88,12 +91,12 @@ function withDiscordIds(db, channelId) {
 //   pairs     [{ drop, keep }] exact Discord duplicates, dropped for certain
 //   reposts   [{ drop, keep }] text matches, dropped only when ticked
 //   counts    what moves, for the preview
-function plan(db, from, to) {
-  const why = refusal(db, from, to);
+function* plan(db, from, to) {
+  const why = yield* refusal(db, from, to);
   if (why) return { error: why };
 
-  const src = withDiscordIds(db, from.id);
-  const dst = withDiscordIds(db, to.id);
+  const src = yield withDiscordIds(db, from.id);
+  const dst = yield withDiscordIds(db, to.id);
 
   // Exact duplicates. Each Discord message is kept once: the target's copy,
   // unless only the source's is protected. A copy that heads a thread never
@@ -123,21 +126,21 @@ function plan(db, from, to) {
   // could match are kept from the other side, which can be a whole import.
   const reposts = [];
   const byTime = (a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id - b.id);
-  const topTexts = db.prepare('SELECT id, content FROM messages WHERE channel_id = ? AND thread_id IS NULL');
-  const matchAcross = (havenSide, havenChannel, discordSide, discordChannel) => {
+  const topTexts = db.prepare('SELECT id, content FROM messages WHERE channel_id = ? AND thread_id IS NULL ORDER BY id');
+  function* matchAcross(havenSide, havenChannel, discordSide, discordChannel) {
     const candidates = new Map(havenSide
       .filter(m => !m.discord_id && !m.thread_id && !m.kept && m.user_id && !m.is_webhook && !m.imported_from && !gone.has(m.id))
       .map(m => [m.id, m]));
     if (!candidates.size) return;
     const wanted = new Map();
-    for (const r of topTexts.iterate(havenChannel)) {
+    for (const r of yield topTexts.all(havenChannel)) {
       const text = candidates.has(r.id) ? normalize(r.content) : '';
       if (text) wanted.set(r.id, text);
     }
     const texts = new Set(wanted.values());
     const meta = new Map(discordSide.map(m => [m.id, m]));
     const originals = new Map();
-    for (const r of topTexts.iterate(discordChannel)) {
+    for (const r of yield topTexts.all(discordChannel)) {
       const m = meta.get(r.id);
       if (!m || !m.discord_id || gone.has(m.id)) continue;
       const text = normalize(r.content);
@@ -153,122 +156,129 @@ function plan(db, from, to) {
       reposts.push({ drop: m.id, keep: list[i].id });
       list.splice(i, 1);
     }
-  };
-  matchAcross(dst, to.id, src, from.id);
-  matchAcross(src, from.id, dst, to.id);
+  }
+  yield* matchAcross(dst, to.id, src, from.id);
+  yield* matchAcross(src, from.id, dst, to.id);
 
-  const count = (sql) => db.prepare(sql).get(from.id).n;
+  const count = function* (table) {
+    return (yield db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE channel_id = ?`).get(from.id)).n;
+  };
   return {
     pairs,
     reposts,
     counts: {
       messages: src.length,
       duplicates: pairs.length,
-      webhooks: count('SELECT COUNT(*) AS n FROM webhooks WHERE channel_id = ?'),
-      scheduled: count('SELECT COUNT(*) AS n FROM scheduled_messages WHERE channel_id = ?'),
-      roleMenus: count('SELECT COUNT(*) AS n FROM role_menus WHERE channel_id = ?'),
-      ferryLinks: count('SELECT COUNT(*) AS n FROM ferry_links WHERE channel_id = ?'),
+      webhooks: yield* count('webhooks'),
+      scheduled: yield* count('scheduled_messages'),
+      roleMenus: yield* count('role_menus'),
+      ferryLinks: yield* count('ferry_links'),
     },
   };
 }
 
 // The preview the admin reads before merging: counts, and the re-posts with
 // enough of each side to judge them.
-function preview(db, from, to) {
-  const p = plan(db, from, to);
+function* previewSteps(db, from, to) {
+  const p = yield* plan(db, from, to);
   if (p.error) return p;
   const msg = db.prepare(`
     SELECT m.id, m.channel_id, m.content, m.created_at,
       COALESCE(m.webhook_username, u.display_name, u.username) AS author
     FROM messages m LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?
   `);
-  const side = (id) => {
-    const r = msg.get(id);
+  function* side(id) {
+    const r = yield msg.get(id);
     return { id: r.id, inSource: r.channel_id === from.id, author: r.author || '', at: r.created_at, content: String(r.content || '').slice(0, 300) };
-  };
-  return {
-    counts: p.counts,
-    repostCount: p.reposts.length,
-    reposts: p.reposts.slice(0, MAX_LISTED).map(r => ({ drop: side(r.drop), keep: side(r.keep) })),
-  };
+  }
+  const reposts = [];
+  for (const r of p.reposts.slice(0, MAX_LISTED)) reposts.push({ drop: yield* side(r.drop), keep: yield* side(r.keep) });
+  return { counts: p.counts, repostCount: p.reposts.length, reposts };
 }
 
 // Folds message `drop` into `keep`: what pointed at the one that goes points
-// at the one that stays, then it goes.
-function fold(db, drop, keep) {
-  db.prepare('UPDATE messages SET reply_to = ? WHERE reply_to = ?').run(keep, drop);
-  db.prepare('UPDATE messages SET thread_id = ? WHERE thread_id = ?').run(keep, drop);
-  db.prepare('INSERT OR IGNORE INTO reactions (message_id, user_id, emoji, created_at) SELECT ?, user_id, emoji, created_at FROM reactions WHERE message_id = ?').run(keep, drop);
-  db.prepare('DELETE FROM reactions WHERE message_id = ?').run(drop);
-  if (!db.prepare('SELECT 1 FROM pinned_messages WHERE message_id = ?').get(keep)) {
-    db.prepare('UPDATE pinned_messages SET message_id = ? WHERE message_id = ?').run(keep, drop);
+// at the one that stays, then it goes. A row the one that stays already has
+// (the same reaction, pairing or thread) is left to go with it.
+function* fold(db, drop, keep) {
+  yield db.prepare('UPDATE messages SET reply_to = ? WHERE reply_to = ?').run(keep, drop);
+  yield db.prepare('UPDATE messages SET thread_id = ? WHERE thread_id = ?').run(keep, drop);
+  yield db.prepare(`INSERT INTO reactions (message_id, user_id, emoji, created_at)
+    SELECT ?, user_id, emoji, created_at FROM reactions WHERE message_id = ? ORDER BY id ON CONFLICT DO NOTHING`).run(keep, drop);
+  yield db.prepare('DELETE FROM reactions WHERE message_id = ?').run(drop);
+  if (!(yield db.prepare('SELECT 1 FROM pinned_messages WHERE message_id = ?').get(keep))) {
+    yield db.prepare('UPDATE pinned_messages SET message_id = ? WHERE message_id = ?').run(keep, drop);
   }
-  db.prepare('DELETE FROM pinned_messages WHERE message_id = ?').run(drop);
-  db.prepare('UPDATE OR IGNORE ferry_message_map SET haven_message_id = ? WHERE haven_message_id = ?').run(keep, drop);
-  db.prepare('DELETE FROM ferry_message_map WHERE haven_message_id = ?').run(drop);
-  db.prepare('UPDATE OR IGNORE ferry_forum_threads SET topic_message_id = ? WHERE topic_message_id = ?').run(keep, drop);
-  db.prepare('DELETE FROM messages WHERE id = ?').run(drop);
+  yield db.prepare('DELETE FROM pinned_messages WHERE message_id = ?').run(drop);
+  yield db.prepare(`UPDATE ferry_message_map SET haven_message_id = ? WHERE haven_message_id = ? AND NOT EXISTS
+    (SELECT 1 FROM ferry_message_map o WHERE o.haven_message_id = ? AND o.discord_message_id = ferry_message_map.discord_message_id)`).run(keep, drop, keep);
+  yield db.prepare('DELETE FROM ferry_message_map WHERE haven_message_id = ?').run(drop);
+  yield db.prepare(`UPDATE ferry_forum_threads SET topic_message_id = ? WHERE topic_message_id = ? AND NOT EXISTS
+    (SELECT 1 FROM ferry_forum_threads o WHERE o.topic_message_id = ? AND o.discord_forum_id = ferry_forum_threads.discord_forum_id)`).run(keep, drop, keep);
+  yield db.prepare('DELETE FROM messages WHERE id = ?').run(drop);
 }
 
 // Merges `from` into `to`. `dropReposts` are the re-post ids the admin ticked;
 // any the plan does not list as a re-post are ignored. Returns { error } or
 // { moved, duplicates, reposts }.
-function mergeChannels(db, { from, to, dropReposts = [] }) {
+function* mergeSteps(db, { from, to, dropReposts = [] }) {
   const ticked = new Set((Array.isArray(dropReposts) ? dropReposts : []).filter(id => Number.isInteger(id) && id > 0));
+  const p = yield* plan(db, from, to);
+  if (p.error) return p;
+  const folds = [...p.pairs, ...p.reposts.filter(r => ticked.has(r.drop))];
 
-  const run = db.transaction(() => {
-    const p = plan(db, from, to);
-    if (p.error) return p;
-    const folds = [...p.pairs, ...p.reposts.filter(r => ticked.has(r.drop))];
+  // Read positions go by message id, so they are worked out before anything
+  // moves: who had read all of the target, and how far each had read.
+  const latestTop = function* (channelId) {
+    return (yield db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM messages WHERE channel_id = ? AND thread_id IS NULL').get(channelId)).n;
+  };
+  const targetLatest = yield* latestTop(to.id);
+  const positions = yield db.prepare(`
+    SELECT t.user_id, t.last_read_message_id AS here, s.last_read_message_id AS there
+    FROM read_positions t LEFT JOIN read_positions s ON s.user_id = t.user_id AND s.channel_id = ?
+    WHERE t.channel_id = ? ORDER BY t.user_id
+  `).all(from.id, to.id);
 
-    // Read positions go by message id, so they are worked out before anything
-    // moves: who had read all of the target, and how far each had read.
-    const latestTop = (channelId) => db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM messages WHERE channel_id = ? AND thread_id IS NULL').get(channelId).n;
-    const targetLatest = latestTop(to.id);
-    const positions = db.prepare(`
-      SELECT t.user_id, t.last_read_message_id AS here, s.last_read_message_id AS there
-      FROM read_positions t LEFT JOIN read_positions s ON s.user_id = t.user_id AND s.channel_id = ?
-      WHERE t.channel_id = ?
-    `).all(from.id, to.id);
+  for (const f of folds) yield* fold(db, f.drop, f.keep);
 
-    for (const f of folds) fold(db, f.drop, f.keep);
+  // The source's bridges and bots come along, without doubling a Ferry link
+  // the target already has.
+  yield db.prepare(`DELETE FROM ferry_links WHERE channel_id = ? AND discord_channel_id IN
+    (SELECT discord_channel_id FROM ferry_links WHERE channel_id = ?)`).run(from.id, to.id);
+  yield db.prepare('UPDATE ferry_links SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
+  yield db.prepare(`UPDATE ferry_forum_threads SET channel_id = ? WHERE channel_id = ? AND NOT EXISTS
+    (SELECT 1 FROM ferry_forum_threads o WHERE o.channel_id = ? AND o.discord_thread_id = ferry_forum_threads.discord_thread_id)`).run(to.id, from.id, to.id);
+  for (const table of ['webhooks', 'scheduled_messages', 'role_menus']) {
+    yield db.prepare(`UPDATE ${table} SET channel_id = ? WHERE channel_id = ?`).run(to.id, from.id);
+  }
+  const discordId = db.prepare('SELECT discord_channel_id FROM channels WHERE id = ?');
+  const carried = (yield discordId.get(from.id)).discord_channel_id;
+  if (carried && !(yield discordId.get(to.id)).discord_channel_id) {
+    yield db.prepare('UPDATE channels SET discord_channel_id = NULL WHERE id = ?').run(from.id);
+    yield db.prepare('UPDATE channels SET discord_channel_id = ? WHERE id = ?').run(carried, to.id);
+  }
 
-    // The source's bridges and bots come along, without doubling a Ferry link
-    // the target already has.
-    db.prepare(`DELETE FROM ferry_links WHERE channel_id = ? AND discord_channel_id IN
-      (SELECT discord_channel_id FROM ferry_links WHERE channel_id = ?)`).run(from.id, to.id);
-    db.prepare('UPDATE ferry_links SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
-    db.prepare('UPDATE OR IGNORE ferry_forum_threads SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
-    for (const table of ['webhooks', 'scheduled_messages', 'role_menus']) {
-      db.prepare(`UPDATE ${table} SET channel_id = ? WHERE channel_id = ?`).run(to.id, from.id);
-    }
-    const discordId = db.prepare('SELECT discord_channel_id FROM channels WHERE id = ?');
-    const carried = discordId.get(from.id).discord_channel_id;
-    if (carried && !discordId.get(to.id).discord_channel_id) {
-      db.prepare('UPDATE channels SET discord_channel_id = NULL WHERE id = ?').run(from.id);
-      db.prepare('UPDATE channels SET discord_channel_id = ? WHERE id = ?').run(carried, to.id);
-    }
+  const moved = (yield db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ?').get(from.id)).n;
+  const topIds = (yield db.prepare('SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL ORDER BY id').all(from.id)).map(r => r.id);
+  yield db.prepare('UPDATE messages SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
+  yield db.prepare('UPDATE pinned_messages SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
+  if (topIds.length) yield* keepForumTags(db, to.id, topIds);
 
-    const moved = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ?').get(from.id).n;
-    const topIds = db.prepare('SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL').all(from.id).map(r => r.id);
-    db.prepare('UPDATE messages SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
-    db.prepare('UPDATE pinned_messages SET channel_id = ? WHERE channel_id = ?').run(to.id, from.id);
-    if (topIds.length) keepForumTags(db, to.id, topIds);
+  const latest = yield* latestTop(to.id);
+  const setPos = db.prepare('UPDATE read_positions SET last_read_message_id = ? WHERE user_id = ? AND channel_id = ?');
+  for (const r of positions) {
+    const next = r.here >= targetLatest ? latest : Math.max(r.here, r.there || 0);
+    if (next !== r.here) yield setPos.run(next, r.user_id, to.id);
+  }
 
-    const latest = latestTop(to.id);
-    const setPos = db.prepare('UPDATE read_positions SET last_read_message_id = ? WHERE user_id = ? AND channel_id = ?');
-    for (const r of positions) {
-      const next = r.here >= targetLatest ? latest : Math.max(r.here, r.there || 0);
-      if (next !== r.here) setPos.run(next, r.user_id, to.id);
-    }
+  // What is left of the source is its own setup, which cascades with it.
+  yield db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(from.id);
+  yield db.prepare('DELETE FROM channels WHERE id = ?').run(from.id);
 
-    // What is left of the source is its own setup, which cascades with it.
-    db.prepare('DELETE FROM channel_members WHERE channel_id = ?').run(from.id);
-    db.prepare('DELETE FROM channels WHERE id = ?').run(from.id);
-
-    return { moved, duplicates: p.pairs.length, reposts: folds.length - p.pairs.length };
-  });
-  return run();
+  return { moved, duplicates: p.pairs.length, reposts: folds.length - p.pairs.length };
 }
 
-module.exports = { mergeChannels, preview, normalize };
+// SQLite's answers, at once.
+const preview = (db, from, to) => runSync(previewSteps(db, from, to));
+const mergeChannels = (db, options) => db.transaction(() => runSync(mergeSteps(db, options)))();
+
+module.exports = { mergeChannels, preview, previewSteps, mergeSteps, normalize };
