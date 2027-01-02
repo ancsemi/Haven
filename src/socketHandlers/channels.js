@@ -355,6 +355,14 @@ module.exports = function register(socket, ctx) {
           }
         }
       }
+      // The other apps this person has open get it too, as when joining a
+      // channel: a DM started on a computer, and every message in it, stayed
+      // away from their phone until it was reloaded.
+      const mine = [...io.sockets.sockets.values()].filter(s => s !== socket && s.connected && s.user && s.user.id === socket.user.id);
+      if (mine.length) {
+        const list = ctx.getEnrichedChannels(socket.user.id, socket.user.isAdmin, (room) => { for (const s of mine) s.join(room); });
+        for (const s of mine) s.emit('channels-list', list);
+      }
     } catch (err) {
       console.error('Start DM error:', err);
       socket.emit('error-msg', 'Failed to create DM');
