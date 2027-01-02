@@ -134,75 +134,69 @@ function pickTags(tagNames, { maxTags = MAX_TAGS_PER_ATTACHMENT, maxLen = MAX_TA
 }
 
 // Resolve `picked` tags to ids (minting unknown ones only when canCreate) and
-// link each to (messageId, relPath). Existing links are left alone (OR IGNORE).
+// link each to (messageId, relPath). Existing links are left alone.
 // A tag limited to a role `access` does not hold is skipped (#5751).
 // Caller owns the transaction. Returns the applied display names.
-function linkPickedTags(db, { messageId, relPath, picked, userId, canCreate, access = null }) {
-  const findTag   = db.prepare('SELECT id, role_id FROM upload_tags WHERE name_norm = ?');
-  const insertTag = db.prepare('INSERT INTO upload_tags (name, name_norm, created_by) VALUES (?, ?, ?)');
-  const linkTag   = db.prepare('INSERT OR IGNORE INTO attachment_tags (message_id, rel_path, tag_id) VALUES (?, ?, ?)');
+//
+// The *Steps functions below run on either backend (src/db/transactionSteps.js)
+// inside the caller's transaction; the plain ones are SQLite's, each in a
+// transaction of its own.
+function* linkPickedTags(db, { messageId, relPath, picked, userId, canCreate, access = null }) {
   const applied = [];
   for (const { name, norm } of picked) {
-    let row = findTag.get(norm);
+    let row = yield db.prepare('SELECT id, role_id FROM upload_tags WHERE name_norm = ?').get(norm);
     if (row && !canUseTag(access, row)) continue;
     if (!row) {
       if (!canCreate) continue;   // applying is open; creating needs manage_tags
-      const res = insertTag.run(name, norm, userId || null);
-      row = { id: res.lastInsertRowid };
+      row = yield db.prepare('INSERT INTO upload_tags (name, name_norm, created_by) VALUES (?, ?, ?) RETURNING id').get(name, norm, userId || null);
     }
-    linkTag.run(messageId, relPath, row.id);
+    yield db.prepare('INSERT INTO attachment_tags (message_id, rel_path, tag_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(messageId, relPath, row.id);
     applied.push(name);
   }
   return applied;
 }
 
-function applyTagsToMessage(db, { messageId, content, tagNames, userId, canCreate, maxTags, maxLen, access = null }) {
+function* applyTagsToMessageSteps(db, { messageId, content, tagNames, userId, canCreate, maxTags, maxLen, access = null }) {
   const relPath = extractUploadPath(content);
   if (!relPath || !Array.isArray(tagNames) || !tagNames.length) return [];
   const picked = pickTags(tagNames, { maxTags, maxLen });
   if (!picked.length) return [];
-  let applied = [];
-  db.transaction(() => {
-    applied = linkPickedTags(db, { messageId, relPath, picked, userId, canCreate, access });
-  })();
-  return applied;
+  return yield* linkPickedTags(db, { messageId, relPath, picked, userId, canCreate, access });
 }
 
 // Tags for each file of a message that carries several (#5799). `perFile` is
 // [{ url, tags }], one entry per file; only files the message itself names are
 // tagged, each up to the per-attachment cap. Returns every applied name once.
-function applyTagsToFiles(db, { messageId, content, perFile, userId, canCreate, maxTags, maxLen, access = null }) {
+function* applyTagsToFilesSteps(db, { messageId, content, perFile, userId, canCreate, maxTags, maxLen, access = null }) {
   const paths = new Set(extractUploadPaths(content));
   if (!paths.size || !Array.isArray(perFile)) return [];
   const applied = new Set();
   const done = new Set();
-  db.transaction(() => {
-    for (const entry of perFile.slice(0, 50)) {
-      const relPath = entry && typeof entry.url === 'string' ? entry.url : '';
-      if (!paths.has(relPath) || done.has(relPath)) continue;
-      done.add(relPath);
-      const picked = pickTags(entry.tags, { maxTags, maxLen });
-      if (!picked.length) continue;
-      for (const name of linkPickedTags(db, { messageId, relPath, picked, userId, canCreate, access })) applied.add(name);
-    }
-  })();
+  for (const entry of perFile.slice(0, 50)) {
+    const relPath = entry && typeof entry.url === 'string' ? entry.url : '';
+    if (!paths.has(relPath) || done.has(relPath)) continue;
+    done.add(relPath);
+    const picked = pickTags(entry.tags, { maxTags, maxLen });
+    if (!picked.length) continue;
+    for (const name of yield* linkPickedTags(db, { messageId, relPath, picked, userId, canCreate, access })) applied.add(name);
+  }
   return [...applied];
 }
 
 // The tags on one file of a message, by name.
-function fileTags(db, messageId, relPath) {
-  return db.prepare(
+function* fileTagsSteps(db, messageId, relPath) {
+  return (yield db.prepare(
     `SELECT ut.name FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
       WHERE at.message_id = ? AND at.rel_path = ? ORDER BY ut.name_norm`
-  ).all(messageId, relPath).map(r => r.name);
+  ).all(messageId, relPath)).map(r => r.name);
 }
 
 // Every tag on a message's files, once each.
-function messageTags(db, messageId) {
-  return [...new Set(db.prepare(
+function* messageTagsSteps(db, messageId) {
+  return [...new Set((yield db.prepare(
     `SELECT ut.name FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
       WHERE at.message_id = ? ORDER BY ut.name_norm`
-  ).all(messageId).map(r => r.name))];
+  ).all(messageId)).map(r => r.name))];
 }
 
 // Replace the full tag set on a message's attachment (retroactive edit). Unlike
@@ -215,53 +209,54 @@ function messageTags(db, messageId) {
 // files that had them. `relPath` names one of the files to replace only its
 // set, as the media gallery does. Returns the message's resulting set, or for
 // one file that file's set.
-function setMessageTags(db, { messageId, content, tagNames, userId, canCreate, maxTags, maxLen, relPath = null, access = null }) {
+function* setMessageTagsSteps(db, { messageId, content, tagNames, userId, canCreate, maxTags, maxLen, relPath = null, access = null }) {
   const paths = extractUploadPaths(content);
   if (!paths.length) return [];
   // A tag limited to a role this person does not hold stays where it is: they
   // can neither put it on nor take it off (#5751).
-  const linksOf = db.prepare(
+  const links = yield db.prepare(
     `SELECT at.rel_path, at.tag_id, ut.name_norm, ut.role_id FROM attachment_tags at JOIN upload_tags ut ON ut.id = at.tag_id
       WHERE at.message_id = ?`
-  );
-  const drop = db.prepare('DELETE FROM attachment_tags WHERE message_id = ? AND rel_path = ? AND tag_id = ?');
+  ).all(messageId);
+  const drop = l => db.prepare('DELETE FROM attachment_tags WHERE message_id = ? AND rel_path = ? AND tag_id = ?').run(messageId, l.rel_path, l.tag_id);
   if (relPath || paths.length === 1) {
     const target = relPath || paths[0];
     if (!paths.includes(target)) return [];
-    let applied = [];
     let kept = 0;
-    db.transaction(() => {
-      const keptNorms = new Set();
-      for (const l of linksOf.all(messageId)) {
-        if (paths.length > 1 && l.rel_path !== target) continue;
-        if (canUseTag(access, l)) drop.run(messageId, l.rel_path, l.tag_id);
-        else { kept++; keptNorms.add(l.name_norm); }
-      }
-      const picked = pickTags(tagNames, { maxTags, maxLen })
-        .filter(p => !keptNorms.has(p.norm))
-        .slice(0, Math.max(0, maxTags - kept));
-      applied = linkPickedTags(db, { messageId, relPath: target, picked, userId, canCreate, access });
-    })();
-    return kept ? fileTags(db, messageId, target) : applied;
+    const keptNorms = new Set();
+    for (const l of links) {
+      if (paths.length > 1 && l.rel_path !== target) continue;
+      if (canUseTag(access, l)) yield drop(l);
+      else { kept++; keptNorms.add(l.name_norm); }
+    }
+    const picked = pickTags(tagNames, { maxTags, maxLen })
+      .filter(p => !keptNorms.has(p.norm))
+      .slice(0, Math.max(0, maxTags - kept));
+    const applied = yield* linkPickedTags(db, { messageId, relPath: target, picked, userId, canCreate, access });
+    return kept ? yield* fileTagsSteps(db, messageId, target) : applied;
   }
   const picked = pickTags(tagNames, { maxTags: maxTags * paths.length, maxLen });
   const keep = new Set(picked.map(p => p.norm));
-  db.transaction(() => {
-    const have = new Set();
-    for (const l of linksOf.all(messageId)) {
-      if (keep.has(l.name_norm)) have.add(l.name_norm);
-      else if (canUseTag(access, l)) drop.run(messageId, l.rel_path, l.tag_id);
-    }
-    const added = picked.filter(p => !have.has(p.norm));
-    if (!added.length) return;
-    const count = db.prepare('SELECT COUNT(*) AS n FROM attachment_tags WHERE message_id = ? AND rel_path = ?');
-    for (const path of paths) {
-      const room = Math.max(0, maxTags - count.get(messageId, path).n);
-      if (room) linkPickedTags(db, { messageId, relPath: path, picked: added.slice(0, room), userId, canCreate, access });
-    }
-  })();
-  return messageTags(db, messageId);
+  const have = new Set();
+  for (const l of links) {
+    if (keep.has(l.name_norm)) have.add(l.name_norm);
+    else if (canUseTag(access, l)) yield drop(l);
+  }
+  const added = picked.filter(p => !have.has(p.norm));
+  for (const path of added.length ? paths : []) {
+    const count = yield db.prepare('SELECT COUNT(*) AS n FROM attachment_tags WHERE message_id = ? AND rel_path = ?').get(messageId, path);
+    const room = Math.max(0, maxTags - Number(count.n));
+    if (room) yield* linkPickedTags(db, { messageId, relPath: path, picked: added.slice(0, room), userId, canCreate, access });
+  }
+  return yield* messageTagsSteps(db, messageId);
 }
+
+const inTransaction = steps => (db, ...args) => db.transaction(() => runSync(steps(db, ...args)))();
+const applyTagsToMessage = inTransaction(applyTagsToMessageSteps);
+const applyTagsToFiles = inTransaction(applyTagsToFilesSteps);
+const setMessageTags = inTransaction(setMessageTagsSteps);
+const fileTags = (db, messageId, relPath) => runSync(fileTagsSteps(db, messageId, relPath));
+const messageTags = (db, messageId) => runSync(messageTagsSteps(db, messageId));
 
 // ── Admin tag management (Phase 4) ──────────────────────────────────────────
 // The admin Tags panel manages the vocabulary directly: add a tag, rename it, or
@@ -378,11 +373,17 @@ module.exports = {
   extractUploadPaths,
   escapeLike,
   searchTags,
+  readLimits,
   applyTagsToMessage,
+  applyTagsToMessageSteps,
   applyTagsToFiles,
+  applyTagsToFilesSteps,
   fileTags,
+  fileTagsSteps,
   messageTags,
+  messageTagsSteps,
   setMessageTags,
+  setMessageTagsSteps,
   listAllTags,
   messageTargetsForTag,
   createTag,

@@ -223,3 +223,4 @@ module.exports.seedJoinBaseline = seedJoinBaseline;
 module.exports.openThreadRead = openThreadRead;
 module.exports.latestTopSql = latestTopSql;
 module.exports.latestByChannelSql = latestByChannelSql;
+module.exports.threadReadUpsert = threadReadUpsert;

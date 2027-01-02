@@ -5,12 +5,9 @@
 const { verifyTokenAsync, generateTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
-const { cleanHexColor, cleanProfileTheme, parseBorderTransform, profileLinksFromRow, toReplyContext } = require('./helpers');
-const { REPLY_CONTEXT_SELECT } = require('../db/messagePosting');
-const { listReactions } = require('../db/messageReactions');
+const { cleanHexColor, cleanProfileTheme, parseBorderTransform, profileLinksFromRow } = require('./helpers');
 const { createPostgresPosting, postingSettings } = require('./postgresPosting');
 const { createPostgresMessageActions } = require('./postgresMessageActions');
-const { createPostgresThreads, historyThreads } = require('./postgresThreads');
 const { createPostgresPresence, channelMembers } = require('./postgresPresence');
 const { registerGroupDms } = require('./groupDms');
 const registerProfiles = require('./profiles');
@@ -25,8 +22,7 @@ const registerMessageStats = require('./messageStats');
 const { createActivity } = require('../activity');
 const registerEncryptionKeys = require('./encryptionKeys');
 const { opensProfile } = require('../memberView');
-const { showBots } = require('../botMessages');
-const { runAsync, transactionSteps } = require('../db/transactionSteps');
+const { runAsync, transactionSteps, inOrder } = require('../db/transactionSteps');
 const { syncGateMemberships } = require('../roleGate');
 const createRoleNews = require('./postgresRoleNews');
 const { registerRoleViews } = require('./roleViews');
@@ -35,7 +31,6 @@ const registerChannelTypes = require('./channelTypes');
 const registerChannelSettings = require('./channelSettings');
 const registerChannelFunctions = require('./channelFunctions');
 const registerAdminLists = require('./adminLists');
-const { topicList, forumTopics, decorateTopics } = require('./forumLists');
 const registerForumVotes = require('./forumVotes');
 const registerForumUnread = require('./forumUnread');
 const registerMessageSearch = require('./messageSearch');
@@ -49,7 +44,10 @@ const registerReadMarkers = require('./readMarkers');
 const registerTags = require('./tags');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
-const { decoratePolls } = registerPolls;
+const registerMessageSending = require('./messageSending');
+const registerMessageThreads = require('./messageThreads');
+const registerMessageMoves = require('./messageMoves');
+const registerMessageTags = require('./messageTags');
 const { createSettingEffects } = require('./settingEffects');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
@@ -62,22 +60,23 @@ const { rotateLiveChannelState } = require('../channelRotation');
 const registerModCases = require('./modCases');
 const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
-const createReadPositions = require('../db/readPositions');
 const registerCalendar = require('./calendar');
 const registerChannelPresence = require('./channelPresence');
 const automod = require('../automod');
 
 function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPolicyChange = () => {} } = {}) {
   const permissions = createPermissions(db);
-  const readPositions = createReadPositions(db);
   const presence = createPostgresPresence(io, db, permissions, () => activity);
   // Games and apps members report themselves. Its pollers are never started:
   // linked accounts (Steam, Spotify, Last.fm) are outside this preview.
   const activity = createActivity({ db, onChange: userId => { refreshAccount(userId); } });
   const logAudit = entry => writeAudit(db, entry);
-  const posting = createPostgresPosting(io, db, readPositions, channelMembers);
+  const posting = createPostgresPosting(db);
   const messageActions = createPostgresMessageActions(io, db, channelMembers, roomAudience);
-  const threads = createPostgresThreads(io, db, posting, channelMembers);
+  // One thread's history and live events in the order they were saved,
+  // webhook replies included (routes/webhookMessages.js).
+  const threadChanges = new Map();
+  const inThreadOrder = (parentId, change) => inOrder(threadChanges, parentId, change);
   const lists = createChannelLists({
     db, userHasPermission: permissions.userHasPermission, roleGateAllows: permissions.roleGateAllows,
     getUserEffectiveLevel: permissions.getUserEffectiveLevel,
@@ -400,76 +399,16 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
       const channels = await db.prepare('SELECT c.id, c.code, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
       for (const ch of channels) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, ch)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
     });
-    on('start-dm', data => posting.startDm(socket, data));
-    on('send-message', data => posting.send(socket, data));
-    on('get-channel-threads', data => threads.list(socket, data));
-    on('get-thread-messages', data => threads.load(socket, data));
-    on('send-thread-message', (data, callback) => threads.send(socket, data, callback));
+    registerMessageSending(socket, { io, db, channelMembers, generateChannelCode, postingChecks: posting.postingChecks }, on);
+    registerMessageThreads(socket, { io, db, channelMembers, threadChanges, postingChecks: posting.postingChecks }, on);
+    registerMessageMoves(socket, { io, db, channelMembers, logAudit }, on);
+    registerMessageTags(socket, { io, db, channelMembers, floodCheck: bucket => tagFlood(socket.user.id, bucket) }, on);
     on('edit-message', data => messageActions.edit(socket, data));
     on('delete-message', data => messageActions.remove(socket, data));
     registerMessageMarks(socket, { io, db, logAudit, roomAudience, messageChanges: messageActions.pending }, on);
-    on('typing', async data => {
-      const code = data?.code;
-      if (typeof code !== 'string' || !/^[a-f0-9]{8}$/i.test(code)) return;
-      const channel = await accessible(socket, code);
-      if (channel.is_group || (!channel.is_dm && socket.currentChannel !== code)) return;
-      const members = await channelMembers(db, channel, permissions);
-      if (!members.some(member => member.id === socket.user.id)) return;
-      const allowed = new Set(members.map(member => member.id));
-      const ids = [...(io.sockets.adapter.rooms.get('channel:' + code) || [])].filter(id =>
-        id !== socket.id && allowed.has(io.sockets.sockets.get(id)?.user?.id));
-      if (ids.length) io.to(ids).emit('user-typing', { channelCode: code, userId: socket.user.id, username: socket.user.displayName });
-    });
     on('request-voice-users', async data => {
       const ch = await accessible(socket, data?.code);
       socket.emit('voice-users', { channelCode: ch.code, users: [] });
-    });
-    on('get-messages', async data => {
-      const ch = await accessible(socket, data?.code);
-      if (ch.is_group) throw new Error('This channel type is not available on this server yet');
-      const limit = Number.isInteger(data.limit) && data.limit > 0 && data.limit <= 100 ? data.limit : 80;
-      const before = Number.isInteger(data.before) ? data.before : null;
-      const after = Number.isInteger(data.after) ? data.after : null;
-      // A forum lists its topics by activity, date or score, filtered by tag.
-      const messages = ch.is_forum ? await runAsync(forumTopics(db, ch, socket.user, topicList(data))) : await db.prepare(`SELECT m.*, COALESCE(u.display_name, u.username, '[Deleted User]') AS real_username,
-        COALESCE(m.persona_username, m.webhook_username, u.display_name, u.username, '[Deleted User]') AS username,
-        u.avatar, COALESCE(u.avatar_shape, 'circle') AS avatar_shape, u.border, u.border_transform, COALESCE(u.animate_profile, 'trigger') AS animate_profile,
-        CASE WHEN m.type = 'welcome' THEN u.username END AS "welcomeName"
-        FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.channel_id = ? AND m.thread_id IS NULL
-          AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
-          AND (? = 1 OR EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.user_id = ?))
-          ${before ? 'AND m.id < ?' : after ? 'AND m.id > ?' : ''}
-        ORDER BY m.created_at ${after ? 'ASC' : 'DESC'}, m.id ${after ? 'ASC' : 'DESC'} LIMIT ?`)
-        .all(ch.id, socket.user.isAdmin && !ch.is_dm ? 1 : 0, socket.user.id, ...((before || after) ? [before || after] : []), limit);
-      const replyIds = [...new Set(messages.filter(m => m.reply_to).map(m => m.reply_to))];
-      const replies = new Map();
-      if (replyIds.length) {
-        const rows = await db.prepare(`${REPLY_CONTEXT_SELECT}
-          WHERE m.channel_id = ? AND m.id IN (${replyIds.map(() => '?').join(',')})
-            AND m.thread_id IS NULL AND m.destruct_at IS NULL AND COALESCE(m.burn_seconds, 0) = 0
-        `).all(ch.id, ...replyIds);
-        for (const row of rows) replies.set(row.id, toReplyContext(row));
-      }
-      const threadMap = await historyThreads(db, ch, socket.user.id, messages);
-      for (const m of messages) {
-        m.replyContext = replies.get(m.reply_to) || null;
-        m.thread = threadMap.get(m.id) || null;
-        m.reactions = await listReactions(db, m.id);
-        m.pinned = !!await db.prepare('SELECT 1 FROM pinned_messages WHERE message_id = ?').get(m.id);
-        if (m.silent) m.silent = true; else delete m.silent;
-        m.borderTransform = parseBorderTransform(m.border_transform);
-        delete m.border_transform;
-        m.animateProfile = m.animate_profile || 'trigger';
-        delete m.animate_profile;
-        for (const key of ['created_at', 'edited_at']) if (m[key] && !m[key].endsWith('Z')) m[key] = m[key].replace(' ', 'T') + 'Z';
-      }
-      if (ch.is_forum) await runAsync(decorateTopics(db, ch, socket.user, messages));
-      await decoratePolls(db, socket.user.id, messages);
-      await runAsync(showBots(db, ch.id, messages));
-      const read = await db.prepare('SELECT last_read_message_id FROM read_positions WHERE user_id = ? AND channel_id = ?').get(socket.user.id, ch.id);
-      const pinned = await db.prepare('SELECT COUNT(*) AS n FROM pinned_messages WHERE channel_id = ?').get(ch.id);
-      socket.emit('message-history', { channelCode: ch.code, messages: after ? messages : messages.reverse(), lastReadMessageId: read?.last_read_message_id || 0, pinnedCount: pinned.n });
     });
     registerGroupDms(socket, on, { io, db, state: groupState, broadcastChannelLists, logAudit });
     registerProfiles(socket, profiles, on);
@@ -557,7 +496,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     state: { channelUsers: viewers }, activity: null,
     logAudit, broadcastChannelLists, roomAudience,
     settingEffects, refreshRoleHolders, syncRoleGateMemberships,
-    messageChanges: messageActions.pending, inThreadOrder: threads.inThreadOrder,
+    messageChanges: messageActions.pending, inThreadOrder,
     close: async () => {
       clearInterval(expiryTimer);
       await activeSweep;
