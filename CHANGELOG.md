@@ -27,6 +27,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - On a phone held upright, the message buttons left the text box only a few characters wide, and the channel list shrank to a sliver that could not be reached. The buttons now have their own row under the text box, and on phones and small tablets the whole side panel scrolls.
 - On a phone, search, pins, files, threads and the channel code are in a new menu in the channel header. Search results and Mentions fill the screen, menus stay on it, and the menu buttons that only showed under a mouse pointer always show. DMs open in the full view instead of a floating window, the members panel opens even if it was folded away before, and a large phone held on its side gets the phone layout.
 - A DM or group started on one device shows on your other devices right away. It used to stay away until they were reloaded.
+- When two devices made a new key for a group at the same moment, such as right after someone joined, they could end up with different keys and not read each other's messages until a reload.
 
 ## [4.34.0] - 2026-12-30
 

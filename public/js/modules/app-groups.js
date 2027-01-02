@@ -284,13 +284,10 @@ async _groupRotate(code, attempt = 0) {
     'group-epoch-conflict': d => d.code === code,
     'error-msg': null,
   });
-  if (r?.ev === 'group-epoch-published') {
-    st.keys.set(epoch, epochKey);
-    st.epoch = epoch;
-    st.needsRotation = false;
-    return true;
-  }
-  await this._groupFetchKeys(code);
+  // Everyone in the group hears that an epoch was published, not whose it was.
+  // When two devices publish at once the server keeps the first, so the key
+  // comes from there: the one made here may be the one it turned down.
+  await this._groupFetchKeys(code, { all: true });
   if (st.needsRotation && attempt < 2) {
     await new Promise(res => setTimeout(res, 300 + Math.random() * 900));
     return this._groupRotate(code, attempt + 1);
