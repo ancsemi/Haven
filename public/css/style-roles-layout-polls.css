@@ -723,8 +723,9 @@ html.haven-background .main::before { animation-play-state: paused; }
   min-height: 0;
   flex: 1;
 }
-/* Expand scroll area to include scrolling join/create channel sections when screen height is short*/
-@media (max-height: 550px) {
+/* Expand scroll area to include scrolling join/create channel sections when screen height is short,
+   and on phones and small tablets, where those sections leave no room for the channels */
+@media (max-height: 550px), (max-width: 768px) {
   .sidebar-mod-container {
     overflow: auto;
     display: block;
@@ -933,8 +934,8 @@ html.haven-background .main::before { animation-play-state: paused; }
   display: block;
   overflow: auto;
 }
-/* Short screen: use the expanded scrolling behavior regardless of mode */
-@media (max-height: 550px) {
+/* Short or narrow screen: use the expanded scrolling behavior regardless of mode */
+@media (max-height: 550px), (max-width: 768px) {
   [data-channel-scroll="separate"] .sidebar-split {
     display: block;
     overflow: auto;
@@ -999,8 +1000,8 @@ html.haven-background .main::before { animation-play-state: paused; }
 [data-channel-scroll="combined"] .sidebar-split-handle {
   cursor: auto;
 }
-/* Short screen: use the expanded scrolling behavior regardless of mode */
-@media (max-height: 550px) {
+/* Short or narrow screen: use the expanded scrolling behavior regardless of mode */
+@media (max-height: 550px), (max-width: 768px) {
   [data-channel-scroll="separate"] .sidebar-split-handle {
     cursor: auto;
   }
