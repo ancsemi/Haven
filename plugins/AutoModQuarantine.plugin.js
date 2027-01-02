@@ -1,6 +1,6 @@
 /**
  * @name AutoMod Quarantine (Experimental)
- * @description Experimental. Holds links until they are checked. Only the link is sent to the AI, never the message. Quarantines links, scans them via AI (this Haven server's local model, Gemini, Claude, Grok, Codex/OpenAI, OpenCode, Ollama, AGY, Meta Muse Spark, OpenRouter, Mistral, DeepSeek, Custom) or a Bearer token, and source trust, releases safe links, blocks threats, and issues moderation warnings.
+ * @description Experimental. Holds links until they are checked. Only the link is sent to the AI, never the message. Quarantines links, scans them via AI (this Haven server's local model, Gemini, Claude, Grok, Codex/OpenAI, OpenCode, Ollama, AGY, Meta Muse Spark, OpenRouter, Mistral, DeepSeek, AI API, Custom) or a Bearer token, and source trust, releases safe links, blocks threats, and issues moderation warnings.
  * @author Amnibro
  * @version 1.4.0
  */
@@ -96,6 +96,7 @@ class AutoModQuarantine {
       openrouter: { id: 'openrouter', name: 'OpenRouter', defaultEndpoint: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'openrouter/auto', type: 'openai', needsKey: true, placeholder: 'sk-or-v1-...' },
       mistral: { id: 'mistral', name: 'Mistral', defaultEndpoint: 'https://api.mistral.ai/v1/chat/completions', defaultModel: 'mistral-small-latest', type: 'openai', needsKey: true, placeholder: 'Mistral API key' },
       deepseek: { id: 'deepseek', name: 'DeepSeek', defaultEndpoint: 'https://api.deepseek.com/chat/completions', defaultModel: 'deepseek-chat', type: 'openai', needsKey: true, placeholder: 'sk-...' },
+      aiapi: { id: 'aiapi', name: 'AI API (aiapi.network)', defaultEndpoint: 'https://api.aiapi.network/v1/chat/completions', defaultModel: 'gpt-6.1-terra', type: 'openai', needsKey: true, placeholder: 'AI API key' },
       custom: {
         id: 'custom',
         name: 'Custom / Other (vLLM, LocalAI, OpenRouter)',
@@ -1507,7 +1508,8 @@ Respond ONLY in valid raw JSON matching: {"safe": boolean, "category": string, "
       'glm-5.3-flash',
       'openrouter/auto',
       'mistral-small-latest',
-      'deepseek-chat'
+      'deepseek-chat',
+      'gpt-6.1-terra'
     ];
     const datalistOptions = presetModels.map(m => `<option value="${m}"></option>`).join('');
 

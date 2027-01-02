@@ -108,9 +108,10 @@ Server endpoints, all behind a Haven session:
 
 Instead of local AI, a moderator can pick a cloud provider in the AutoMod
 settings and paste their own key: Google Gemini, Anthropic Claude, OpenAI, xAI
-Grok, Meta Muse Spark, OpenCode, OpenRouter, Mistral, DeepSeek, a custom
-OpenAI-compatible endpoint, or Ollama on the moderator's own device. These
-calls go from the moderator's browser with the key stored in that browser.
+Grok, Meta Muse Spark, OpenCode, OpenRouter, Mistral, DeepSeek, AI API
+(aiapi.network), a custom OpenAI-compatible endpoint, or Ollama on the
+moderator's own device. These calls go from the moderator's browser with the key
+stored in that browser.
 
 Some providers refuse requests from a browser. For those, the plugin sends the
 request through `POST /api/automod/relay`, which only moderators can use, only

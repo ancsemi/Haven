@@ -328,7 +328,7 @@ test('Muse points at Meta and the new presets are OpenAI-compatible', () => {
   const p = AutoModQuarantine.PROVIDERS;
   assert.equal(p.muse.defaultEndpoint, 'https://api.meta.ai/v1/chat/completions');
   assert.equal(p.muse.defaultModel, 'muse-spark-1.3');
-  for (const id of ['openrouter', 'mistral', 'deepseek']) assert.equal(p[id].type, 'openai', id);
+  for (const id of ['openrouter', 'mistral', 'deepseek', 'aiapi']) assert.equal(p[id].type, 'openai', id);
 });
 test('testAiConnection reports real provider errors instead of the heuristic fallback', async (t) => {
   const plugin = new AutoModQuarantine();

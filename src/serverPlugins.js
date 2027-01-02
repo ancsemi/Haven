@@ -21,7 +21,7 @@ const path = require('path');
 
 // sha256 of the file with line endings as LF.
 const SERVER_LOADED = Object.freeze({
-  'AutoModQuarantine.plugin.js': '9e935df454cfa19459e92657b84cea012f67dbb3047ed5526d0445adfe95f03c',
+  'AutoModQuarantine.plugin.js': 'b59f2223cf20534e4b4176cc12a99a895ac6c6a227bf328e01f1a41ce4e2eede',
 });
 
 function isServerLoaded(file) {
