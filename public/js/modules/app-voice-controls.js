@@ -8,8 +8,8 @@ _bindVoiceControls() {
   // Voice buttons
   document.getElementById('voice-join-btn').addEventListener('click', () => this._joinVoice());
   document.getElementById('voice-join-mobile')?.addEventListener('click', () => {
+    // The panel stays open: mute, camera and hang up appear in it.
     this._joinVoice();
-    this._closeMobilePanels();
   });
   document.getElementById('voice-mute-btn').addEventListener('click', () => this._toggleMute());
   document.getElementById('voice-deafen-btn').addEventListener('click', () => this._toggleDeafen());
@@ -88,7 +88,7 @@ _bindVoiceControls() {
     e.stopPropagation();
     // On mobile, open the RIGHT sidebar so the user can access voice controls
     const appBody = document.getElementById('app-body');
-    if (window.innerWidth <= 900 && appBody) {
+    if ((window.innerWidth <= 900 || this._isPhoneLayout?.()) && appBody) {
       appBody.classList.add('mobile-right-open');
       // Activate the mobile-overlay backdrop too, so tap-outside-to-close
       // works the same way as it does for the Members button. Without this

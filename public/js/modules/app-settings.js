@@ -725,6 +725,7 @@ _bindSettings() {
       if (codesEl) codesEl.innerHTML = data.codes.map(c => `<div>${c}</div>`).join('');
       document.getElementById('recovery-generate-area').style.display = 'none';
       document.getElementById('recovery-codes-area').style.display = '';
+      this._recoveryNoticeShown = true; // it may be waiting for this window to close
       loadRecoveryStatus();
     } catch {
       statusEl.textContent = t('settings.recovery_section.connection_error');

@@ -1098,6 +1098,13 @@ _showToast(message, type = 'info', action = null, duration = 4000) {
  *  against showing twice within a single session (e.g. socket reconnects). */
 _showRecoveryNotice() {
   if (this._recoveryNoticeShown) return;
+  // Wait for whatever is open: on a first visit that is an app promo, and the
+  // two windows lay on top of each other.
+  if ([...document.querySelectorAll('.modal-overlay')].some(el => el.getClientRects().length > 0)) {
+    clearTimeout(this._recoveryNoticeTimer);
+    this._recoveryNoticeTimer = setTimeout(() => this._showRecoveryNotice(), 1000);
+    return;
+  }
   this._recoveryNoticeShown = true;
 
   const overlay = document.createElement('div');

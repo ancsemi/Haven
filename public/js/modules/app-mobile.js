@@ -16,6 +16,7 @@ _setupMobile() {
   // Hamburger: toggle left sidebar
   menuBtn.addEventListener('click', () => {
     const isOpen = appBody.classList.toggle('mobile-sidebar-open');
+    this._searchStepAside?.(); // its results would lie over the sidebar
     appBody.classList.remove('mobile-right-open');
     if (isOpen) overlay.classList.add('active');
     else overlay.classList.remove('active');
@@ -64,11 +65,13 @@ _setupMobile() {
 
     if (dx > 0 && touchStartX < 40) {
       // Swipe right from left edge → open left sidebar
+      this._searchStepAside?.();
       appBody.classList.add('mobile-sidebar-open');
       appBody.classList.remove('mobile-right-open');
       overlay.classList.add('active');
     } else if (dx < 0 && touchStartX > window.innerWidth - 40) {
       // Swipe left from right edge → open right sidebar
+      this._searchStepAside?.();
       appBody.classList.add('mobile-right-open');
       appBody.classList.remove('mobile-sidebar-open');
       overlay.classList.add('active');
@@ -78,6 +81,19 @@ _setupMobile() {
       this._closeMobilePanels();
     }
   }, { passive: true });
+
+  document.getElementById('mobile-actions-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    this._toggleMobileActions(e.currentTarget);
+  });
+  document.addEventListener('click', () => this._closeMobileActions());
+  // Turning the phone moves the button. The keyboard closing only changes the
+  // height, and it closes because the button was tapped.
+  let width = window.innerWidth;
+  window.addEventListener('resize', () => {
+    if (window.innerWidth !== width) this._closeMobileActions();
+    width = window.innerWidth;
+  });
 
   // ── Mobile server dropdown ──
   const mobileServerBtn = document.getElementById('mobile-server-btn');
@@ -210,6 +226,86 @@ _setupMobile() {
       _scrollStart = messagesEl.scrollTop;
     }, { passive: true });
   }
+},
+
+// ── The header's ⋯ menu ──
+// The header's own buttons are hidden on a phone. This lists the ones that
+// apply to the open channel and presses the real button, so each keeps the
+// one place that decides who may see it and what it does.
+_mobileActionItems() {
+  const off = (el) => !el || el.style.display === 'none';
+  const items = [];
+  const add = (btn, icon, label) => items.push({ btn, icon, label });
+  for (const btn of document.querySelectorAll('#header-actions-box > button')) {
+    if (off(btn)) continue;
+    const badge = btn.querySelector('.threads-btn-badge, #thread-mentions-pill-count')?.textContent.trim();
+    const svg = btn.querySelector('svg');
+    const face = [...btn.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+    // The keyboard shortcut in some of these names means nothing on a phone.
+    let label = (btn.getAttribute('aria-label') || btn.title).replace(/\s*\(Ctrl\+[^)]*\)/i, '');
+    if (btn.id === 'copy-code-btn') label += ` · ${document.getElementById('channel-code-display')?.textContent.trim() || ''}`;
+    if (badge) label += ` (${badge})`;
+    add(btn, svg ? svg.cloneNode(true) : document.createTextNode(face?.textContent.trim() || ''), label);
+  }
+  if (!off(document.getElementById('e2e-menu-wrapper'))) {
+    for (const btn of document.querySelectorAll('#e2e-dropdown > button')) {
+      add(btn, document.createTextNode(btn.firstChild.textContent.trim()), btn.querySelector('span')?.textContent || '');
+    }
+  }
+  return items;
+},
+
+_toggleMobileActions(anchor) {
+  if (document.getElementById('mobile-actions-menu')) return this._closeMobileActions();
+  const menu = document.createElement('div');
+  menu.id = 'mobile-actions-menu';
+  menu.className = 'channel-ctx-menu';
+  menu.setAttribute('role', 'menu');
+  for (const { btn, icon, label } of this._mobileActionItems()) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'channel-ctx-item';
+    item.setAttribute('role', 'menuitem');
+    const face = document.createElement('span');
+    face.setAttribute('aria-hidden', 'true');
+    face.append(icon);
+    const text = document.createElement('span');
+    text.textContent = label;
+    item.append(face, text);
+    item.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._closeMobileActions();
+      btn.click();
+    });
+    menu.append(item);
+  }
+  if (!menu.childElementCount) return;
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.children];
+    const at = items.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.stopPropagation(); // Escape would also close what is behind the menu
+      this._closeMobileActions();
+      anchor.focus();
+    } else if (to !== undefined) items.at(to % items.length).focus();
+    else return;
+    e.preventDefault();
+  });
+  document.body.append(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+  this._fitCtxMenu(menu, r);
+  anchor.setAttribute('aria-expanded', 'true');
+  menu.firstElementChild.focus({ preventScroll: true });
+},
+
+_closeMobileActions() {
+  const menu = document.getElementById('mobile-actions-menu');
+  if (!menu) return;
+  menu.remove();
+  document.getElementById('mobile-actions-btn')?.setAttribute('aria-expanded', 'false');
 },
 
 _closeMobilePanels() {
@@ -539,11 +635,15 @@ _handleMobileBack() {
     }
   }
 
+  if (document.getElementById('mobile-actions-menu')) {
+    this._closeMobileActions();
+    return;
+  }
+
   // 2. Search container / results
   const search = document.getElementById('search-container');
   if (search && search.style.display !== 'none' && search.style.display !== '') {
-    search.style.display = 'none';
-    document.getElementById('search-panel').style.display = 'none';
+    this._searchHide();
     return;
   }
 

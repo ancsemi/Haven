@@ -92,7 +92,7 @@
      familiar default while letting the handle go somewhere. */
   width: min(40rem, 92vw);       /* 640px at Normal; scales with the font setting */
   max-width: min(1200px, 95vw);
-  min-width: 26.25rem;           /* 420px at Normal */
+  min-width: min(26.25rem, 92vw); /* 420px at Normal; never wider than a phone */
   max-height: 85vh;
   min-height: 20rem;
   display: flex;
@@ -179,6 +179,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
+  flex-wrap: wrap;
   padding: 0.625rem 1rem;
   background: var(--bg-tertiary);
   border: 1px solid var(--border);
@@ -187,7 +188,7 @@
   color: var(--text-secondary);
 }
 .flash-install-banner .btn-sm { pointer-events: auto; flex-shrink: 0; }
-.flash-install-note { color: var(--text-muted); font-style: italic; flex-shrink: 0; }
+.flash-install-note { color: var(--text-muted); font-style: italic; }
 
 /* ── Iframe Game Overlay ──────────────────────────────── */
 .game-iframe-overlay {

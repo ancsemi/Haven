@@ -117,6 +117,8 @@
   padding: 0.375rem 0;
   min-width: 12.5rem;
   width: 13.75rem;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   z-index: 600;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
 }

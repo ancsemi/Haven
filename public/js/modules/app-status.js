@@ -174,34 +174,18 @@ _toggleStatusPicker(opts = {}) {
   // Position the fixed picker relative to the status dot
   if (dot) {
     const rect = dot.getBoundingClientRect();
+    picker.style.display = 'block'; // it has no size to measure while hidden
     const isMobile = window.innerWidth <= 480;
-    // On mobile, center horizontally and open above the user bar
-    if (isMobile) {
-      picker.style.left = '10px';
-      picker.style.right = '10px';
-      picker.style.width = 'auto';
-      picker.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
-      picker.style.top = 'auto';
-      // Clamp so it doesn't go above the safe area
-      const maxBottom = window.innerHeight - 10;
-      const computedBottom = window.innerHeight - rect.top + 4;
-      if (computedBottom > maxBottom) {
-        picker.style.bottom = maxBottom + 'px';
-      }
-    } else {
-      picker.style.left = rect.left + 'px';
-      picker.style.right = 'auto';
-      picker.style.width = '220px';
-      // Open above or below depending on space
-      const spaceBelow = window.innerHeight - rect.bottom;
-      if (spaceBelow > 220) {
-        picker.style.top = (rect.bottom + 4) + 'px';
-        picker.style.bottom = 'auto';
-      } else {
-        picker.style.bottom = (window.innerHeight - rect.top + 4) + 'px';
-        picker.style.top = 'auto';
-      }
-    }
+    picker.style.left = isMobile ? '10px' : rect.left + 'px';
+    picker.style.right = isMobile ? '10px' : 'auto';
+    picker.style.width = isMobile ? 'auto' : '220px';
+    picker.style.bottom = 'auto';
+    // A phone's sidebar cuts off what sticks out of it.
+    const edge = this._isPhoneLayout?.() && dot.closest('.sidebar')?.getBoundingClientRect().right;
+    if (edge && !isMobile) picker.style.left = Math.max(8, Math.min(rect.left, edge - picker.offsetWidth - 8)) + 'px';
+    // Below the button, moved up when that runs off the bottom. It opened
+    // above it on phones, where the button is near the top of the screen.
+    picker.style.top = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - picker.offsetHeight - 8)) + 'px';
   }
   picker.style.display = 'block';
   if (opts.focusCustom) {

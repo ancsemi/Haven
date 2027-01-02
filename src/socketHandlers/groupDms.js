@@ -30,6 +30,14 @@ function registerGroupDms(socket, on, ctx) {
   const error = text => reply('error-msg', text);
   const socketsOf = ids => [...io.of('/').sockets.values()].filter(s => s.user && ids.includes(s.user.id));
   const actor = () => ({ id: socket.user.id, username: socket.user.displayName || socket.user.username });
+  // The other apps this person has open fetch their list and find the group.
+  // Not group-dm-opened: that makes an app set up the group's key, and two
+  // doing so at once can end up with different ones. Only the app that asked does.
+  const listOnMine = (code) => {
+    for (const s of socketsOf([socket.user.id])) {
+      if (s !== socket) { s.join('channel:' + code); s.emit('group-dm-updated', { code }); }
+    }
+  };
   const emitNotice = notice => { if (notice) io.to('channel:' + notice.channelCode).emit('group-notice', notice); };
 
   event('get-group-invites', function* (tx) {
@@ -125,6 +133,7 @@ function registerGroupDms(socket, on, ctx) {
       socket.emit('group-dm-opened', payload);
       emitNotice(notice);
       tellInvitees(invitees, payload);
+      listOnMine(ch.code);
     };
   }
 
@@ -153,6 +162,7 @@ function registerGroupDms(socket, on, ctx) {
       socket.emit('group-dm-opened', payload);
       io.to('channel:' + ch.code).emit('group-dm-member-joined', { code: ch.code, user: actor(), members: payload.members });
       emitNotice(notice);
+      listOnMine(ch.code);
     };
   }, 'Failed to join group DM');
 

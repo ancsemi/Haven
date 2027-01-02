@@ -1,0 +1,178 @@
+/* Haven phone fixes. Loaded after the files for each area, so it can adjust
+   them, and before the accessibility settings, which win over it.
+
+   "Phone layout" is a narrow screen, or a touch screen on its side that is too
+   short for the computer layout. js/modules/phone-layout.js asks the same. */
+
+/* ── The header's ⋯ menu ──────────────────────────────── */
+/* The header's own buttons (search, pins, files, threads, encryption) have no
+   room on a phone; this one lists them (app-mobile.js). */
+.mobile-users-btn.mobile-actions-btn { display: none !important; position: relative; }
+
+@media (max-width: 768px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .mobile-users-btn.mobile-actions-btn { display: flex !important; }
+  .channel-header:has(#header-actions-box[style*="none"]) .mobile-users-btn.mobile-actions-btn { display: none !important; }
+  /* Something behind it has news: new pins or thread replies, or a DM that is
+     not encrypted. */
+  .channel-header:has(#pinned-toggle-btn.has-pins) .mobile-actions-btn::after,
+  .channel-header:has(#threads-toggle-btn.threads-btn-has-new) .mobile-actions-btn::after,
+  .channel-header:has(#thread-mentions-pill:not([style*="none"])) .mobile-actions-btn::after,
+  .channel-header:has(#e2e-menu-wrapper:not([style*="none"]) > :is(.e2e-off, .e2e-changed)) .mobile-actions-btn::after {
+    content: '';
+    position: absolute;
+    top: 0.375rem;
+    right: 0.375rem;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--danger);
+  }
+  #mobile-actions-menu .channel-ctx-item { min-height: 2.75rem; font-size: 0.9375rem; }
+
+  /* ── Search ─────────────────────────────────────────── */
+  /* The results live in the right sidebar, which is off screen here. While
+     they are open that sidebar fills the page under the header instead. */
+  #app-body .right-sidebar:has(> #search-panel:not([style*="none"])) {
+    transform: none;
+    transition: none;
+    top: var(--search-top, 3rem);
+    left: 0;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding-top: 0 !important;
+    z-index: 99999;
+    box-shadow: none;
+  }
+  .right-sidebar:has(> #search-panel:not([style*="none"])) .mobile-panel-close { display: none; } /* lay on the results' own */
+  #search-panel { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); } /* the notch, sideways */
+  /* The filter list hangs from the header, over the results. */
+  .main:has(#search-container:not([style*="none"])) { isolation: auto; }
+  .channel-header:has(#search-container:not([style*="none"])) { overflow: visible; z-index: 100000; background: var(--bg-primary); }
+  .channel-header:has(#search-container:not([style*="none"])) > :not(.mobile-menu-btn, .search-container) { display: none; }
+  .search-container .icon-btn { min-width: 2.25rem; min-height: 2.25rem; }
+  .search-container { flex: 1; min-width: 0; margin-right: 0; }
+  .search-input { flex: 1; width: auto; min-width: 0; }
+
+  /* The list of servers hangs from the header, which cuts off what does not
+     fit in it, over the chat and the message box. */
+  .main:has(.mobile-server-menu.open) { isolation: auto; }
+  .channel-header:has(.mobile-server-menu.open) { overflow: visible; z-index: 99996; }
+
+  /* DMs always open in full here (app-pip-panels.js). */
+  .toggle-row:has(#dm-fullscreen-default),
+  .toggle-row:has(#dm-fullscreen-default) + .settings-hint { display: none !important; }
+
+  .status-bar-toggle-tab { display: none !important; } /* sat on Send; Settings has the same switch */
+}
+
+/* Not upright: with the keyboard open an upright phone is wider than tall too. */
+@media (min-width: 500px) and (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  /* They rise from the message box, so they get what is left above it. */
+  .message-input-area .emoji-picker,
+  .message-input-area .gif-picker,
+  .message-input-area .slash-dropdown { max-height: calc(100dvh - 5rem); }
+  .emoji-picker .emoji-grid,
+  .emoji-picker .sticker-grid { flex: 0 1 auto; min-height: 0; }
+  .gif-picker .gif-picker-grid { min-height: 0; }
+  .sidebar { width: 20rem; min-width: 20rem; }
+  /* A whole row of cameras. Their size slider counts in parts of the screen
+     height, and its usual quarter of a short screen cut them in half. */
+  .webcam-container { flex-shrink: 0; min-height: 8.75rem; }
+  .webcam-grid { flex: 1; min-height: 0; max-height: none !important; }
+}
+
+@media (max-width: 480px) {
+  .dm-safety-notice { flex-wrap: wrap; }
+  .dm-safety-text { flex: 1 1 calc(100% - 2rem); }
+  .dm-safety-dismiss { margin-left: auto; min-height: 2.25rem; }
+
+  /* A DM's "Private conversation" label goes under the name, not beside it,
+     where it left the name two letters. */
+  .channel-info { flex-direction: column; align-items: flex-start; gap: 0; }
+  /* The header's empty spacer took half the room the name could use. */
+  .channel-header > div[style="flex:1"] { display: none; }
+
+  .slash-dropdown { left: 8px; right: 8px; min-width: 0; max-width: none; }
+  .poll-option-text { white-space: normal; overflow-wrap: anywhere; }
+}
+
+@media (max-width: 360px) {
+  /* Your name gets its own line; the buttons beside it left it no room. */
+  .user-bar { flex-wrap: wrap; row-gap: 0.25rem; }
+  .user-bar .user-names { flex: 1 0 calc(100% - 3rem); }
+  .channel-info h3 { max-width: 100%; }
+}
+
+/* Folding the members panel away is for the computer layout. Where it is a
+   drawer, a fold saved earlier (a phone on its side can be wide enough) left
+   it with no width, and the Members button only dimmed the page. */
+@media (max-width: 900px), (max-width: 960px) and (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  #app-body .right-sidebar { max-width: 85vw; }
+  #app-body .right-sidebar.collapsed {
+    width: 16.25rem !important;
+    min-width: 0 !important;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (max-width: 480px) {
+  #app-body .right-sidebar.collapsed { width: 85vw !important; }
+}
+
+/* It opens from the members panel, which is a drawer at 100000 up to 900px. */
+.voice-user-menu { z-index: 100020; }
+
+/* ── Touch: things a mouse finds by hovering ──────────── */
+@media (pointer: coarse) {
+  /* Channel, DM, caller and member menus. iPhones have no long press for
+     web pages, so without the button these could not be opened there. */
+  .channel-item .channel-more-btn {
+    opacity: 0.7;
+    max-width: none;
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    margin-block: -0.625rem;
+    padding: 0;
+    pointer-events: auto;
+  }
+  .user-item.voice-user-item { padding-right: 2.5rem; }
+  .voice-user-menu-btn { width: 2.25rem; height: 2.25rem; opacity: 0.7; pointer-events: auto; }
+  .user-item .user-admin-actions { display: flex; }
+  .user-item .user-admin-actions .user-dm-btn { display: none; } /* tapping the name offers Message */
+  .user-item .user-gear-btn { width: 2.25rem; height: 2.25rem; }
+
+  /* A message's extra actions sit in rows of four. In one column they were
+     taller than a short screen, and the last ones could not be reached. */
+  .msg-toolbar-overflow,
+  .thread-msg-overflow {
+    flex-flow: row wrap;
+    width: calc(4 * 2.125rem + 3 * 0.125rem + 0.5rem + 2px);
+  }
+
+  /* Small controls keep their looks and take taps from around them too. */
+  .status-picker-btn,
+  .donate-btn,
+  .sp-tip-btn { position: relative; }
+  .status-picker-btn::before,
+  .donate-btn::before,
+  .sp-tip-btn::before,
+  .code-block-copy::before,
+  .profile-popup-close::before,
+  .haven-pw-eye::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 2.25rem);
+    height: max(100%, 2.25rem);
+    transform: translate(-50%, -50%);
+  }
+  /* Follow-up lines are one line tall, so theirs grows sideways only. */
+  .message-compact .msg-dots-btn::before { content: ''; position: absolute; inset: 0 -6px 0 -4px; }
+  .voice-header-actions { gap: 0.375rem; }
+  .voice-header-btn { width: 2.25rem; height: 2.25rem; font-size: 1rem; }
+
+  /* iPhones zoom in on a text box with text under 16px and stay zoomed. */
+  .auth-page :is(input:not([type="checkbox"]), select, textarea) { font-size: max(1rem, 16px); }
+}
