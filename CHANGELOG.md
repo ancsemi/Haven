@@ -9,6 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 ## [4.35.0] - Unreleased
 
 ### Added
+- Guard bots can check new sign-ups and remove the spam. A bot with the Ban Members permission can ask which accounts were never used and how many came from the same address (`signup-facts`), and remove an unused one no older than 7 days (`remove-signup`), which frees the username. With Ban IP Addresses it bans the address too, unless a member uses it. The bot never sees an address, and staff, bots, guests and used accounts are refused. See the bot section of GUIDE.md.
 - Sign in with your browser: Haven Desktop's sign-in page has a button that opens your server in your own browser, where your password manager works. You confirm there, and type the 6 digit code it shows into the app. Your encrypted DMs unlock in the app too, and the server never sees the key. Your other devices are told about the new sign-in, the audit log records it, and the admin account confirms its password first. With Haven Desktop 1.10 and older, use the Copy link button there. Admins can turn it off in Settings > Admin > Security.
 - "Delete forever" on an entry in the Message Logs, for when a member asks for something to be removed for good. It takes the saved message, its earlier versions and its files, preserved or not. Only the admin has it, and the audit log records it (asked for by MutantRabbit767).
 
@@ -18,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: forum lists and co-hosts, Channel Functions, pins and reactions, calendars and badges, upload tags, Auto-Mod actions, member settings, search, scheduled messages, uploads, emojis and stickers, joining and leaving channels, webhooks, Discord import, server templates, and backups (thanks envention-steve and Slyke, #6043, #6044, #6045, #6046, #6052, #6053, #6055, #6056, #6057, #6058, #6059, #6060).
 
 ### Fixed
+- Deleting an account along with its messages takes them off screens that are already open. Its greeting and messages stayed there until a reload.
 - A link in a message opens the address that was typed. The full stop, comma, closing bracket or quote after it was taken as part of the link, so "see https://example.com/page." or "(https://example.com)" opened the wrong page or none, and an apostrophe inside an address was dropped.
 - On Windows, a photo could now and then keep its location data when a virus scanner was looking at the file while Haven cleaned it.
 - A self-destructing message now always goes when its time is up. Now and then it could stay up to 30 seconds longer.

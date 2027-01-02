@@ -2194,6 +2194,22 @@ socket.on('audit-log-unsubscribed', ({ reason }) => { /* the switch went off, or
 - Entries that add to a member's moderation history (warn, note, kick, mute, unmute, ban, unban) carry a `caseId` in `details`, the same id `get-mod-history` gives, and a `mod_case_revoke` entry names the `caseId` it takes back.
 - A banned member sending an appeal is a `ban_appeal_submit` entry made by that member, with the text in `details.appeal`. Dismissing it is `ban_appeal_dismiss`, and an unban clears it too. A bot with **Ban Members** also gets `ban-appeal-received` (`{ userId, username }`) when one arrives, and `get-bans` answers with `ban-list`, every ban with its open appeal.
 
+**Checking and removing sign-ups.** A guard bot can clear out spam accounts nobody ever used. Give it a role with **Ban Members** that ranks above ordinary members, and **Ban IP Addresses** if it should ban the address as well. New accounts arrive as `user_register` audit entries.
+
+```js
+socket.emit('signup-facts', { userIds: [41, 42] }, (res) => {
+  // { ok: true, signups: [{ id, username, ageSeconds, opened, used, protected, sameAddress }] } or { error }
+});
+socket.emit('remove-signup', { userId: 42, reason: 'Spam sign-up' }, (res) => {
+  // { ok: true, username, ipBanned } or { error }
+});
+```
+
+- Ask about up to 50 accounts at a time. Ids that no longer exist are left out of the answer.
+- `opened` is true once the app has connected with the account. `used` is true once it has sent a message, set up encryption, joined a channel after opening the app, or is online now. `protected` covers staff, bots, guests and anyone of equal or higher rank.
+- `sameAddress` counts the accounts made in the last day from the same address, this one included. The address itself is never sent.
+- `remove-signup` works only on an unused, unprotected account no older than 7 days. It frees the username, takes the greeting away and writes a `user_delete` entry. `ipBanned` counts the addresses banned; one that a used account, an admin or the server itself uses stays open.
+
 **Deleted and edited messages.** A bot with **View Audit Log** and **Stream audit log events** on can also hear when a message in a channel it can read is deleted or edited.
 
 ```js

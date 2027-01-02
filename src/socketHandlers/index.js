@@ -100,6 +100,7 @@ const registerMoveToThread = require('./moveToThread');
 const registerChannelAddAll = require('./channelAddAll');
 const registerChannelMerge = require('./channelMerge');
 const registerMessageNsfw = require('./messageNsfw');
+const registerSignupGuard = require('./signupGuard');
 const registerMessageSearch = require('./messageSearch');
 const registerChannelMedia = require('./channelMedia');
 const registerScheduledMessages = require('./scheduledMessages');
@@ -2887,6 +2888,7 @@ function setupSocketHandlers(io, db, opts = {}) {
     // One for the whole server, started by the first connection.
     global.__havenScheduleSweep ??= registerScheduledMessages.startScheduleSweep(ctx);
     registerBlockedNames(socket, ctx);
+    registerSignupGuard(socket, ctx);
     registerAuditStream(socket, ctx);
     registerMessageLog(socket, ctx);
     registerMessageStats(socket, ctx);
