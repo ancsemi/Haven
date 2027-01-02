@@ -18,6 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Haven uses [Sema
 - More of Haven works in the PostgreSQL preview, which is still for testing only: forum lists and co-hosts, Channel Functions, pins and reactions, calendars and badges, upload tags, Auto-Mod actions, member settings, search, scheduled messages, uploads, emojis and stickers, joining and leaving channels, webhooks, Discord import, server templates, and backups (thanks envention-steve and Slyke, #6043, #6044, #6045, #6046, #6052, #6053, #6055, #6056, #6057, #6058, #6059, #6060).
 
 ### Fixed
+- A link in a message opens the address that was typed. The full stop, comma, closing bracket or quote after it was taken as part of the link, so "see https://example.com/page." or "(https://example.com)" opened the wrong page or none, and an apostrophe inside an address was dropped.
 - On Windows, a photo could now and then keep its location data when a virus scanner was looking at the file while Haven cleaned it.
 - A self-destructing message now always goes when its time is up. Now and then it could stay up to 30 seconds longer.
 - Signing in with a password on a server reached over plain http no longer stops at "connection error".
