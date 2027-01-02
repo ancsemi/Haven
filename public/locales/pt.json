@@ -1550,6 +1550,13 @@
     },
     "layout": {
       "title": "Layout",
+      "categories": {
+        "title": "Categorias de canais",
+        "server": "Padrão do servidor",
+        "list": "Lista",
+        "tabs": "Abas",
+        "hint": "Mostra os cabeçalhos das categorias em lista ou em uma grade de abas. O padrão do servidor segue a configuração definida pela administração. A preferência é salva neste navegador."
+      },
       "density": {
         "title": "Densidade da disposição",
         "compact": "Compacta",
