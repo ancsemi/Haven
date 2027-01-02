@@ -18,6 +18,7 @@
 const { nameRefusal } = require('./blockedNames');
 const createPermissions = require('./socketHandlers/permissions');
 const { closedChannel } = require('./socketHandlers/channelAccess');
+const { runSync } = require('./db/transactionSteps');
 
 const ADMIN_USERNAME = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
 
@@ -119,15 +120,17 @@ function checkName(db, raw, botId = null) {
 }
 
 // Which of these authors are bots, for the BOT tag in history.
-function botIds(db, userIds) {
+// Steps for either backend (src/db/transactionSteps.js).
+function* botIdSteps(db, userIds) {
   const ids = [...new Set(userIds.filter(Number.isInteger))];
   if (!ids.length) return new Set();
   const ph = ids.map(() => '?').join(',');
-  return new Set(db.prepare(`SELECT id FROM users WHERE is_bot = 1 AND id IN (${ph})`).all(...ids).map(r => r.id));
+  return new Set((yield db.prepare(`SELECT id FROM users WHERE is_bot = 1 AND id IN (${ph})`).all(...ids)).map(r => r.id));
 }
+const botIds = (db, userIds) => runSync(botIdSteps(db, userIds));
 
 function messageCount(db, botId) {
   return db.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get(botId).n;
 }
 
-module.exports = { NO_PASSWORD, botIds, ensureTable, getBot, access, tokenOpensTooMuch, isBotCreator, checkName, messageCount, streamRefusal };
+module.exports = { NO_PASSWORD, botIds, botIdSteps, ensureTable, getBot, access, tokenOpensTooMuch, isBotCreator, checkName, messageCount, streamRefusal };
