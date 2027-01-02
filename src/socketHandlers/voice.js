@@ -5,7 +5,7 @@ const { isString, isInt } = require('./helpers');
 module.exports = function register(socket, ctx) {
   const { io, db, state, userHasPermission, getUserEffectiveLevel, getUserHighestRole,
           broadcastVoiceUsers, voiceCodesVisibleTo, emitOnlineUsers, handleVoiceLeave, touchVoiceActivity,
-          pruneStaleVoiceUsers, mentionableMembersFor,
+          pruneStaleVoiceUsers,
           getActiveMusicSyncState, getMusicQueuePayload, botAudioManager } = ctx;
   const { channelUsers, voiceUsers, voiceLastActivity, activeMusic,
           activeScreenSharers, activeScreenSessions, activeWebcamUsers,
@@ -720,13 +720,6 @@ module.exports = function register(socket, ctx) {
   });
 
   // ── Voice state ─────────────────────────────────────────
-  socket.on('request-online-users', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-    emitOnlineUsers(code);
-  });
-
   socket.on('request-voice-users', (data) => {
     if (!data || typeof data !== 'object') return;
     const code = typeof data.code === 'string' ? data.code.trim() : '';
@@ -1177,7 +1170,7 @@ module.exports = function register(socket, ctx) {
     }
   });
 
-  // ── Voice counts / channel members ──────────────────────
+  // ── Voice counts ────────────────────────────────────────
   socket.on('get-voice-counts', () => {
     // Prune ghost entries first so the requesting client doesn't replace
     // an already-clean sidebar with a stale snapshot. If pruning actually
@@ -1197,33 +1190,5 @@ module.exports = function register(socket, ctx) {
         socket.emit('voice-count-update', { code, count: 0, users: [] });
       }
     }
-  });
-
-  socket.on('get-channel-members', (data) => {
-    if (!data || typeof data !== 'object') return;
-    const code = typeof data.code === 'string' ? data.code.trim() : '';
-    if (!code || !/^[a-f0-9]{8}$/i.test(code)) return;
-
-    const channel = db.prepare('SELECT id, role_gate, is_dm FROM channels WHERE code = ?').get(code);
-    if (!channel) return;
-    // Through the channel's gate, as reading it is.
-    if (!socket.user.isAdmin && ctx.roleGateAllows && !ctx.roleGateAllows(socket.user.id, channel)) return;
-
-    const member = db.prepare(
-      'SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?'
-    ).get(channel.id, socket.user.id);
-    // enter-channel auto-joins admins to non-DM channels they aren't members
-    // of; mirror that here. Without it an admin who reached a channel that way
-    // gets no reply at all, the client keeps its stale member list, and
-    // @mention autocomplete comes up empty with nothing logged anywhere.
-    if (!member) {
-      const chRow = db.prepare('SELECT is_dm FROM channels WHERE id = ?').get(channel.id);
-      if (!(socket.user.isAdmin && chRow && !chRow.is_dm)) return;
-    }
-
-    // Only themselves for someone who may not see the members (#5931).
-    const members = mentionableMembersFor(socket.user, channel);
-
-    socket.emit('channel-members', { channelCode: code, members });
   });
 };

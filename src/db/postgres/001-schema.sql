@@ -1270,6 +1270,8 @@ CREATE INDEX idx_messages_channel_top ON messages(channel_id, id) WHERE thread_i
 CREATE INDEX idx_messages_destruct_at ON messages(destruct_at) WHERE destruct_at IS NOT NULL;
 CREATE INDEX idx_messages_burning ON messages(burning_started_at) WHERE burning_started_at IS NOT NULL;
 
+CREATE INDEX idx_messages_user ON messages(user_id) WHERE user_id IS NOT NULL;
+
 CREATE UNIQUE INDEX idx_messages_discord_chan_id
       ON messages(channel_id, discord_message_id)
       WHERE discord_message_id IS NOT NULL;
@@ -1277,6 +1279,9 @@ CREATE UNIQUE INDEX idx_messages_discord_chan_id
 CREATE INDEX idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL;
 
 CREATE INDEX idx_messages_thread ON messages(thread_id) WHERE thread_id IS NOT NULL;
+
+-- Word search. src/db/messageSearch.js asks with this same expression.
+CREATE INDEX idx_messages_words ON messages USING GIN (to_tsvector('simple', regexp_replace(normalize(regexp_replace(normalize(content, NFD), '[\u0300-\u036f]', '', 'g'), NFC), '[\u0001-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u007f]+', ' ', 'g')));
 
 CREATE INDEX idx_mod_cases_user ON mod_cases(user_id, created_at DESC);
 

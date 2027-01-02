@@ -6,7 +6,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <title data-i18n="auth.page_title">Haven | Login</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cG9seWdvbiBwb2ludHM9IjUwLDMgOTMsMjggOTMsNzIgNTAsOTcgNyw3MiA3LDI4IiBmaWxsPSJub25lIiBzdHJva2U9IiM2YjRmZGIiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjx0ZXh0IHg9IjUwIiB5PSI2MyIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9IkFyaWFsLEhlbHZldGljYSxzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iYm9sZCIgZm9udC1zaXplPSIzOCIgZmlsbD0iIzZiNGZkYiIgb3BhY2l0eT0iMC45NSI+SDwvdGV4dD48L3N2Zz4=">
-  <link rel="stylesheet" href="/css/style.css?v=4.34.7104">
+  <link rel="stylesheet" href="/css/style.css?v=4.35.7303">
   <script src="/js/theme-compat.js"></script>
   <script src="/js/theme-init.js"></script>
 </head>
@@ -21,6 +21,7 @@
         <p class="server-title" id="server-title"></p>
         <img class="auth-server-logo" id="auth-server-logo" alt="" hidden>
         <p class="auth-login-message" id="auth-login-message" hidden></p>
+        <p class="auth-login-message" id="auth-for-an-app" data-i18n="auth.browser_sign_in.sign_in_first" hidden>Sign in here first. Then you can confirm the sign-in for your Haven app.</p>
       </div>
 
       <div class="auth-tabs">
@@ -48,6 +49,11 @@
           <small style="color:var(--text-muted)" data-i18n="auth.login.admin_recover_hint">Enter your admin credentials above and click Recover</small><br>
           <input type="text" id="admin-recover-code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" data-i18n-placeholder="auth.login.admin_recover_code" placeholder="Two-factor code" style="display:none;margin-top:6px;max-width:180px;text-align:center">
           <button type="button" class="btn-primary" id="admin-recover-btn" data-i18n="auth.login.admin_recover_btn" style="margin-top:6px;font-size:0.85rem;padding:6px 16px">Recover Admin Access</button>
+        </div>
+        <!-- Haven Desktop only: password managers work in the browser, not in the app -->
+        <div id="browser-sign-in-section" hidden>
+          <button type="button" class="btn-secondary" id="browser-sign-in-btn" data-i18n="auth.browser_sign_in.button">Sign in with your browser</button>
+          <small data-i18n="auth.browser_sign_in.why">Your password manager works there.</small>
         </div>
         <!-- (#12) SSO: only shown when the server has OIDC configured -->
         <div id="oidc-login-section" style="display:none;text-align:center;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color,#333)">
@@ -190,6 +196,24 @@
       </div>
 
       <div id="auth-error" class="auth-error" style="display:none"></div>
+
+      <!-- Sign in with your browser: the code the browser shows goes here -->
+      <form id="browser-sign-in-form" class="auth-form" style="display:none">
+        <p class="browser-sign-in-text" id="browser-sign-in-steps"></p>
+        <input type="text" id="browser-sign-in-link" class="settings-text-input" readonly hidden data-i18n-aria-label="auth.browser_sign_in.link" aria-label="Sign-in link">
+        <div class="browser-sign-in-actions">
+          <button type="button" class="btn-secondary" id="browser-sign-in-open" data-i18n="auth.browser_sign_in.open_again">Open again</button>
+          <button type="button" class="btn-secondary" id="browser-sign-in-copy" data-i18n="auth.browser_sign_in.copy">Copy link</button>
+        </div>
+        <p class="browser-sign-in-text" id="browser-sign-in-copied" role="status" data-i18n="auth.browser_sign_in.copied" hidden>Copied. Paste it into your browser's address bar.</p>
+        <div class="form-group">
+          <label for="browser-sign-in-code" data-i18n="auth.browser_sign_in.code_label">Code from your browser</label>
+          <input type="text" id="browser-sign-in-code" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="000 000">
+        </div>
+        <button type="submit" class="btn-primary" data-i18n="auth.browser_sign_in.submit">Sign in</button>
+        <p class="auth-consent-note browser-sign-in-text" data-i18n-html="auth.browser_sign_in.consent_note">By signing in, you accept our <a href="#" class="tos-link">current ToS</a> and confirm that you are 18 or older.</p>
+        <p class="browser-sign-in-text"><a href="#" id="browser-sign-in-back" data-i18n="auth.totp.back">← Back to login</a></p>
+      </form>
 
       <!-- TOTP verification form (shown after login when 2FA is enabled) -->
       <form id="totp-form" class="auth-form" style="display:none">
@@ -445,6 +469,8 @@
   <script src="/js/i18n.js?v=4.29.11"></script>
   <script src="/js/theme.js"></script>
   <script src="/js/message-links.js?v=4.31.0"></script>
+  <script src="/js/sign-in-seal.js?v=4.35.7300"></script>
+  <script src="/js/browser-sign-in.js?v=4.35.7303"></script>
   <script src="/js/auth.js"></script>
   <script src="/js/password-eye.js?v=3.17.1"></script>
 </body>

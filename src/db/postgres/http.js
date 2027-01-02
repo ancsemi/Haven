@@ -8,13 +8,35 @@ const publicGets = new Set(['/api/health','/api/version','/api/public-config','/
 const authPosts = new Set(['/api/auth/register','/api/auth/login']);
 const protectedGets = new Set(['/api/auth/validate','/api/auth/totp/status','/api/auth/recovery-codes/status','/api/auth/user-servers',
   '/api/sounds','/api/emojis','/api/stickers','/api/standard-emojis','/api/user-sound-prefs','/api/user/channel-prefs',
-  '/api/personas','/api/connection-address','/api/media-token','/api/ice-servers','/api/bot-commands','/api/push/vapid-key','/api/changelog']);
+  '/api/personas','/api/connection-address','/api/media-token','/api/ice-servers','/api/bot-commands','/api/push/vapid-key','/api/changelog','/api/upload-status',
+  '/api/admin/template/export']);
 const writes = new Set([
   'PUT /api/auth/user-servers', 'POST /api/auth/verify-password',
   'POST /api/user/channel-prefs/mute', 'PUT /api/user/channel-prefs/muted',
   'POST /api/set-border-transform', 'POST /api/set-avatar-shape', 'POST /api/set-animate-profile',
   'POST /api/user-sound-prefs',
+  'POST /api/upload', 'POST /api/upload-file',
+  'POST /api/upload-sound', 'POST /api/upload-emoji', 'POST /api/upload-emojis', 'POST /api/upload-sticker', 'POST /api/upload-stickers',
+  'POST /api/upload-avatar', 'POST /api/remove-avatar', 'POST /api/upload-banner', 'POST /api/remove-banner',
+  'POST /api/upload-border', 'POST /api/remove-border',
+  'POST /api/import/discord/upload', 'POST /api/import/discord/connect', 'POST /api/import/discord/guild-channels',
+  'POST /api/import/discord/fetch', 'POST /api/import/discord/execute',
+  'POST /api/admin/template/upload', 'POST /api/admin/template/plan', 'POST /api/admin/template/apply',
+  'POST /api/admin/download-ticket', 'POST /api/admin/restore',
 ]);
+// Routes with a name or an id in their address.
+const named = [
+  /^GET \/api\/import\/discord\/(?:fetch|execute)\/[^/]+$/,
+  /^PUT \/api\/sounds\/[^/]+\/volume$/, /^PATCH \/api\/sounds\/[^/]+$/, /^DELETE \/api\/(?:sounds|emojis|stickers)\/[^/]+$/,
+];
+
+// Requests that carry their own proof instead of a login: a webhook's token,
+// or a backup's one-time ticket.
+const ownProof = [
+  /^GET \/api\/admin\/backup$/,
+  /^(?:GET|POST) \/api\/webhooks\/[^/]+$/, /^POST \/api\/webhooks\/[^/]+\/sounds$/,
+  /^DELETE \/api\/webhooks\/[^/]+\/messages$/, /^(?:DELETE|PATCH) \/api\/webhooks\/[^/]+\/messages\/[^/]+$/,
+];
 
 function installPostgresPreviewHttp(app) {
   app.use(async (req, res, next) => {
@@ -24,9 +46,10 @@ function installPostgresPreviewHttp(app) {
     // default. Apply the feature gate to those spellings as well.
     const route = req.path.toLowerCase().replace(/\/+$/, '');
     if (!route.startsWith('/api/')) return next();
-    const publicRequest = (req.method === 'GET' && publicGets.has(route)) || (req.method === 'POST' && authPosts.has(route));
-    const soundVolume = req.method === 'PUT' && /^\/api\/sounds\/[^/]+\/volume$/.test(route);
-    const supported = publicRequest || (req.method === 'GET' && protectedGets.has(route)) || writes.has(req.method + ' ' + route) || soundVolume;
+    const action = req.method + ' ' + route;
+    const publicRequest = (req.method === 'GET' && publicGets.has(route)) || (req.method === 'POST' && authPosts.has(route)) ||
+      ownProof.some(pattern => pattern.test(action));
+    const supported = publicRequest || (req.method === 'GET' && protectedGets.has(route)) || writes.has(action) || named.some(pattern => pattern.test(action));
     if (!supported) return res.status(501).json({ error: 'This feature is not available on this server yet', code: 'postgres_preview_unsupported' });
     if (publicRequest) return next();
     try {
@@ -42,10 +65,6 @@ function installPostgresPreviewHttp(app) {
       if (route === '/api/personas') {
         const personas = await db.prepare('SELECT id, name, avatar, bio, created_at FROM user_personas WHERE user_id = ? ORDER BY LOWER(name)').all(decoded.id);
         return res.json({ personas });
-      }
-      if (route === '/api/stickers') {
-        const rows = await db.prepare('SELECT id, name, pack_name, filename FROM stickers ORDER BY LOWER(pack_name), LOWER(name)').all();
-        return res.json({ stickers: rows.map(row => ({ id: row.id, name: row.name, pack_name: row.pack_name, url: '/uploads/stickers/' + row.filename })) });
       }
       next();
     } catch (err) {

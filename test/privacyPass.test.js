@@ -66,6 +66,16 @@ test('without the tools, a JPEG still loses its EXIF block and nothing is refuse
   assert.strictEqual(fs.readFileSync(text, 'utf8'), 'nothing to see here');
 });
 
+test('a photo that cannot be swapped for its clean copy is written over', { skip: haveTools && 'the tools are installed, so they do the cleaning' }, async (t) => {
+  const exif = Buffer.concat([Buffer.from([0xFF, 0xE1, 0, 8]), Buffer.from('Exif\0\0', 'latin1')]);
+  const scan = Buffer.from([0xFF, 0xDA, 0, 4, 1, 2, 9, 9, 0xFF, 0xD9]);
+  const file = write('locked.jpg', Buffer.concat([Buffer.from([0xFF, 0xD8]), exif, scan]));
+  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('locked'), { code: 'EPERM' }); });
+  await pp.cleanFile(file);
+  assert.deepStrictEqual(fs.readFileSync(file), Buffer.concat([Buffer.from([0xFF, 0xD8]), scan]));
+  assert.ok(!fs.existsSync(file + '.strip'), 'no copy is left behind');
+});
+
 test('photos lose their location, XMP and IPTC but keep their rotation', { skip: !haveTools && 'exiftool and ffmpeg are not installed' }, async () => {
   const file = write('photo.bin', PNG);
   await tools.exiftool(['-overwrite_original', '-XMP-exif:GPSLatitude=40.7', '-XMP-exif:GPSLongitude=74', '-XMP-photoshop:City=Somewhere', file]);

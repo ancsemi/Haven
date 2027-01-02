@@ -75,12 +75,12 @@ function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload, mess
     db.prepare('DELETE FROM messages WHERE id = ?').run(id);
   });
 
-  const sweep = async () => {
+  const sweep = async (now) => {
     let rows;
-    try { spare.run(new Date().toISOString()); } catch (err) {
+    try { spare.run(now); } catch (err) {
       console.error('[self-destruct] could not stop a protected message timer:', err.message);
     }
-    try { rows = due.all(new Date().toISOString()); } catch (err) {
+    try { rows = due.all(now); } catch (err) {
       console.error('[self-destruct] query error:', err.message);
       return 0;
     }
@@ -115,9 +115,10 @@ function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload, mess
     return removed;
   };
 
-  // Wait for the soonest deadline left. One already past means more than a
-  // batch was due (go again now) or a row would not delete (back off).
-  const rearm = (removed) => {
+  // Wait for the soonest deadline left. One the sweep already looked at means
+  // more than a batch was due (go again now) or a row would not delete (back
+  // off). One that passed since is simply next.
+  const rearm = (removed, sweptAt) => {
     if (!run) return;   // stopped while a sweep was still running
     let at = null;
     let failed = false;
@@ -127,7 +128,7 @@ function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload, mess
       console.error('[self-destruct] query error:', err.message);
       failed = true;
     }
-    if (failed || (at <= Date.now() && !removed)) at = Date.now() + RETRY_MS;
+    if (failed || (at <= sweptAt && !removed)) at = Date.now() + RETRY_MS;
     arm(at);
   };
 
@@ -138,7 +139,8 @@ function start({ db, io, UPLOAD_PATH_RE, moveUploadToDeleted, removeUpload, mess
   const go = async () => {
     do {
       again = false;
-      rearm(await sweep());
+      const now = new Date();
+      rearm(await sweep(now.toISOString()), now.getTime());
     } while (again);
   };
   run = () => {

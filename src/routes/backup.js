@@ -8,10 +8,14 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const { DATA_DIR, DB_PATH, UPLOADS_DIR } = require('../paths');
-const { verifyToken, authLimiter } = require('../auth');
+const { authLimiter } = require('../auth');
 const express = require('express');
 const { checkAdminReauth, issueTicket, takeTicket } = require('../adminReauth');
 const { extractFullBackup } = require('../backupExtract');
+const { transactionSteps } = require('../db/transactionSteps');
+const { DM_TABLES, dumpTables, restoreTables } = require('../db/postgres/backup');
+const { adminOf } = require('./adminRequest');
+const { signedIn } = require('./uploadRequest');
 const storage = require('../storage');
 const { auditHttp } = require('../httpAudit');
 
@@ -37,6 +41,22 @@ module.exports = function registerBackup(deps) {
     return { include, has, mode, filename };
   }
 
+  const manifestOf = (plan, db) => ({
+    app: 'haven',
+    version: require('../../package.json').version,
+    exportedAt: new Date().toISOString(),
+    mode: plan.mode,
+    include: plan.include,
+    serverName: process.env.SERVER_NAME || 'Haven',
+    ...(db.kind === 'postgres' ? { database: 'postgres' } : {}),
+  });
+
+  // The tables of a PostgreSQL server go into the zip from files on disk, as
+  // SQLite's copy does, so a slow download does not hold a transaction open.
+  function addTables(archive, dir, files) {
+    for (const name of files) archive.file(path.join(dir, name), { name: `postgres/${name}` });
+  }
+
   // Build a backup zip and pipe it into `destStream` (a file write stream OR the
   // HTTP response). Resolves when the archive has been fully written.
   //
@@ -49,17 +69,16 @@ module.exports = function registerBackup(deps) {
   // enough for a proxy in front of Haven to time out with a 502. See issue #5434.
   function pipeBackupArchive(plan, destStream) {
     const archiver = require('archiver');
-    const { include, has, mode } = plan;
+    const { has } = plan;
 
     return new Promise((resolve, reject) => {
       let tmpDb = null;
       let settled = false;
       const cleanup = () => {
         if (!tmpDb) return;
-        try { fs.unlinkSync(tmpDb); } catch (err) {
-          // Missing just means VACUUM INTO never wrote it. Anything else leaves a
-          // full copy of the database lying in the data folder.
-          if (err.code !== 'ENOENT') console.warn('[Backup] Could not remove temporary database copy:', err.message);
+        try { fs.rmSync(tmpDb, { recursive: true, force: true }); } catch (err) {
+          // This leaves a full copy of the database lying in the data folder.
+          console.warn('[Backup] Could not remove temporary database copy:', err.message);
         }
       };
       // Resolve/reject exactly once, always after the temp DB clone is removed.
@@ -71,7 +90,7 @@ module.exports = function registerBackup(deps) {
         else resolve(plan);
       };
 
-      try {
+      const build = async () => {
         const { getDb } = require('../database');
         const db = getDb();
 
@@ -87,15 +106,7 @@ module.exports = function registerBackup(deps) {
         archive.on('warning', (w) => { if (w.code !== 'ENOENT') finish(w); });
         archive.pipe(destStream);
 
-        const manifest = {
-          app: 'haven',
-          version: require('../../package.json').version,
-          exportedAt: new Date().toISOString(),
-          mode,
-          include,
-          serverName: process.env.SERVER_NAME || 'Haven',
-        };
-        archive.append(Buffer.from(JSON.stringify(manifest, null, 2)), { name: 'manifest.json' });
+        archive.append(Buffer.from(JSON.stringify(manifestOf(plan, db), null, 2)), { name: 'manifest.json' });
 
         const structureTables = [];
         if (has('channels')) structureTables.push('channels', 'roles', 'role_permissions', 'user_roles', 'channel_members');
@@ -105,7 +116,7 @@ module.exports = function registerBackup(deps) {
         if (structureTables.length) {
           const data = {};
           for (const tbl of structureTables) {
-            try { data[tbl] = db.prepare(`SELECT * FROM ${tbl}`).all(); }
+            try { data[tbl] = await db.prepare(`SELECT * FROM ${tbl}`).all(); }
             catch { data[tbl] = []; }
           }
           // Filter out DM channels (and their members) when DMs aren't included.
@@ -123,6 +134,7 @@ module.exports = function registerBackup(deps) {
               const safe = { ...u };
               delete safe.password_hash;
               delete safe.password_version;
+              delete safe.temp_password_hash;
               delete safe.totp_secret;
               delete safe.totp_backup_codes;
               delete safe.recovery_codes_hash;
@@ -138,7 +150,13 @@ module.exports = function registerBackup(deps) {
           archive.append(Buffer.from(JSON.stringify(data, null, 2)), { name: 'structure.json' });
         }
 
-        if (has('messages')) {
+        if (has('messages') && db.kind === 'postgres') {
+          tmpDb = fs.mkdtempSync(path.join(DATA_DIR, '.backup-'));
+          const files = await transactionSteps(db, function* (tx) {
+            return yield dumpTables(tx, tmpDb, { dms: has('dms') });
+          }, { readOnly: true });
+          addTables(archive, tmpDb, files);
+        } else if (has('messages')) {
           tmpDb = path.join(DATA_DIR, `.backup-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
           try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* optional tidy-up; VACUUM INTO reads a consistent snapshot either way */ }
           const safePath = tmpDb.replace(/'/g, "''");
@@ -165,6 +183,7 @@ module.exports = function registerBackup(deps) {
               tmp.exec('DROP TRIGGER IF EXISTS messages_keep_protected');
               tmp.exec('DELETE FROM messages WHERE channel_id IN (SELECT id FROM channels WHERE is_dm = 1)');
               tmp.exec('DELETE FROM channels WHERE is_dm = 1');
+              for (const table of DM_TABLES) tmp.exec(`DELETE FROM ${table}`);
             }
             tmp.exec('VACUUM');
           } finally {
@@ -175,7 +194,8 @@ module.exports = function registerBackup(deps) {
         }
 
         if (has('files') && storage.getStorage().kind === 's3') {
-          addBucketFiles(archive).then(() => archive.finalize(), finish);
+          await addBucketFiles(archive);
+          archive.finalize();
           return;
         }
         if (has('files') && fs.existsSync(UPLOADS_DIR)) {
@@ -198,9 +218,9 @@ module.exports = function registerBackup(deps) {
         }
 
         archive.finalize();
-      } catch (err) {
-        finish(err);
-      }
+      };
+      // A download given up early is cleaned up after what was still being written.
+      build().catch(finish).finally(() => { if (settled) cleanup(); });
     });
   }
 
@@ -209,7 +229,7 @@ module.exports = function registerBackup(deps) {
   // a single download is open at a time. On a large bucket this is slow, and
   // the bucket is the better backup of the files themselves.
   async function addBucketFiles(archive) {
-    const rows = require('../database').getDb()
+    const rows = await require('../database').getDb()
       .prepare("SELECT rel_path FROM media_objects WHERE state = 'live' ORDER BY rel_path").all();
     for (const { rel_path: rel } of rows) {
       try {
@@ -254,6 +274,52 @@ module.exports = function registerBackup(deps) {
     }
   }
 
+  // PostgreSQL: the staged tables replace the ones in use, all or nothing.
+  // What was there is kept in haven-postgres.pre-restore.zip, a backup with
+  // nothing taken out, for one cycle.
+  async function restorePostgres(db, stagedDb, user, manifest) {
+    const safety = path.join(DATA_DIR, 'haven-postgres.pre-restore.zip');
+    const work = fs.mkdtempSync(path.join(DATA_DIR, '.backup-'));
+    try {
+      await restoreTables(db, stagedDb, {
+        async keepCopy(tx) {
+          const files = await dumpTables(tx, work, { secrets: true });
+          const archive = require('archiver')('zip', { zlib: { level: 6 } });
+          const copy = fs.createWriteStream(path.join(work, 'copy.zip'), { mode: 0o600 });
+          const written = require('stream/promises').pipeline(archive, copy);
+          archive.append(JSON.stringify(manifestOf(backupPlan(['channels', 'users', 'settings', 'messages', 'dms']), db), null, 2), { name: 'manifest.json' });
+          addTables(archive, work, files);
+          archive.finalize();
+          await written;
+        },
+        async finish(tx) {
+          await tx.prepare('INSERT INTO audit_log (actor_id, actor_username, action, details) VALUES (NULL, ?, ?, ?)')
+            .run(user.username || user.displayName || null, 'backup_restore', JSON.stringify({ backupMadeAt: manifest.exportedAt || null }));
+          await tx.prepare("DELETE FROM server_settings WHERE key = 'media_index_built'").run();
+          await tx.prepare("INSERT INTO server_settings (key, value) VALUES ('media_restore_pending', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+          fs.renameSync(path.join(work, 'copy.zip'), safety);
+        },
+      });
+    } catch (err) {
+      // What the database refuses is the backup's fault: a value of the
+      // wrong kind (class 22) or rows that do not belong together (class 23).
+      if (/^2[23]/.test(err.code || '')) {
+        throw Object.assign(new Error(`The backup could not be loaded, so nothing was changed: ${err.message}`), { status: 400 });
+      }
+      throw err;
+    } finally {
+      removeFolder(work);
+    }
+  }
+
+  // Never throws: once the restored data is in, the server has to restart,
+  // whatever happens to a temporary folder.
+  function removeFolder(dir) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {
+      console.warn('[Restore] Could not remove a temporary copy of the database:', err.message);
+    }
+  }
+
   // Build a backup zip to a file on disk (used by the auto-backup scheduler).
   // Returns a Promise<{ filePath, filename, mode, include }>.
   function buildBackupFile(includeRaw, outPath) {
@@ -268,10 +334,9 @@ module.exports = function registerBackup(deps) {
   // (and two-factor code) for a two-minute, one-time ticket. The download
   // itself carries only the ticket, never the session token.
   app.post('/api/admin/download-ticket', authLimiter, express.json({ limit: '4kb' }), async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
+    const user = signedIn(req);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!adminOf(req, verifyAdminFromDb)) return res.status(403).json({ error: 'Admin only' });
     const purpose = req.body && req.body.purpose === 'auto-backup' ? 'auto-backup' : 'backup';
     const { getDb } = require('../database');
     const refusal = await checkAdminReauth(getDb(), user.id, { password: req.body?.password, code: req.body?.code, ip: req.ip });
@@ -279,7 +344,7 @@ module.exports = function registerBackup(deps) {
     const data = purpose === 'auto-backup'
       ? { name: typeof req.body.name === 'string' ? req.body.name : '' }
       : { include: typeof req.body.include === 'string' ? req.body.include : '' };
-    auditHttp(user, purpose === 'auto-backup' ? 'backup_download' : 'backup_create',
+    await auditHttp(user, purpose === 'auto-backup' ? 'backup_download' : 'backup_create',
       { details: purpose === 'auto-backup' ? { file: data.name } : { include: data.include || 'default' } });
     res.json({ ticket: issueTicket(user.id, purpose, data) });
   });
@@ -287,7 +352,16 @@ module.exports = function registerBackup(deps) {
   app.get('/api/admin/backup', async (req, res) => {
     const entry = takeTicket(req.query.ticket, 'backup');
     if (!entry) return res.status(401).json({ error: 'This download link has expired. Start the backup again.' });
-    if (!verifyAdminFromDb({ id: entry.userId })) return res.status(403).json({ error: 'Admin only' });
+    // Still an admin, and not banned since the ticket was given out.
+    let admin;
+    try {
+      admin = await require('../database').getDb()
+        .prepare('SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND NOT EXISTS (SELECT 1 FROM bans WHERE user_id = users.id)').get(entry.userId);
+    } catch (err) {
+      console.error('[Backup] Could not check the admin:', err.message);
+      return res.status(500).json({ error: 'Backup failed' });
+    }
+    if (!admin) return res.status(403).json({ error: 'Admin only' });
 
     // Resolve which sections to include
     let include = [];
@@ -323,6 +397,7 @@ module.exports = function registerBackup(deps) {
   // supervisor (Docker / systemd / installer service) restarts the server
   // with the restored DB and uploads in place. The pre-restore data is
   // preserved at haven.db.pre-restore / uploads.pre-restore for one cycle.
+  // On PostgreSQL the database is replaced before the answer (restorePostgres).
   const restoreUpload = multer({
     dest: path.join(DATA_DIR, 'tmp-restore'),
     // Admin-only endpoint. A full backup that includes files can be very large
@@ -333,10 +408,9 @@ module.exports = function registerBackup(deps) {
   });
 
   app.post('/api/admin/restore', authLimiter, async (req, res) => {
-    const token = req.headers.authorization?.split(' ')[1];
-    const user = token ? verifyToken(token) : null;
+    const user = signedIn(req);
     if (!user) return res.status(401).json({ error: 'Unauthorized' });
-    if (!verifyAdminFromDb(user)) return res.status(403).json({ error: 'Admin only' });
+    if (!adminOf(req, verifyAdminFromDb)) return res.status(403).json({ error: 'Admin only' });
     // A restore can rewrite every account, so it asks for the password (and
     // two-factor code) again, sent as headers ahead of the upload.
     {
@@ -376,7 +450,9 @@ module.exports = function registerBackup(deps) {
           if (err.code !== 'ENOENT') console.warn('[Restore] Could not remove uploaded backup temp file:', err.message);
         }
       };
-      const stagedDb = DB_PATH + '.restore';
+      const liveDb = require('../database').getDb();
+      const postgres = liveDb.kind === 'postgres';
+      const stagedDb = postgres ? path.join(DATA_DIR, 'postgres.restore') : DB_PATH + '.restore';
       const stagedUploads = UPLOADS_DIR + '.restore';
 
       // Push extraction progress to the requesting admin's live socket(s) so the
@@ -390,11 +466,15 @@ module.exports = function registerBackup(deps) {
 
       let manifest;
       try {
-        manifest = await extractFullBackup(req.file.path, stagedDb, stagedUploads, sendRestoreProgress);
+        manifest = await extractFullBackup(req.file.path, stagedDb, stagedUploads, sendRestoreProgress, liveDb.kind);
+        if (postgres) {
+          await restorePostgres(liveDb, stagedDb, user, manifest);
+          removeFolder(stagedDb);
+        }
       } catch (e) {
         cleanupTmp();
-        try { fs.unlinkSync(stagedDb); } catch (err2) {
-          if (err2.code !== 'ENOENT') console.warn('[Restore] Could not remove staged database:', err2.message);
+        try { fs.rmSync(stagedDb, { recursive: true, force: true }); } catch (err2) {
+          console.warn('[Restore] Could not remove staged database:', err2.message);
         }
         try { fs.rmSync(stagedUploads, { recursive: true, force: true }); } catch (err2) {
           console.warn('[Restore] Could not remove staged uploads:', err2.message);
@@ -417,8 +497,7 @@ module.exports = function registerBackup(deps) {
         console.log('🔄 Applying staged backup restore and restarting...');
         late.botAudioManager?.shutdown();
         try {
-          if (fs.existsSync(stagedDb)) {
-            const liveDb = require('../database').getDb();
+          if (!postgres && fs.existsSync(stagedDb)) {
             // Fold recent writes from the WAL into haven.db first, so the safety
             // copy below has everything, not just what was last checkpointed.
             try {

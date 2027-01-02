@@ -3,14 +3,13 @@
 const crypto = require('crypto');
 const path = require('node:path');
 const { utcStamp, isInt, isValidUploadPath, VALID_ROLE_PERMS, normalizeWordGroups, validEscalation } = require('./helpers');
-const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS, createSettingEffects } = require('./settingEffects');
+const { createSettingEffects } = require('./settingEffects');
+const { GIF_KEYS, gifSearchAvailable } = require('./channelPresence');
 const { normalizeBlockedExtensions } = require('../uploadBlocklist');
 const {
   BUILTIN_THEMES,
-  compatibleThemeFiles,
   isThemeFilename,
   readThemeMetadataFile,
-  validatedThemeDefault,
 } = require('../themeMetadata');
 const memberDefaults = require('../memberDefaults');
 const { MEDIA_GROUP_LAYOUTS } = require('../mediaGroup');
@@ -31,92 +30,14 @@ module.exports = function register(socket, ctx) {
     getUploadUsage, revokeBotVoiceAccess
   } = ctx;
   const { channelUsers } = state;
-  const { sendInviteCodes, sendDomains } = registerAdminLists(socket, { ...ctx, linkPolicy: () => automod.linkPolicy() });
 
-  // Settings that can also be supplied through the environment (docker
-  // env vars, .env). In every one of these the stored setting wins and the
-  // environment is only the fallback, but the panel showed no sign of that,
-  // so an admin who set SERVER_NAME in their compose file opened Settings,
-  // saw an empty box, and had no way to tell whether it had taken effect or
-  // what would happen if they typed in it. (#5489)
-  // Whether the GIF picker has a provider behind it: a key saved here or one
-  // in the environment.
-  const GIF_KEYS = ['giphy_api_key', 'klipy_api_key', 'tenor_api_key'];
-  const gifSearchAvailable = (rows) => rows.some(r => GIF_KEYS.includes(r.key) && !!r.value)
-    || !!(process.env.GIPHY_API_KEY || process.env.KLIPY_API_KEY || process.env.TENOR_API_KEY);
-
-  const ENV_BACKED_SETTINGS = [
-    { key: 'server_name',   env: 'SERVER_NAME' },
-    { key: 'stun_urls',     env: 'STUN_URLS' },
-    { key: 'turn_url',      env: 'TURN_URL' },
-    { key: 'turn_username', env: 'TURN_USERNAME' },
-    { key: 'turn_password', env: 'TURN_PASSWORD', secret: true },
-    // No field of its own: TURN_SECRET switches env TURN to time-limited
-    // HMAC credentials, and is ignored entirely once a TURN server is set
-    // here. Reported so that isn't a silent surprise.
-    { key: 'turn_secret',   env: 'TURN_SECRET',   secret: true },
-    { key: 'giphy_api_key', env: 'GIPHY_API_KEY', secret: true },
-    { key: 'klipy_api_key', env: 'KLIPY_API_KEY', secret: true },
-    { key: 'tenor_api_key', env: 'TENOR_API_KEY', secret: true },
-    { key: 'preferred_gif_search', env: 'PREFERRED_GIF_SEARCH' }
-  ];
 
   // ── Server settings ─────────────────────────────────────
   // Made once in index.js; a handler set up on its own (tests) makes its own.
-  const { emitSettingChanged, broadcastLinkPolicy: _broadcastLinkPolicy, afterSettingSaved, auditSettingChange } = ctx.settingEffects
+  const { emitSettingChanged, broadcastLinkPolicy, afterSettingSaved, auditSettingChange } = ctx.settingEffects
     || createSettingEffects({ io, automod, channelUsers, emitOnlineUsers, onReferrerPolicyChange, logAudit });
-
-  socket.on('get-server-settings', () => {
-    const rows = db.prepare('SELECT key, value FROM server_settings').all();
-    const settings = {};
-    rows.forEach(r => {
-      if (NEVER_SENT_SETTINGS.has(r.key)) return;
-      if (ADMIN_ONLY_SETTINGS.has(r.key) && !socket.user.isAdmin) return;
-      settings[r.key] = r.value;
-    });
-
-    let storedPublishedThemes = [];
-    try { storedPublishedThemes = JSON.parse(settings.published_themes || '[]'); } catch { /* malformed stored list: treat as none published */ }
-    const publishedThemes = compatibleThemeFiles(THEMES_DIR, storedPublishedThemes);
-    settings.published_themes = JSON.stringify(publishedThemes);
-    settings.default_theme = validatedThemeDefault(
-      THEMES_DIR,
-      settings.default_theme || '',
-      publishedThemes
-    );
-
-    // Not a stored setting: the server name actually in effect once
-    // SERVER_NAME is taken into account. Without it the sidebar fell back to
-    // "HAVEN" on servers whose name only ever came from the environment,
-    // even though /api/health has always reported the env name. Kept apart
-    // from server_name so the admin panel still shows an empty box for a
-    // setting that genuinely has no stored value. (#5489)
-    settings.server_name_effective = settings.server_name || (process.env.SERVER_NAME || '').trim() || '';
-
-    // The cap this user's uploads are actually checked against: the server
-    // setting, or a higher one from a role they hold, admins included.
-    settings.max_upload_mb_effective = String(ctx.getUserUploadMb(socket.user.id));
-
-    // Only the people who can open the admin panel get told what the
-    // environment holds, and secrets are reported as present without ever
-    // sending the value.
-    let envInfo = {};
-    if (socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server')) {
-      for (const entry of ENV_BACKED_SETTINGS) {
-        const raw = (process.env[entry.env] || '').trim();
-        if (!raw) continue;
-        envInfo[entry.key] = entry.secret
-          ? { var: entry.env, secret: true }
-          : { var: entry.env, value: raw };
-      }
-    }
-
-    // Whether the GIF picker has a provider behind it, said without the key
-    // itself, so a non-admin client can hide the button when there is none
-    // (#5654). Read from the rows, since the keys are stripped above.
-    settings.gif_search_available = String(gifSearchAvailable(rows));
-
-    socket.emit('server-settings', settings, envInfo);
+  const { sendInviteCodes } = registerAdminLists(socket, {
+    ...ctx, linkPolicy: () => automod.linkPolicy(), broadcastLinkPolicy,
   });
 
   socket.on('update-server-setting', (data) => {
@@ -152,7 +73,7 @@ module.exports = function register(socket, ctx) {
       'login_show_icon', 'login_show_banner', 'login_message', 'login_css', // (#5819) the login page's look
       'role_icon_sidebar', 'role_icon_chat', 'role_icon_after_name',
       'auto_backup_enabled', 'auto_backup_interval_hours', 'auto_backup_retention', 'auto_backup_sections',
-      'session_duration_days', 'idle_signout_hours', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
+      'session_duration_days', 'idle_signout_hours', 'browser_sign_in', 'max_message_chars', 'auto_away_visible_minutes', 'auto_away_hidden_minutes', 'auto_away_enabled',
       'default_join_channels', 'registration_token_enabled', 'invites_bypass_registration_token', // (#5344, #5345), registration_token has its own generate/clear handlers
       'admin_password_reset_enabled', // (#5300) admin password reset feature gate
       'guests_enabled', 'guest_channels', // (#5381) Join-as-Guest toggle + per-channel whitelist (CSV of channel ids)
@@ -469,7 +390,7 @@ module.exports = function register(socket, ctx) {
     if (key === 'automod_ai_enabled') {
       if (!['true', 'false'].includes(value)) return;
     }
-    if (key === 'guests_enabled' || key === 'guests_allow_voice') {
+    if (key === 'guests_enabled' || key === 'guests_allow_voice' || key === 'browser_sign_in') {
       if (!['true', 'false'].includes(value)) return;
     }
     if (key === 'guest_channels') {
@@ -1585,14 +1506,6 @@ module.exports = function register(socket, ctx) {
     cb({ ok: true, username: target.username, tempPassword: tempPw });
   });
 
-  // ══════════════════════════════════════════════════════════
-  // Auto-moderation: domain policy + activity feed (v3.42.0)
-  // ══════════════════════════════════════════════════════════
-
-  function _canManageAutomod() {
-    return socket.user.isAdmin || userHasPermission(socket.user.id, 'manage_server');
-  }
-
   // ── Idle-online accounts (v3.46.0) ──────────────────────
   // Surfaces accounts that have sat connected and showing green for hours
   // without posting, joining voice, or changing status. That is the signature
@@ -1620,98 +1533,5 @@ module.exports = function register(socket, ctx) {
         : [];
     } catch (err) { console.error('get-idle-online error:', err); }
     socket.emit('idle-online-list', { thresholdHours: hours, users });
-  });
-
-  socket.on('clear-media-cache', () => {
-    if (!socket.user.isAdmin) return socket.emit('error-msg', 'Only admins can clear the media cache');
-    try {
-      require('../mediaProxy').clear();
-      socket.emit('error-msg', 'Media cache cleared');
-      logAudit({ actor: socket.user, action: 'media_cache_clear', target_type: 'server' });
-      socket.emit('media-cache-stats', { items: 0, bytes: 0 });
-    } catch (err) {
-      console.error('clear-media-cache error:', err);
-      socket.emit('error-msg', 'Failed to clear the media cache');
-    }
-  });
-
-  socket.on('add-automod-domain', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!_canManageAutomod()) return socket.emit('error-msg', 'Only admins can manage the link policy');
-
-    // Accept whatever the admin pastes (a bare domain, a full URL, something
-    // with a trailing slash) and reduce it to the same canonical host form
-    // the message-path checker produces. Storing "https://YouTube.com/" as a
-    // literal string would mean it never matched anything.
-    const raw = typeof data.domain === 'string' ? data.domain.trim() : '';
-    if (!raw || raw.length > 253) return socket.emit('error-msg', 'Enter a domain');
-
-    let host = '';
-    try {
-      const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : 'http://' + raw);
-      host = automod.normalizeHost(u.hostname);
-    } catch { return socket.emit('error-msg', 'That does not look like a domain'); }
-
-    if (!host || !host.includes('.') || /\s/.test(host)) {
-      return socket.emit('error-msg', 'That does not look like a domain');
-    }
-
-    const mode = data.mode === 'deny' ? 'deny' : 'allow';
-    const includeSubs = data.includeSubdomains === false ? 0 : 1;
-    const note = typeof data.note === 'string' ? data.note.trim().slice(0, 200) : '';
-
-    try {
-      db.prepare(
-        'INSERT OR REPLACE INTO automod_domains (domain, mode, include_subdomains, note, added_by) VALUES (?, ?, ?, ?, ?)'
-      ).run(host, mode, includeSubs, note, socket.user.id);
-      automod.invalidate();
-      _broadcastLinkPolicy();
-      socket.emit('error-msg', `${mode === 'deny' ? 'Blocked' : 'Allowed'} ${host}${includeSubs ? ' and its subdomains' : ''}`);
-      logAudit({ actor: socket.user, action: 'automod_domain_add',
-        target_type: 'domain', target_name: host, details: { mode, includeSubs, note } });
-      sendDomains();
-    } catch (err) {
-      console.error('add-automod-domain error:', err);
-      socket.emit('error-msg', 'Failed to save that domain');
-    }
-  });
-
-  socket.on('remove-automod-domain', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!_canManageAutomod()) return socket.emit('error-msg', 'Only admins can manage the link policy');
-    const host = automod.normalizeHost(typeof data.domain === 'string' ? data.domain : '');
-    if (!host) return;
-    try {
-      const info = db.prepare('DELETE FROM automod_domains WHERE domain = ?').run(host);
-      automod.invalidate();
-      _broadcastLinkPolicy();
-      if (info.changes > 0) {
-        socket.emit('error-msg', `Removed ${host}`);
-        logAudit({ actor: socket.user, action: 'automod_domain_remove',
-          target_type: 'domain', target_name: host });
-      }
-      sendDomains();
-    } catch (err) {
-      console.error('remove-automod-domain error:', err);
-      socket.emit('error-msg', 'Failed to remove that domain');
-    }
-  });
-
-  // Clear a user's strike history without unbanning them. Lets an admin undo
-  // an escalation caused by an over-tight allowlist rather than waiting for
-  // the rolling window to expire.
-  socket.on('clear-automod-strikes', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!_canManageAutomod()) return socket.emit('error-msg', 'Only admins can clear strikes');
-    if (!isInt(data.userId)) return;
-    try {
-      const info = db.prepare('DELETE FROM automod_infractions WHERE user_id = ?').run(data.userId);
-      socket.emit('error-msg', `Cleared ${info.changes} automod strike${info.changes === 1 ? '' : 's'}`);
-      logAudit({ actor: socket.user, action: 'automod_strikes_clear',
-        target_type: 'user', target_id: data.userId, details: { cleared: info.changes } });
-    } catch (err) {
-      console.error('clear-automod-strikes error:', err);
-      socket.emit('error-msg', 'Failed to clear strikes');
-    }
   });
 };

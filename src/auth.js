@@ -116,19 +116,19 @@ function _pwFailsRecent(userId) {
   const cutoff = Date.now() - 15 * 60 * 1000;
   return (_pwFails.get(userId) || []).filter(f => f.t > cutoff);
 }
-function _knownAddress(userId, ip) {
+async function _knownAddress(userId, ip) {
   if (!ip) return false;
   try {
-    return !!getDb().prepare('SELECT 1 FROM user_ips WHERE user_id = ? AND ip = ?').get(userId, ip);
+    return !!await getAsyncDb().prepare('SELECT 1 FROM user_ips WHERE user_id = ? AND ip = ?').get(userId, ip);
   } catch (err) {
     console.warn('[auth] known address lookup failed:', err.message);
     return false;
   }
 }
-function _pwBlocked(userId, ip) {
+async function _pwBlocked(userId, ip) {
   const recent = _pwFailsRecent(userId);
   if (recent.filter(f => f.ip === ip).length >= PW_MAX_FAILS_PER_IP) return true;
-  return recent.length >= PW_MAX_FAILS && !_knownAddress(userId, ip);
+  return recent.length >= PW_MAX_FAILS && !await _knownAddress(userId, ip);
 }
 function _notePwFail(userId, ip) {
   const recent = _pwFailsRecent(userId);
@@ -142,7 +142,7 @@ function _clearPwFails(userId, ip) {
 // The password check for someone already signed in, under the same limit as
 // signing in. False when it failed, with the answer already sent.
 async function _passwordOk(req, res, user, password, wrong = 'Incorrect password') {
-  if (_pwBlocked(user.id, req.ip)) { res.status(429).json({ error: PW_BLOCKED_MSG }); return false; }
+  if (await _pwBlocked(user.id, req.ip)) { res.status(429).json({ error: PW_BLOCKED_MSG }); return false; }
   if (await bcrypt.compare(password, user.password_hash)) { _clearPwFails(user.id, req.ip); return true; }
   _notePwFail(user.id, req.ip);
   res.status(401).json({ error: wrong });
@@ -331,11 +331,10 @@ router.get('/registration-info', async (req, res) => {
     const turnstileSiteKey = (siteKeyRow && typeof siteKeyRow.value === 'string') ? siteKeyRow.value.trim() : '';
     const captchaEnabled = !!(capEnabledRow && capEnabledRow.value === 'true' && turnstileSiteKey);
     // The profile picture limit (1 to 10 MB, 2 by default), for the optional
-    // picture on the form. The Postgres preview cannot take uploads yet, so
-    // it offers no picture.
+    // picture on the form.
     const avatarRow = await db.prepare("SELECT value FROM server_settings WHERE key = 'max_avatar_mb'").get();
     const avatarMb = parseInt(avatarRow?.value, 10);
-    const maxAvatarMb = db.kind === 'postgres' ? null : (avatarMb >= 1 && avatarMb <= 10 ? avatarMb : 2);
+    const maxAvatarMb = avatarMb >= 1 && avatarMb <= 10 ? avatarMb : 2;
     res.json({ requiresToken, invitesBypassToken, captchaEnabled, turnstileSiteKey: captchaEnabled ? turnstileSiteKey : '', maxAvatarMb });
   } catch (err) {
     res.json({ requiresToken: false, captchaEnabled: false, turnstileSiteKey: '' });
@@ -836,7 +835,7 @@ router.post('/login', authLimiter, async (req, res) => {
 
     // Per account, whatever address the attempts come from: the address
     // limit alone can be stepped around behind a proxy that is trusted.
-    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
+    if (await _pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
     const valid = await bcrypt.compare(password, user.password_hash);
     // (#5300 DM-preservation) If the original password didn't match, fall
     // back to the temp hash set by an admin reset. Tracking which one matched
@@ -967,7 +966,7 @@ router.post('/ban-appeal', authLimiter, async (req, res) => {
       await bcrypt.compare(password, _dummyHash());
       return res.status(401).json({ error: 'Invalid credentials' });
     }
-    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
+    if (await _pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
 
     let ok = false;
     try { ok = await bcrypt.compare(password, user.password_hash); } catch { ok = false; }
@@ -1051,7 +1050,7 @@ router.post('/change-password-required', authLimiter, async (req, res) => {
 
     let preserved = false;
     if (oldPassword) {
-      if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
+      if (await _pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
       let matchesOriginal = false;
       try { matchesOriginal = await bcrypt.compare(oldPassword, user.password_hash); } catch { /* unusable stored hash counts as no match, so this fails closed */ }
       if (matchesOriginal) {
@@ -1591,7 +1590,7 @@ router.post('/verify-password', authLimiter, async (req, res) => {
     if (!password) return res.status(400).json({ valid: false, error: 'Password required' });
     const user = await getAsyncDb().prepare('SELECT id, password_hash FROM users WHERE id = ?').get(session.id);
     if (!user || !hasLocalPassword(user)) return res.status(401).json({ valid: false, error: 'Invalid credentials' });
-    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ valid: false, error: PW_BLOCKED_MSG });
+    if (await _pwBlocked(user.id, req.ip)) return res.status(429).json({ valid: false, error: PW_BLOCKED_MSG });
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) {
       _notePwFail(user.id, req.ip);
@@ -1802,7 +1801,7 @@ router.post('/recover-account', authLimiter, async (req, res) => {
     const db = getDb();
     const user = db.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?)').get(username);
     if (!user) return res.status(401).json({ error: 'Invalid username or recovery code' });
-    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
+    if (await _pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
 
     // Find a matching unused code
     const storedCodes = db.prepare(
@@ -1894,7 +1893,7 @@ router.post('/admin-recover', authLimiter, async (req, res) => {
     // The same per-account limit on wrong passwords as the login page.
     // Without it this route was a second door to guess the admin's password
     // at, held back only by a limit per address.
-    if (_pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
+    if (await _pwBlocked(user.id, req.ip)) return res.status(429).json({ error: PW_BLOCKED_MSG });
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) {
       _notePwFail(user.id, req.ip);

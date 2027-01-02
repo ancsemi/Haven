@@ -140,14 +140,9 @@ const { initDatabaseAsync } = require('./src/database');
 const { router: authRoutes, authLimiter, verifyToken } = require('./src/auth');
 const { setupSocketHandlers, sanitizeText, sanitizeSoundName, sanitizeBorderTransform, toReplyContext } = require('./src/socketHandlers');
 const { initFerry, stopFerry } = require('./src/ferry');
-const { threadExtras: forumBlogThreadExtras } = require('./src/forumBlog');
-const { runSync } = require('./src/db/transactionSteps');
 const { canAccessVoiceChannel, getAccessibleVoiceChannels } = require('./src/botVoice');
 const { CREATOR_NOT_BANNED_SQL, tokenStillReaches } = require('./src/botAccess');
-const { applyWebhookRules } = require('./src/webhookRules');
 const { activityTextAllowed } = require('./src/activityText');
-const { cleanWebhookName, cleanWebhookAvatarUrl } = require('./src/webhookFields');
-const protectedMessages = require('./src/protectedMessages');
 const {
   BotAudioManager,
   inspectAudioFile,
@@ -157,8 +152,6 @@ const { startTunnel, stopTunnel, getTunnelStatus, registerProcessCleanup } = req
 const { startDdns, getDdnsStatus, triggerDdnsNow } = require('./src/ddns');
 const { initFcm, setFcmAdminEnabled, setFcmHideContent } = require('./src/fcm');
 const threadNotify = require('./src/threadNotify');
-const { takeSilent } = require('./src/silentMessages');
-const botComponents = require('./src/botComponents');
 
 const app = express();
 const BOT_AUDIO_DIR = path.join(UPLOADS_DIR, 'bot-audio');
@@ -177,136 +170,17 @@ const late = {
 };
 
 const UPLOAD_PATH_RE = /\/uploads\/((?!(?:bot-audio|deleted-attachments|stickers)\/)(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+)/g;
-const UPLOAD_URL_PATH_RE = /\/uploads\/+([-A-Za-z0-9_.~%/\\]+)/gi;
 
 const storage = require('./src/storage');
 const { auditHttp } = require('./src/httpAudit');
 const { isSafeUploadRelPath } = storage;
+const uploadRecords = require('./src/uploadRecords');
+const { collectUploadRelPaths, relocateUnreferencedUploads } = uploadRecords;
 
-function collectUploadRelPaths(contents) {
-  const paths = new Set();
-  for (const content of contents) {
-    if (typeof content !== 'string' || !content) continue;
-    UPLOAD_URL_PATH_RE.lastIndex = 0;
-    let match;
-    while ((match = UPLOAD_URL_PATH_RE.exec(content)) !== null) {
-      let decoded;
-      try { decoded = decodeURIComponent(match[1]); } catch { continue; }
-      const parts = [];
-      let escapesRoot = false;
-      const segments = decoded.split(process.platform === 'win32' ? /[\\/]+/ : /\/+/);
-      for (const segment of segments) {
-        if (!segment || segment === '.') continue;
-        if (segment === '..') {
-          if (parts.length === 0) { escapesRoot = true; break; }
-          parts.pop();
-        } else {
-          parts.push(segment);
-        }
-      }
-      if (escapesRoot) continue;
-      const relPath = parts.join('/');
-      if (/^(?:bot-audio|deleted-attachments|stickers)\//i.test(relPath)) continue;
-      if (isSafeUploadRelPath(relPath)) paths.add(relPath);
-    }
-  }
-  return paths;
-}
-
-// With ownerId, the files are that person's own (a picture they replaced or
-// removed), of any scope; without it, only channel uploads can be proven
-// orphaned.
-async function relocateUnreferencedUploads(db, relPaths, { ownerId = null } = {}) {
-  const isLive = db.prepare("SELECT 1 FROM media_objects WHERE rel_path = ? AND state = 'live'");
-  const candidates = new Set(Array.from(relPaths).filter(relPath => isLive.get(relPath)));
-  if (candidates.size === 0) return;
-
-  // Whose file it is comes first: it is one lookup per file, and most
-  // pictures fail it (someone else's upload, an old file with no owner on
-  // record). Only what is left is looked for in every message.
-  const findOwnership = db.prepare(
-    'SELECT user_id, scope, created_at FROM upload_ownership WHERE rel_path = ?'
-  );
-  const latestDmMessage = db.prepare(`
-    SELECT MAX(COALESCE(m.edited_at, m.created_at)) AS referenced_at
-    FROM messages m
-    JOIN channels c ON c.id = m.channel_id
-    WHERE c.is_dm = 1 AND m.user_id = ?
-  `);
-  const findProtectedFilenameReference = db.prepare(`
-    SELECT 1
-    WHERE EXISTS(SELECT 1 FROM custom_sounds WHERE filename = ?)
-       OR EXISTS(SELECT 1 FROM custom_emojis WHERE filename = ?)
-       OR EXISTS(SELECT 1 FROM stickers WHERE filename = ?)
-  `);
-  for (const relPath of candidates) {
-    const ownership = findOwnership.get(relPath);
-    // Legacy/unattributed files and private/profile uploads cannot be proven
-    // orphaned, so leave them in place. A channel upload is also retained if
-    // its owner later sent an encrypted DM that could contain a reference.
-    const keep = !ownership
-      || (ownerId !== null ? ownership.user_id !== ownerId : ownership.scope !== 'channel')
-      || (() => { const dm = latestDmMessage.get(ownership.user_id)?.referenced_at; return !!dm && dm >= ownership.created_at; })()
-      || !!findProtectedFilenameReference.get(relPath, relPath, relPath);
-    if (keep) candidates.delete(relPath);
-  }
-  if (candidates.size === 0) return;
-
-  const survivingMessages = db.prepare(`
-    SELECT content, persona_avatar, webhook_avatar
-    FROM messages
-    WHERE content LIKE '%/uploads/%'
-       OR persona_avatar IS NOT NULL
-       OR webhook_avatar IS NOT NULL
-  `).iterate();
-  for (const message of survivingMessages) {
-    for (const relPath of collectUploadRelPaths([
-      message.content,
-      message.persona_avatar,
-      message.webhook_avatar
-    ])) {
-      candidates.delete(relPath);
-    }
-    if (candidates.size === 0) return;
-  }
-
-  const protectedUrlReferences = db.prepare(`
-    SELECT avatar AS reference FROM users WHERE avatar LIKE '%/uploads/%'
-    UNION ALL SELECT border FROM users WHERE border LIKE '%/uploads/%'
-    UNION ALL SELECT banner FROM users WHERE banner LIKE '%/uploads/%'
-    UNION ALL SELECT avatar FROM user_personas WHERE avatar LIKE '%/uploads/%'
-    UNION ALL SELECT avatar_url FROM webhooks WHERE avatar_url LIKE '%/uploads/%'
-    UNION ALL SELECT icon FROM roles WHERE icon LIKE '%/uploads/%'
-    UNION ALL SELECT value FROM server_settings WHERE value LIKE '%/uploads/%'
-  `).iterate();
-  for (const row of protectedUrlReferences) {
-    for (const relPath of collectUploadRelPaths([row.reference])) candidates.delete(relPath);
-    if (candidates.size === 0) return;
-  }
-
-  for (const relPath of candidates) await storage.softDelete(relPath);
-}
-
-// ── Per-member upload accounting (#5521) ─────────────────
-// Admins could see the total size of uploads/ but never who filled it, so one
-// person quietly using the server as personal cloud storage was invisible
-// unless you went and read the directory yourself. DM attachments made that
-// worse: the file bytes are encrypted client-side and the message that links
-// them is E2E ciphertext, so nothing the server can read connects a private
-// upload to the person who made it. Recording the owner at the moment of
-// upload is the only place that link still exists.
-function recordUploadOwnership(userId, relPath, bytes, scope = 'channel') {
-  if (!Number.isInteger(userId) || !isSafeUploadRelPath(relPath)) return;
-  try {
-    const { getDb } = require('./src/database');
-    getDb().prepare(
-      'INSERT OR REPLACE INTO upload_ownership (rel_path, user_id, bytes, scope) VALUES (?, ?, ?, ?)'
-    ).run(relPath, userId, Number.isFinite(bytes) ? Math.max(0, Math.round(bytes)) : 0,
-          ['channel', 'dm', 'profile'].includes(scope) ? scope : 'channel');
-  } catch (err) {
-    // Accounting is a reporting nicety; never fail a working upload over it.
-    console.warn('[uploads] ownership record failed:', err.message);
-  }
+// Whose upload this is, for the admin's storage report. Resolves later on PostgreSQL.
+function recordUploadOwnership(userId, relPath, bytes, scope) {
+  const db = require('./src/database').getDb();
+  return uploadRecords.run(db, uploadRecords.recordOwner(db, userId, relPath, bytes, scope));
 }
 
 // The uploader's chosen scope only ever narrows what we already know from the
@@ -483,19 +357,16 @@ app.set('isIpBanned', isIpBanned);
 // JWT isAdmin may be stale if admin was demoted since token was issued.
 // Upload cap for one user: the server setting, or a higher one from a role
 // they hold (roles.max_upload_mb). Admins are checked against the setting.
+// These three resolve later on PostgreSQL, so the upload routes await them.
 function uploadCapMb(user) {
   const db = require('./src/database').getDb();
-  const base = parseInt(db.prepare("SELECT value FROM server_settings WHERE key = 'max_upload_mb'").get()?.value, 10) || 25;
-  // The admin too: a server owner who lowers the setting for everyone and
-  // gives their own role a higher cap was held to the setting.
-  try {
-    const row = db.prepare(`
-      SELECT MAX(r.max_upload_mb) AS cap FROM roles r JOIN user_roles ur ON ur.role_id = r.id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL AND r.max_upload_mb IS NOT NULL
-    `).get(user.id);
-    return Math.max(base, parseInt(row?.cap, 10) || 0);
-  } catch { return base; }
+  return uploadRecords.run(db, uploadRecords.capMb(db, user.id));
 }
+function may(user, permission) {
+  const db = require('./src/database').getDb();
+  return uploadRecords.run(db, uploadRecords.hasPermission(db, permissionsModule(), user.id, permission));
+}
+function mayUpload(user) { return may(user, 'upload_files'); }
 
 function verifyAdminFromDb(user) {
   if (!user) return false;
@@ -510,7 +381,8 @@ function verifyAdminFromDb(user) {
 // and permissions set on one person), made once the database is open.
 let _permissions = null;
 function permissionsModule() {
-  if (!_permissions) _permissions = require('./src/socketHandlers/permissions')(require('./src/database').getDb());
+  const db = require('./src/database').getDb();
+  if (!_permissions) _permissions = require(db.kind === 'postgres' ? './src/socketHandlers/asyncPermissions' : './src/socketHandlers/permissions')(db);
   return _permissions;
 }
 
@@ -518,34 +390,11 @@ function permissionsModule() {
 // permission through the level thresholds or on their own (which the app shows
 // as granted) was refused here, uploads included, and someone denied one on
 // their own was still let through by a role.
+// Routes that have not been moved to PostgreSQL call it without waiting, so
+// there it denies.
 function userHasPermission(userId, permission) {
-  if (!userId) return false;
-  try {
-    const { getDb } = require('./src/database');
-    const db = getDb();
-    const isAdmin = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(userId);
-    if (isAdmin && isAdmin.is_admin) return true;
-    // A server-wide setting on the person decides first, allow or deny. The
-    // table is created at startup; if this read fails, the outer catch denies
-    // rather than skipping a personal deny and letting a role allow it.
-    const own = db.prepare(`
-      SELECT allowed FROM user_role_perms
-      WHERE user_id = ? AND permission = ? AND channel_id IS NULL
-      ORDER BY allowed ASC LIMIT 1
-    `).get(userId, permission);
-    if (own) return own.allowed === 1;
-    if (permissionsModule().userHasPermission(userId, permission)) return true;
-    // These routes aren't tied to one channel, so a role held in any channel
-    // still counts, as it always has here.
-    const row = db.prepare(`
-      SELECT 1 FROM role_permissions rp
-      JOIN roles r ON rp.role_id = r.id
-      JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND rp.permission = ? AND rp.allowed = 1
-      LIMIT 1
-    `).get(userId, permission);
-    return !!row;
-  } catch { return false; }
+  const db = require('./src/database').getDb();
+  return db?.kind === 'sqlite' && uploadRecords.run(db, uploadRecords.hasPermission(db, permissionsModule(), userId, permission));
 }
 
 // ── Referrer-Policy (admin-configurable) ─────────────────
@@ -676,6 +525,15 @@ app.use('/fonts', express.static(path.join(__dirname, 'public', 'fonts'), {
   maxAge: '1y',
   immutable: true,
 }));
+
+// ── Games ────────────────────────────────────────────────
+// A window opened from the chat page normally shares its thread, so the game
+// froze whenever the chat was busy with something. This header puts the game
+// in a process of its own. Browsers honour it over HTTPS and on localhost.
+app.use('/games', (req, res, next) => {
+  if (req.path === '/flappy' || req.path.endsWith('.html')) res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  next();
+});
 
 // ── Flash player (Ruffle) ────────────────────────────────
 // Served from the npm package pinned in package.json. It used to come from
@@ -810,18 +668,23 @@ const uploadStorage = privacyPass.diskStorage({
 // on disk, so anyone signed in could fill the disk with one request (the
 // avatar route needs no permission at all). Each route still checks its own,
 // often smaller, limit afterwards. Multer removes a file cut off this way.
-function uploadCapMbFor(req) {
+async function uploadCapMbFor(req) {
   const token = req.headers.authorization?.split(' ')[1];
-  const user = token ? verifyToken(token) : null;
-  const mb = user ? uploadCapMb(user) : 25;
+  const user = req.postgresUser || (token ? verifyToken(token) : null);
+  const mb = user ? await uploadCapMb(user) : 25;
   return Number.isFinite(mb) && mb > 0 ? mb : 25;
 }
 // A multer wrapper that cuts the upload off at the caller's cap and, when it
 // does, reports it the way the routes do ("File too large (max N MB)").
 function cappedUpload(options) {
   return {
-    single: (field) => (req, res, next) => {
-      const capMb = uploadCapMbFor(req);
+    single: (field) => async (req, res, next) => {
+      let capMb;
+      try { capMb = await uploadCapMbFor(req); } catch (err) {
+        console.error('[uploads] Could not read the upload limit:', err.message);
+        return next(Object.assign(new Error('Failed to check the upload limit'), { status: 500 }));
+      }
+      if (req.destroyed) return next(new Error('Upload cancelled'));
       // Text fields are held in memory, and busboy allows any number of them
       // by default; a handful of short ones is all any upload form sends.
       multer({ ...options, limits: { fileSize: capMb * 1024 * 1024 + 1, fields: 20, fieldSize: 16 * 1024 } }).single(field)(req, res, (err) => {
@@ -1102,7 +965,7 @@ app.get('/api/ice-servers', (req, res) => {
 // if it was their own upload and nothing else still shows it.
 const releaseOwnUploads = (urls, ownerId) => relocateUnreferencedUploads(
   require('./src/database').getDb(), collectUploadRelPaths(urls), { ownerId });
-require('./src/routes/profile')({ uploadDiskGuard, app, recordUploadOwnership, releaseOwnUploads, verifyAdminFromDb, userHasPermission, upload, uploadLimiter });
+require('./src/routes/profile')({ uploadDiskGuard, app, recordUploadOwnership, releaseOwnUploads, verifyAdminFromDb, userHasPermission, mayUpload, upload, uploadLimiter });
 
 // ── Serve pages ──────────────────────────────────────────
 
@@ -1351,8 +1214,8 @@ function uploadLimiter(req, res, next) {
   // or an example is a normal thing for them to do (#5698). The disk guard
   // and size caps still apply.
   const token = req.headers.authorization?.split(' ')[1];
-  const tokenUser = token ? verifyToken(token) : null;
-  if (tokenUser && verifyAdminFromDb(tokenUser)) return next();
+  const tokenUser = !req.postgresUser && token ? verifyToken(token) : null;
+  if (req.postgresUser?.isAdmin || (tokenUser && verifyAdminFromDb(tokenUser))) return next();
   const ip = req.ip || req.socket.remoteAddress;
   const now = Date.now();
   const windowMs = 60 * 1000; // 1 minute
@@ -1367,12 +1230,12 @@ function uploadLimiter(req, res, next) {
 setInterval(() => { const now = Date.now(); for (const [ip, t] of uploadLimitStore) { const f = t.filter(x => now - x < 60000); if (!f.length) uploadLimitStore.delete(ip); else uploadLimitStore.set(ip, f); } }, 5 * 60 * 1000);
 
 // ── Image and file uploads, and Flash ROMs: src/routes/uploads.js ──
-require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, verifyAdminFromDb, userHasPermission, upload, fileUpload, uploadLimiter });
+require('./src/routes/uploads')({ uploadDiskGuard, app, recordUploadOwnership, uploadScopeFromRequest, uploadCapMb, mayUpload, upload, fileUpload, uploadLimiter });
 
 // (duplicate avatar handler removed; handled above at /api/upload-avatar)
 
 // ── Sounds, custom emoji and stickers: src/routes/media-library.js ──
-const { BUILTIN_SOUNDS, seedStarterStickers } = require('./src/routes/media-library')({ uploadDiskGuard, app, verifyAdminFromDb, userHasPermission, uploadDir, uploadStorage, uploadLimiter });
+const { BUILTIN_SOUNDS, seedStarterStickers } = require('./src/routes/media-library')({ uploadDiskGuard, app, may, uploadDir, uploadStorage, uploadLimiter });
 // Profile badge icons (#5632): src/routes/badges.js
 require('./src/routes/badges')({ app, verifyAdminFromDb, userHasPermission, uploadDir, uploadLimiter, uploadDiskGuard });
 
@@ -1613,6 +1476,13 @@ app.get('/api/games', (req, res) => {
   }
 });
 
+// ── Sign in through the browser ──
+require('./src/routes/browserSignIn')({
+  app, auth: require('./src/auth'),
+  getDb: () => require('./src/database').getDb(),
+  getIo: () => io,
+});
+
 // ── Game leaderboards ──
 require('./src/routes/highScores')({
   app, verifyToken, userHasPermission,
@@ -1638,237 +1508,40 @@ app.get('/api/webhooks/:token', webhookLimiter, (req, res) => {
   });
 });
 
-// Same rule as getWebhookByToken: a banned person's bots stop posting.
-function findWebhook(token) {
+// Same rule as getWebhookByToken: a banned person's bots stop posting. Works
+// inside a transaction too, with that as `db`; on PostgreSQL it answers with
+// a promise.
+function findWebhook(token, db = require('./src/database').getDb()) {
   if (!token || typeof token !== 'string' || token.length !== 64) return null;
-  const db = require('./src/database').getDb();
-  const row = db.prepare(
-    `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}`
-  ).get(token) || null;
-  // The token stops working once its maker can no longer open the channel
-  // (src/botAccess.js).
-  return row && tokenStillReaches(db, row) ? row : null;
+  return uploadRecords.run(db, (function* () {
+    const row = yield db.prepare(
+      `SELECT w.*, c.code as channel_code, c.name as channel_name, c.role_gate, c.is_forum FROM webhooks w JOIN channels c ON w.channel_id = c.id WHERE w.token = ? AND w.is_active = 1 AND c.is_dm = 0 AND ${CREATOR_NOT_BANNED_SQL}${db.sql.lock('share', 'c')}`
+    ).get(token);
+    // The token stops working once its maker can no longer open the channel
+    // (src/botAccess.js).
+    return row && (yield tokenStillReaches(db, row)) ? row : null;
+  })());
 }
 
 // A bot can send files with its message as multipart/form-data
 // (src/routes/webhookFiles.js); anything else is the usual JSON body.
 const webhookFiles = require('./src/routes/webhookFiles')({
-  uploadStorage, uploadDiskGuard, findWebhook, getDb: () => require('./src/database').getDb(),
-  verifyAdminFromDb, userHasPermission, recordUploadOwnership,
+  uploadStorage, uploadDiskGuard, findWebhook, getDb: () => require('./src/database').getDb(), mayUpload, recordUploadOwnership,
 });
 const webhookJson = express.json({ limit: '64kb' });
 function webhookBody(req, res, next) {
-  if (req.is('multipart/form-data')) return webhookFiles.parse(req, res, next);
+  if (req.is('multipart/form-data')) return webhookFiles.parse(req, res, next).catch(next);
   return webhookJson(req, res, next);
 }
+const BOT_MOD_DENIED = 'The person who made this bot no longer has this moderation permission';
+const webhookRoutes = { app, express, webhookLimiter, findWebhook, getRuntime: () => socketRuntime, getIo: () => io };
 
-app.post('/api/webhooks/:token', webhookLimiter, webhookBody, async (req, res) => {
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const { token } = req.params;
-
-  if (!token || typeof token !== 'string' || token.length !== 64) {
-    return res.status(400).json({ error: 'Invalid token' });
-  }
-
-  const webhook = findWebhook(token);
-  if (!webhook) {
-    return res.status(404).json({ error: 'Webhook not found or inactive' });
-  }
-  if (!req.body || typeof req.body !== 'object') req.body = {};
-  const files = Array.isArray(req.webhookFiles) ? req.webhookFiles : [];
-
-  // A bot can post silently too: "silent": true, or "@silent" up front.
-  const silentPick = takeSilent(typeof req.body.content === 'string' ? req.body.content.trim() : '', req.body.silent);
-  const silent = silentPick.silent;
-  let content = sanitizeText(silentPick.content.trim());
-  // Embeds, buttons and dropdowns (src/botComponents.js), in Discord's shapes.
-  const parts = botComponents.clean(req.body);
-  if (parts.error) return res.status(400).json({ error: parts.error });
-  const hasParts = !!(parts.embeds?.length || parts.components?.length);
-  if ((!content && !files.length && !hasParts) || content.length > 4000) {
-    return res.status(400).json({ error: files.length || hasParts ? 'Content max 4000 chars' : 'Content required (max 4000 chars)' });
-  }
-
-  // Optional overrides per-message
-  const username = (typeof req.body.username === 'string' && cleanWebhookName(sanitizeText(req.body.username))) || webhook.name;
-  // Only this server's uploads or https images (loaded through the media
-  // proxy), never a plain http or other scheme URL every reader fetches.
-  let avatarUrl = webhook.avatar_url;
-  if (typeof req.body.avatar_url === 'string') avatarUrl = cleanWebhookAvatarUrl(req.body.avatar_url);
-
-  // Optional reply_to: bot replying to a message in the same channel (3.13.0)
-  let replyTo = null;
-  if (req.body.reply_to !== undefined && req.body.reply_to !== null) {
-    const rid = parseInt(req.body.reply_to, 10);
-    if (Number.isInteger(rid) && rid > 0) {
-      const target = db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ?').get(rid, webhook.channel_id);
-      if (target) replyTo = rid;
-    }
-  }
-
-  // Optional thread_id: post as a reply inside a thread (#5706). The parent
-  // has to be a top-level message in this bot's channel, and a reply_to
-  // only stands if it points into that same thread.
-  let threadId = null;
-  if (req.body.thread_id !== undefined && req.body.thread_id !== null) {
-    const tid = parseInt(req.body.thread_id, 10);
-    const parent = Number.isInteger(tid) && tid > 0
-      ? db.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ? AND thread_id IS NULL').get(tid, webhook.channel_id)
-      : null;
-    if (!parent) return res.status(400).json({ error: 'thread_id must be a top-level message in this bot\'s channel' });
-    threadId = tid;
-    if (replyTo) {
-      const r = db.prepare('SELECT thread_id FROM messages WHERE id = ?').get(replyTo);
-      if (!r || r.thread_id !== threadId) replyTo = null;
-    }
-  }
-
-  // The rules the person who made the bot is under (src/webhookRules.js).
-  const ruled = applyWebhookRules(db, socketRuntime, webhook, { content, extra: [username, parts.embeds, parts.components], threadId });
-  if (ruled.error) return res.status(ruled.status).json({ error: ruled.error });
-  content = ruled.content;
-
-  // Optional ephemeral delivery to a single recipient in this channel.
-  // Ephemeral webhook messages are not persisted to chat history.
-  const ephemeral = req.body.ephemeral === true;
-  if (ephemeral && files.length) {
-    return res.status(400).json({ error: 'Files cannot be sent with ephemeral' });
-  }
-  // In a forum it goes in a topic: on its own it would be a new topic,
-  // which is never stored and so could never be opened.
-  if (ephemeral && webhook.is_forum && !threadId) {
-    return res.status(400).json({ error: 'An ephemeral message cannot start a forum topic. Send it with thread_id' });
-  }
-  let recipientId = null;
-  if (ephemeral) {
-    const parsedRecipientId = parseInt(req.body.recipient_id, 10);
-    if (!Number.isInteger(parsedRecipientId) || parsedRecipientId < 1) {
-      return res.status(400).json({ error: 'recipient_id is required when ephemeral is true' });
-    }
-    const member = db.prepare('SELECT 1 FROM channel_members WHERE channel_id = ? AND user_id = ?').get(webhook.channel_id, parsedRecipientId);
-    if (!member) {
-      return res.status(400).json({ error: 'recipient_id must be a member of this channel' });
-    }
-    recipientId = parsedRecipientId;
-  }
-
-  // Build replyContext if this is a reply (so the client renders the inline preview)
-  let replyContext = null;
-  if (replyTo) {
-    try {
-      const r = db.prepare(`
-        SELECT m.id, m.content, m.user_id, m.is_webhook, m.webhook_username, m.imported_from, m.persona_username,
-               COALESCE(u.display_name, u.username) AS username
-        FROM messages m LEFT JOIN users u ON m.user_id = u.id
-        WHERE m.id = ?
-      `).get(replyTo);
-      if (r) {
-        replyContext = toReplyContext({
-          ...r,
-          content: (r.content || '').slice(0, 200),
-        });
-      }
-    } catch { /* the inline reply preview is cosmetic; the message still posts without it */ }
-  }
-
-  const message = {
-    id: null,
-    content,
-    created_at: new Date().toISOString(),
-    username: `[BOT] ${username}`,
-    user_id: null,
-    avatar: avatarUrl || null,
-    avatar_shape: 'square',
-    reply_to: replyTo,
-    replyContext,
-    reactions: [],
-    is_webhook: true,
-    webhook_name: username,
-    ephemeral,
-    recipient_id: recipientId,
-    thread_id: threadId,
-    silent: silent || undefined,
-  };
-  if (parts.embeds?.length) message.embeds = parts.embeds;
-  if (parts.components?.length) message.components = parts.components;
-
-  if (ephemeral) {
-    // Kept in memory for its buttons and edits (src/botComponents.js).
-    const kept = botComponents.keepEphemeral({
-      webhookId: webhook.id, recipientId, channelId: webhook.channel_id, code: webhook.channel_code, threadId,
-      content, embeds: parts.embeds || [], components: parts.components || [],
-    });
-    message.id = kept.id;
-    // A thread reply arrives the way a stored one does, for the thread panel.
-    const event = threadId ? 'new-thread-message' : 'new-message';
-    const delivered = !!io && botComponents.toEphemeral(io, kept, event, { channelCode: webhook.channel_code, parentId: threadId || undefined, message }) > 0;
-    return res.status(200).json({ success: true, ephemeral: true, message_id: kept.id, recipient_id: recipientId, delivered, ...(threadId ? { thread_id: threadId } : {}) });
-  }
-
-  // Files are stored only once everything else checked out, each on its own
-  // line after the text, the way the app sends a picture with a caption.
-  if (files.length) {
-    let stored;
-    try {
-      stored = await webhookFiles.store(files, webhook);
-    } catch (err) {
-      console.warn('[webhook-files] storing failed:', err.message);
-      return res.status(500).json({ error: 'Failed to store the upload' });
-    }
-    if (stored.error) return res.status(400).json({ error: stored.error });
-    content = [content, ...stored.lines].filter(Boolean).join('\n');
-    message.content = content;
-  }
-
-  // Insert non-ephemeral messages into the DB/history.
-  const result = db.prepare(
-    'INSERT INTO messages (channel_id, user_id, content, is_webhook, webhook_username, webhook_avatar, reply_to, thread_id, webhook_id, silent) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)'
-  ).run(webhook.channel_id, null, content, username, avatarUrl || null, replyTo, threadId, webhook.id, silent ? 1 : 0);
-  message.id = result.lastInsertRowid;
-  if (hasParts) botComponents.record(db, message.id, parts);
-
-  // Broadcast to all clients in this channel
-  if (io && threadId) {
-    // A thread reply: the same two events a person's thread reply sends.
-    const code = webhook.channel_code;
-    io.to(`channel:${code}`).emit('new-thread-message', { channelCode: code, parentId: threadId, message, followerIds: threadNotify.followerIds(db, threadId) });
-    const count = db.prepare('SELECT COUNT(*) AS count FROM messages WHERE thread_id = ?').get(threadId).count;
-    const last = db.prepare('SELECT id, created_at FROM messages WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT 1').get(threadId);
-    const participants = db.prepare(`
-      SELECT DISTINCT CASE WHEN m.is_webhook = 1 THEN '[BOT] ' || COALESCE(m.webhook_username, 'Bot') ELSE COALESCE(m.webhook_username, u.display_name, u.username) END AS username, COALESCE(m.webhook_avatar, u.avatar) AS avatar
-      FROM messages m LEFT JOIN users u ON m.user_id = u.id
-      WHERE m.thread_id = ? ORDER BY m.created_at DESC LIMIT 5
-    `).all(threadId);
-    io.to(`channel:${code}`).emit('thread-updated', {
-      channelCode: code,
-      parentId: threadId,
-      thread: {
-        count,
-        lastReplyAt: last ? last.created_at : null,
-        lastReplyId: last ? last.id : null,
-        senderId: null,
-        participants: participants.map(p => ({ username: p.username, avatar: p.avatar })),
-        // A bot's reply is always a comment in a blog-mode forum (#5742).
-        ...runSync(forumBlogThreadExtras(db, webhook.channel_id, threadId)),
-      },
-    });
-  } else if (io) {
-    io.to(`channel:${webhook.channel_code}`).emit('new-message', {
-      channelCode: webhook.channel_code,
-      message
-    });
-    // Phones, and browsers with push on, are told as for a member's message.
-    // Bot posts never pushed, and a browser with push on leaves its pop-ups
-    // to the push, so those people heard nothing at all.
-    if (socketRuntime?.sendPushNotifications) {
-      socketRuntime.sendPushNotifications(webhook.channel_id, webhook.channel_code, webhook.channel_name, 0, username, content || botComponents.summary(parts.embeds),
-        { silent, replyToUserId: replyContext?.user_id || undefined });
-    }
-  }
-
-  res.status(200).json({ success: true, message_id: result.lastInsertRowid, ...(threadId ? { thread_id: threadId } : {}) });
+// Posting, deleting, and playing a sound.
+require('./src/routes/webhookMessages')({
+  ...webhookRoutes, webhookBody, webhookFiles, botModAuth, modDenied: BOT_MOD_DENIED, builtinSounds: BUILTIN_SOUNDS,
 });
+// A bot changes one of its own messages.
+require('./src/routes/webhookEdit')(webhookRoutes);
 
 // ── Listening presence webhook (any music player) ──
 // A reserved path, deliberately kept off the generic /api/webhooks/:token bot
@@ -2140,223 +1813,6 @@ app.delete(
     return res.json({ success: true, ...result, channel_code: channelCode });
   }
 );
-
-// ── Bot: Delete a message in the webhook's channel ──────
-app.delete('/api/webhooks/:token/messages/:messageId', webhookLimiter, async (req, res) => {
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const { token, messageId } = req.params;
-
-  const webhook = getWebhookByToken(token);
-  if (!webhook) return res.status(404).json({ error: 'Webhook not found or inactive' });
-
-  const mid = parseInt(messageId, 10);
-  if (!Number.isInteger(mid) || mid < 1) return res.status(400).json({ error: 'Invalid message ID' });
-
-  const msg = db.prepare('SELECT id, content, channel_id, is_webhook, webhook_id FROM messages WHERE id = ? AND channel_id = ?').get(mid, webhook.channel_id);
-  if (!msg) return res.status(404).json({ error: 'Message not found in this channel' });
-  // A bot deletes its own messages. Anyone else's, people's or another
-  // bot's, needs a bot with moderation permission, as the bulk delete below
-  // already required.
-  if (!webhook.can_moderate && !(msg.is_webhook && msg.webhook_id === webhook.id)) {
-    return res.status(403).json({ error: 'This bot can only delete its own messages' });
-  }
-  // Someone else's message also needs the bot's creator to still hold
-  // delete_message here, as for the kick, ban and mute routes.
-  const ownMessage = !!msg.is_webhook && msg.webhook_id === webhook.id;
-  if (!ownMessage && !botModAuth(webhook, 'delete_message', webhook.channel_id)) {
-    return res.status(403).json({ error: BOT_MOD_DENIED });
-  }
-  const kept = protectedMessages.refusal(db, mid);
-  if (kept) return res.status(409).json({ error: kept });
-
-  const replies = db.prepare('SELECT content FROM messages WHERE thread_id = ?').all(mid);
-  const botAuthor = ownMessage ? null : db.prepare('SELECT COALESCE(u.display_name, u.username, m.webhook_username) AS name FROM messages m LEFT JOIN users u ON u.id = m.user_id WHERE m.id = ?').get(mid);
-  // For bot accounts that hear of deletes (src/messageLog.js).
-  const logged = socketRuntime?.messageLog?.capture(webhook.channel_id, [mid]);
-  try {
-    db.prepare('DELETE FROM pinned_messages WHERE message_id = ?').run(mid);
-    db.prepare('DELETE FROM reactions WHERE message_id = ?').run(mid);
-    db.prepare('DELETE FROM messages WHERE id = ?').run(mid);
-  } catch (err) {
-    console.error('Bot delete message error:', err);
-    return res.status(500).json({ error: 'Failed to delete message' });
-  }
-  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name }, 'webhook');
-  if (!ownMessage) {
-    const auth = botModAuth(webhook, 'delete_message', webhook.channel_id);
-    const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(webhook.channel_id)?.name || null;
-    auditHttp(auth && auth.user, 'message_delete', { target_type: 'message', target_id: mid, target_name: botAuthor ? botAuthor.name : null, details: { channel: chName, via: `bot ${webhook.name}` } });
-  }
-
-  // Its files, and its replies' files, go only when nothing else uses them
-  // and they were uploaded to a channel. Moving every /uploads/ path the text
-  // named let a message that quoted someone's avatar or an emoji take that
-  // file away from everyone.
-  try {
-    await relocateUnreferencedUploads(db, collectUploadRelPaths([msg.content, ...replies.map(r => r.content)]));
-  } catch (err) {
-    console.error('Bot delete attachment cleanup error:', err);
-  }
-
-  // Find channel code for broadcasting
-  const channel = db.prepare('SELECT code FROM channels WHERE id = ?').get(webhook.channel_id);
-  if (channel && io) {
-    io.to(`channel:${channel.code}`).emit('message-deleted', {
-      channelCode: channel.code,
-      messageId: mid
-    });
-  }
-
-  res.json({ success: true });
-});
-
-// ── Bot: Edit one of its own messages ─────────────────────
-require('./src/routes/webhookEdit')({ app, express, webhookLimiter, getWebhookByToken, getIo: () => io, sanitizeText, getMessageLog: () => socketRuntime?.messageLog,
-  applyRules: (db, webhook, post) => applyWebhookRules(db, socketRuntime, webhook, post) });
-
-// ── Bot: Delete recent messages and their replies ─────────
-// Protected messages, and thread heads holding one, are left out.
-app.delete('/api/webhooks/:token/messages', webhookLimiter, async (req, res) => {
-  const webhook = requireModBot(req, res);
-  if (!webhook) return;
-
-  const rawLimit = req.query.limit;
-  if (typeof rawLimit !== 'string' || !/^[1-9]\d*$/.test(rawLimit)) {
-    return res.status(400).json({ error: 'limit must be an integer between 1 and 100' });
-  }
-  const limit = Number(rawLimit);
-  if (!Number.isSafeInteger(limit) || limit > 100) {
-    return res.status(400).json({ error: 'limit must be an integer between 1 and 100' });
-  }
-
-  const { getDb } = require('./src/database');
-  const db = getDb();
-  const channel = db.prepare('SELECT id, code FROM channels WHERE id = ?').get(webhook.channel_id);
-  if (!channel) return res.status(404).json({ error: 'Channel not found' });
-  // The creator must still hold delete_message in this channel.
-  if (!botModAuth(webhook, 'delete_message', channel.id)) return res.status(403).json({ error: BOT_MOD_DENIED });
-
-  const selectMessages = db.prepare(`
-    WITH RECURSIVE
-      roots(id) AS (
-        SELECT id FROM (
-          SELECT id FROM messages
-          WHERE channel_id = ? AND thread_id IS NULL
-          ORDER BY created_at DESC, id DESC
-          LIMIT ?
-        )
-      ),
-      doomed(id) AS (
-        SELECT id FROM roots
-        UNION
-        SELECT m.id
-        FROM messages m
-        JOIN doomed d ON m.reply_to = d.id
-        UNION
-        SELECT m.id
-        FROM messages m
-        JOIN doomed d ON m.thread_id = d.id
-      )
-    SELECT m.id, m.channel_id, m.content
-    FROM messages m
-    JOIN doomed d ON d.id = m.id
-    WHERE ${protectedMessages.deletableSql('m')}
-    ORDER BY m.id DESC
-  `);
-  const deletePin = db.prepare('DELETE FROM pinned_messages WHERE message_id = ?');
-  const deleteReactions = db.prepare('DELETE FROM reactions WHERE message_id = ?');
-  const deleteMessage = db.prepare('DELETE FROM messages WHERE id = ? AND channel_id = ?');
-  let logged = null;
-  const purge = db.transaction(() => {
-    const messages = selectMessages.all(channel.id, limit);
-    if (messages.some(message => message.channel_id !== channel.id)) {
-      const error = new Error('Related replies exist in another channel');
-      error.statusCode = 409;
-      throw error;
-    }
-    // For bot accounts that hear of deletes, sent once this commits.
-    logged = socketRuntime?.messageLog?.capture(channel.id, messages.map(message => message.id));
-    for (const message of messages) {
-      deletePin.run(message.id);
-      deleteReactions.run(message.id);
-    }
-    for (const message of messages) deleteMessage.run(message.id, channel.id);
-    return messages;
-  });
-
-  let deletedMessages;
-  try {
-    deletedMessages = purge();
-  } catch (err) {
-    console.error('Bot bulk delete messages error:', err);
-    const status = err?.statusCode === 409 ? 409 : 500;
-    const error = status === 409 ? err.message : 'Failed to delete messages';
-    return res.status(status).json({ error });
-  }
-  socketRuntime?.messageLog?.deleted(logged, { webhook: webhook.name }, 'webhook');
-  if (deletedMessages.length) {
-    const auth = botModAuth(webhook, 'delete_message', channel.id);
-    const chName = db.prepare('SELECT name FROM channels WHERE id = ?').get(channel.id)?.name || null;
-    auditHttp(auth && auth.user, 'messages_bulk_delete', { target_type: 'channel', target_id: channel.id, target_name: chName, details: { count: deletedMessages.length, via: `bot ${webhook.name}` } });
-  }
-
-  try {
-    await relocateUnreferencedUploads(
-      db,
-      collectUploadRelPaths(deletedMessages.map(message => message.content))
-    );
-  } catch (err) {
-    console.error('Bot bulk delete attachment cleanup error:', err);
-  }
-
-  if (io) {
-    for (const message of deletedMessages) {
-      io.to(`channel:${channel.code}`).emit('message-deleted', {
-        channelCode: channel.code,
-        messageId: message.id
-      });
-    }
-  }
-
-  return res.json({ success: true, deleted: deletedMessages.length });
-});
-
-// ── Bot: Play a soundboard sound in the webhook's channel ──
-app.post('/api/webhooks/:token/sounds', webhookLimiter, express.json({ limit: '16kb' }), (req, res) => {
-  const webhook = getWebhookByToken(req.params.token);
-  if (!webhook) return res.status(404).json({ error: 'Webhook not found or inactive' });
-
-  const soundName = typeof req.body.sound === 'string' ? req.body.sound.trim() : '';
-  if (!soundName) return res.status(400).json({ error: 'sound name required' });
-
-  // Verify the sound exists
-  const { getDb } = require('./src/database');
-  const builtin = BUILTIN_SOUNDS.find(s => s.name === soundName);
-  let soundUrl;
-  if (builtin) {
-    soundUrl = builtin.url;
-  } else {
-    const custom = getDb().prepare('SELECT filename FROM custom_sounds WHERE name = ?').get(soundName);
-    if (!custom) return res.status(404).json({ error: 'Sound not found' });
-    soundUrl = `/uploads/${custom.filename}`;
-  }
-
-  // Find the channel code and broadcast the sound event
-  const channel = getDb().prepare('SELECT code FROM channels WHERE id = ?').get(webhook.channel_id);
-  if (!channel) return res.status(404).json({ error: 'Channel not found' });
-
-  if (io) {
-    io.to(`channel:${channel.code}`).emit('play-sound', {
-      channelCode: channel.code,
-      soundUrl,
-      soundName,
-      botName: webhook.name
-    });
-  }
-
-  res.json({ success: true });
-});
 
 // ═══════════════════════════════════════════════════════════
 // MODERATION REST API
@@ -2666,14 +2122,17 @@ function requireModBot(req, res) {
 // no creator on record acts with no rank at all.
 // It also needs the creator to hold, today, the permission the route uses:
 // a bot keeps no power its maker has since lost.
-const BOT_MOD_DENIED = 'The person who made this bot no longer has this moderation permission';
-function botModAuth(webhook, permission, channelId = null) {
+// Works inside a transaction too, with that as `db`; on PostgreSQL it
+// answers with a promise.
+function botModAuth(webhook, permission, channelId = null, db = require('./src/database').getDb()) {
   if (!webhook || !webhook.created_by || !permission) return null;
-  const { getDb } = require('./src/database');
-  const creator = getDb().prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(webhook.created_by);
-  if (!creator) return null;
-  if (!creator.is_admin && !(socketRuntime && socketRuntime.userHasPermission(creator.id, permission, channelId))) return null;
-  return { user: { id: creator.id, username: creator.username, displayName: creator.display_name || creator.username }, isAdmin: !!creator.is_admin, bot: webhook };
+  const permissions = db.kind === 'postgres' ? require('./src/socketHandlers/asyncPermissions')(db) : socketRuntime;
+  return uploadRecords.run(db, (function* () {
+    const creator = yield db.prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(webhook.created_by);
+    if (!creator) return null;
+    if (!creator.is_admin && !(permissions && (yield permissions.userHasPermission(creator.id, permission, channelId)))) return null;
+    return { user: { id: creator.id, username: creator.username, displayName: creator.display_name || creator.username }, isAdmin: !!creator.is_admin, bot: webhook };
+  })());
 }
 function httpModAudit(auth, action, targetId, targetName, details) {
   try {
@@ -3092,12 +2551,22 @@ try {
   console.warn(`[security] Could not load the saved Referrer-Policy, using ${DEFAULT_REFERRER_POLICY}:`, err.message);
 }
 
+// How far a video's cleaning has got, for the uploader's progress bar.
+privacyPass.setProgressEmitter((req, percent) => {
+  const uploadId = String(req.headers['x-upload-id'] || '').slice(0, 64);
+  const user = uploadId && (req.postgresUser || verifyToken(req.headers.authorization?.split(' ')[1] || ''));
+  if (!user) return;
+  for (const [, s] of io.sockets.sockets) if (s.user?.id === user.id) s.emit('upload-processing', { uploadId, percent });
+});
+
+const onReferrerPolicyChange = (v) => { if (VALID_REFERRER_POLICIES.includes(v)) currentReferrerPolicy = v; };
 if (postgresPreview) {
   console.log('[db] PostgreSQL browser preview: signup, login, text chat, direct messages and status are enabled; unsupported actions and background integrations are disabled.');
+  privacyPass.startUploads();
   await _refreshIpBanCache();
   app.set('io', io);
   setFcmAdminEnabled(false);
-  socketRuntime = require('./src/socketHandlers/postgresPreview').setupPostgresPreview(io, db, { isIpBanned });
+  socketRuntime = require('./src/socketHandlers/postgresPreview').setupPostgresPreview(io, db, { isIpBanned, onReferrerPolicyChange });
   require('./src/httpAudit').setAuditSink(socketRuntime.logAudit);
 } else {
 // ── Admin password reset (one-time, from .env) ───────────
@@ -3151,13 +2620,6 @@ try {
 initFcm(DATA_DIR);
 // Clean photos and videos uploaded before the privacy pass existed.
 privacyPass.start(db);
-// How far a video's cleaning has got, for the uploader's progress bar.
-privacyPass.setProgressEmitter((req, percent) => {
-  const uploadId = String(req.headers['x-upload-id'] || '').slice(0, 64);
-  const user = uploadId && verifyToken(req.headers.authorization?.split(' ')[1] || '');
-  if (!user) return;
-  for (const [, s] of io.sockets.sockets) if (s.user?.id === user.id) s.emit('upload-processing', { uploadId, percent });
-});
 app.set('io', io);   // expose to auth routes (session invalidation on password change)
 botAudioManager = new BotAudioManager(io, BOT_AUDIO_DIR);
 socketRuntime = setupSocketHandlers(io, db, {
@@ -3171,7 +2633,7 @@ socketRuntime = setupSocketHandlers(io, db, {
   getUploadUsage,
   botAudioManager,
   // Keep the Referrer-Policy cache in sync when an admin changes it.
-  onReferrerPolicyChange: (v) => { if (VALID_REFERRER_POLICIES.includes(v)) currentReferrerPolicy = v; }
+  onReferrerPolicyChange,
 });
 activityRef.engine = socketRuntime.activity;
 automod.attachSweep(io);
@@ -3621,10 +3083,10 @@ ${row('Admin:', process.env.ADMIN_USERNAME || 'admin')}
 // Storage has to answer before anything is served. One that cannot be used
 // stops the server here instead of leaving it up with no media; the explicit
 // exit matters, because the rejection handler above keeps the process alive.
-(postgresPreview ? storage.ping() : storage.prepare(db)).then(() => {
-  if (!postgresPreview) seedStarterStickers();   // catches and logs its own errors
+storage.prepare(db).then(() => {
+  seedStarterStickers();   // catches and logs its own errors
   server.listen(PORT, HOST, onListening);
-  if (!postgresPreview) storage.keepIndexed(db);
+  storage.keepIndexed(db);
 }, (err) => {
   console.error(`\n❌ Haven could not start: ${err.message}`);
   logCrash('Storage unavailable (exiting)', err);

@@ -3,6 +3,7 @@
 const { generateChannelCode } = require('../auth');
 const automod = require('../automod');
 const mediaGroup = require('../mediaGroup');
+const { switchRefusal, sealedFiles } = require('../messageFiles');
 const { looksEncrypted, isGroupEnvelope, sizeCeiling, sizeRefusal } = require('../messageLimits');
 const { takeSilent } = require('../silentMessages');
 const { parseSlash } = require('../slashParse');
@@ -58,10 +59,10 @@ function refuseYoungAccount(socket, saved, effectiveLevel) {
 }
 
 function needsUnmigratedSend(data, content) {
-  return data.isImage === true || data.bundled === true || data.highlight === true || data.ephemeral === true
+  return data.highlight === true || data.ephemeral === true
     || data.burnSeconds > 0 || data.destructSeconds > 0 || Number.isInteger(data.quoteOf)
-    || data.ferryDiscordUserId || data.files?.length || data.mediaTags?.length || data.attachmentTags?.length
-    || content.startsWith('::') || /^=>\S/.test(content) || mediaGroup.hasMedia(content);
+    || data.ferryDiscordUserId || data.mediaTags?.length || data.attachmentTags?.length
+    || content.startsWith('::') || /^=>\S/.test(content);
 }
 
 function dmPayload(channel, target, isSelfDm) {
@@ -82,10 +83,14 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
     floodTimes.set(user.id, times);
   }
 
-  function checkSlowMode(user, channel, level) {
+  // A file sent along with a text message (`file`) comes as a message of its
+  // own. The text has had its turn, so within a minute of it the file passes
+  // without waiting or counting (#5342).
+  function checkSlowMode(user, channel, level, { file = false } = {}) {
     if (user.isAdmin || !(channel.slow_mode_interval > 0) || level >= 25) return;
     const key = String(user.id) + ':' + channel.id;
     const now = Date.now();
+    if (file && now - (slowTimes.get(key) || 0) < 60000) return;
     const remaining = Math.ceil(((slowTimes.get(key) || 0) + channel.slow_mode_interval * 1000 - now) / 1000);
     if (remaining > 0) throw new Error(`Slow mode: wait ${remaining}s before sending another message`);
     return key;
@@ -129,7 +134,6 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
         !await permissions.userHasPermission(user.id, 'read_only_override', channel.id)) {
       throw new Error('This channel is read-only');
     }
-    if (channel.text_enabled === 0) throw new Error('Text messages are disabled in this channel');
     return level;
   }
 
@@ -145,6 +149,8 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
       cleaned = stripRoleMentions(cleaned.replace(/(?<![\w@])@(everyone|here)\b/gi, '@\u200B$1'), roles.map(role => role.name));
     }
     await checkText(tx, cleaned, user, saved, { surface: 'message', effectiveLevel: level, markdown: true });
+    const why = switchRefusal(channel, cleaned, user);
+    if (why) throw new Error(why);
     return cleaned;
   }
 
@@ -275,9 +281,10 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
           FOR SHARE OF m
         `).get(data.replyTo, channel.id);
       }
-      const slowKey = checkSlowMode(user, channel, level);
+      const slowKey = checkSlowMode(user, channel, level, { file: data.bundled === true && mediaGroup.isMediaOnly(content) });
+      const e2eFiles = channel.is_dm && data.encrypted === true ? await runAsync(sealedFiles(tx, data.files, user.id)) : null;
       const row = await insertMessage(tx, {
-        channelId: channel.id, userId: user.id, content, replyTo: reply?.id ?? null,
+        channelId: channel.id, userId: user.id, content, replyTo: reply?.id ?? null, e2eFiles,
         silent: picked.silent ? 1 : 0, breakChain,
         topicTitle: topic?.title ?? null, topicTags: topic?.tags.length ? JSON.stringify(topic.tags) : null, topicNsfw: topic?.nsfw ? 1 : 0,
       });
@@ -345,4 +352,4 @@ function createPostgresPosting(io, db, readPositions, channelMembers) {
   };
 }
 
-module.exports = { createPostgresPosting, postingSettings, checkText };
+module.exports = { createPostgresPosting, postingSettings, textRefusal, checkText };

@@ -11,6 +11,7 @@ const path = require('path');
 const { UPLOADS_DIR } = require('../paths');
 const { LocalStorage } = require('./local');
 const { DELETED_PREFIX, isSafeUploadRelPath, isContainedRelPath } = require('./paths');
+const { sqlite } = require('../db/dialect');
 
 let driver = null;
 
@@ -39,6 +40,10 @@ function getStorage() {
   if (!driver) driver = fromEnv();
   return driver;
 }
+
+// The current UTC time for the index. PostgreSQL's CURRENT_TIMESTAMP would be
+// in the database's own time zone.
+const now = db => (db.sql || sqlite).now();
 
 // For tests: point the module at a driver of their own.
 function setStorage(d) { driver = d; }
@@ -69,11 +74,11 @@ function index(fn) {
 async function admit(rel, localPath, { contentType } = {}) {
   if (!isContainedRelPath(rel)) throw new Error(`unsafe upload path: ${rel}`);
   const { size } = await getStorage().put(rel, localPath, { contentType });
-  index(db => db.prepare(`INSERT INTO media_objects (rel_path, bytes, content_type, state)
+  await index(db => db.prepare(`INSERT INTO media_objects (rel_path, bytes, content_type, state)
                           VALUES (?, ?, ?, 'live')
                           ON CONFLICT(rel_path) DO UPDATE SET bytes = excluded.bytes,
                             content_type = excluded.content_type, state = 'live',
-                            created_at = CURRENT_TIMESTAMP, deleted_at = NULL`)
+                            created_at = ${now(db)}, deleted_at = NULL`)
     .run(rel, size, contentType || null));
   return { size };
 }
@@ -102,7 +107,7 @@ async function softDelete(rel) {
   if (!isContainedRelPath(rel) || rel.startsWith(DELETED_PREFIX)) return false;
   try {
     const moved = await getStorage().softDelete(rel);
-    if (moved) await index(db => db.prepare("UPDATE media_objects SET state = 'deleted', deleted_at = CURRENT_TIMESTAMP WHERE rel_path = ?").run(rel));
+    if (moved) await index(db => db.prepare(`UPDATE media_objects SET state = 'deleted', deleted_at = ${now(db)} WHERE rel_path = ?`).run(rel));
     return moved;
   } catch (err) {
     // Anything here leaves the file live after its message was deleted, so say so.
@@ -116,7 +121,7 @@ async function remove(rel) {
   if (!isContainedRelPath(rel)) return;
   try {
     await getStorage().remove(rel);
-    index(db => db.prepare("DELETE FROM media_objects WHERE rel_path = ? AND state = 'live'").run(rel));
+    await index(db => db.prepare("DELETE FROM media_objects WHERE rel_path = ? AND state = 'live'").run(rel));
   } catch (err) {
     console.warn(`[uploads] Could not remove ${rel}:`, err.message);
   }
@@ -148,7 +153,7 @@ async function prepare(db) {
   }
   // A restored backup put its files back on disk (src/routes/backup.js); on a
   // bucket they go on to it now. The flag stays until every file made it.
-  const restored = db.prepare("SELECT 1 FROM server_settings WHERE key = 'media_restore_pending'").get();
+  const restored = await db.prepare("SELECT 1 FROM server_settings WHERE key = 'media_restore_pending'").get();
   if (restored) {
     let sent = true;
     if (s.kind === 's3') {
@@ -157,7 +162,7 @@ async function prepare(db) {
       sent = !r.failed;
       console.log(`[storage] Restored files: ${r.sent} copied to the bucket, ${r.files - r.sent} already there${r.failed ? `, ${r.failed} failed and stay on disk; the next start tries again` : ''}`);
     }
-    if (sent) db.prepare("DELETE FROM server_settings WHERE key = 'media_restore_pending'").run();
+    if (sent) await db.prepare("DELETE FROM server_settings WHERE key = 'media_restore_pending'").run();
   }
   if (s.kind === 's3') {
     console.log(`[storage] Media is kept in the ${s.describe()}`);
@@ -174,11 +179,11 @@ async function prepare(db) {
 }
 
 async function buildIndex(db, s = getStorage()) {
-  if (db.prepare("SELECT 1 FROM server_settings WHERE key = 'media_index_built'").get()) return;
+  if (await db.prepare("SELECT 1 FROM server_settings WHERE key = 'media_index_built'").get()) return;
   console.log('[storage] Listing existing uploads (one time)…');
   const { reconcile } = require('./reconcile');
   const r = await reconcile(db, s);
-  db.prepare("INSERT OR REPLACE INTO server_settings (key, value) VALUES ('media_index_built', '1')").run();
+  await db.prepare("INSERT INTO server_settings (key, value) VALUES ('media_index_built', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
   console.log(`[storage] Indexed ${r.objects} existing upload(s)`);
 }
 
@@ -215,7 +220,7 @@ function noteHeld(rel) {
 }
 function noteBack(rel, bytes, state = 'live') {
   index(db => db.prepare(`INSERT INTO media_objects (rel_path, bytes, state, deleted_at)
-                          VALUES (?, ?, ?, CASE WHEN ? = 'deleted' THEN CURRENT_TIMESTAMP END)
+                          VALUES (?, ?, ?, CASE WHEN ? = 'deleted' THEN ${now(db)} END)
                           ON CONFLICT(rel_path) DO UPDATE SET bytes = excluded.bytes, state = excluded.state`)
     .run(rel, bytes, state, state));
 }

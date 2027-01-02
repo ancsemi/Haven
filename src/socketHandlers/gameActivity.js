@@ -4,11 +4,12 @@
 // the Flash games, .io Games). The client says which game is open; the name
 // shown comes from the server's list, so nobody can put arbitrary text there.
 
-module.exports = function register(socket, ctx) {
+module.exports = function register(socket, ctx, on = socket.on.bind(socket)) {
   const activity = () => ctx.state && ctx.state.activity;
 
-  socket.on('set-game-activity', (data) => {
-    if (!socket.user || !activity()) return;
+  on('set-game-activity', (data) => {
+    // PostgreSQL queues events, so the tab may have closed meanwhile.
+    if (!socket.user || !activity() || socket.connected === false) return;
     const game = data && typeof data.game === 'string' ? data.game : '';
     if (!game) {
       socket.havenGame = null;

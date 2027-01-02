@@ -2,159 +2,41 @@
 
 const path = require('path');
 const fs   = require('fs');
-const { isValidUploadPath, normalizeDisplayName, cleanHexColor, cleanProfileTheme } = require('./helpers');
 const { generateConnectToken } = require('../auth');
 const { setEnvValue, clearEnvValue, isWritableKey } = require('../envStore');
 const { saveFcmToken } = require('../fcm');
 const { claimPushDevice } = require('../pushDevices');
-const { nameRefusal } = require('../blockedNames');
-const profile = require('../db/userProfiles');
-const { parseStatus, updateStatus } = require('./profileStatus');
 const registerProfiles = require('./profiles');
+const registerMemberRename = require('./memberRename');
+const refreshAccount = require('./memberLists');
 const registerPreferences = require('./preferences');
 const registerEncryptionKeys = require('./encryptionKeys');
 
 const PUSH_SCOPES = ['all', 'mentions'];
 
 module.exports = function register(socket, ctx) {
-  const { io, db, state, userHasPermission, getUserEffectiveLevel,
-          emitOnlineUsers, emitDmPresence, broadcastVoiceUsers, generateToken,
-          touchVoiceActivity, enforceAutomod, DATA_DIR, logAudit } = ctx;
-  const { channelUsers, voiceUsers } = state;
-  const asyncDb = db.async || db;
+  const { db, emitOnlineUsers, generateToken, enforceAutomod, DATA_DIR, logAudit } = ctx;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
 
-  function savedPicture(column) {
-    const url = db.prepare('SELECT avatar, border FROM users WHERE id = ?').get(socket.user.id)?.[column];
-    return isValidUploadPath(url) ? url : null;
-  }
-
-  registerProfiles(socket, {
+  const shared = {
     ...ctx,
     // text() answers what to do about a refusal; enforceAutomod tells them.
     postingChecks: () => ({ text: (_tx, _permissions, text, opts) => (enforceAutomod(text, opts) ? () => { /* already told */ } : null) }),
     members: {
       sessionToken: generateToken,
-      // Update this member in every list they are in.
-      refresh(_socket, entry, { dms = false, voice = false } = {}) {
-        const { id } = socket.user;
-        for (const [code, users] of channelUsers) {
-          if (!users.has(id)) continue;
-          Object.assign(users.get(id), entry);
-          emitOnlineUsers(code);
-        }
-        if (voice) {
-          for (const [code, users] of voiceUsers) {
-            if (!users.has(id)) continue;
-            Object.assign(users.get(id), entry);
-            broadcastVoiceUsers(code);
-          }
-        }
-        if (dms && emitDmPresence) emitDmPresence(id);
-      },
+      refresh: (_socket, entry, options) => refreshAccount(ctx, socket.user.id, entry, options),
+      refreshAccount: (userId, entry, options) => refreshAccount(ctx, userId, entry, options),
       announceRename(_socket, names) {
         const channelCode = socket.currentChannel;
         if (channelCode) socket.to(`channel:${channelCode}`).emit('user-renamed', { channelCode, ...names });
       },
     },
-  });
+  };
+  registerProfiles(socket, shared);
+  registerMemberRename(socket, shared);
   registerPreferences(socket, ctx);
   registerEncryptionKeys(socket, ctx);
 
-  // ── Avatar ──────────────────────────────────────────────
-  socket.on('set-avatar', (data) => {
-    if (!data || typeof data !== 'object') return;
-    // The upload saved it already; what was saved is what goes out.
-    const url = savedPicture('avatar');
-    socket.user.avatar = url;
-    console.log(`[Avatar] ${socket.user.username} broadcast avatar: ${url || '(removed)'}`);
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).avatar = url || null;
-        emitOnlineUsers(code);
-      }
-    }
-  });
-
-  // Border is a pfp overlay saved like the avatar; broadcast so live views
-  // can pick it up without a reconnect.
-  socket.on('set-border', (data) => {
-    if (!data || typeof data !== 'object') return;
-    // The upload saved it already; what was saved is what goes out.
-    const url = savedPicture('border');
-    socket.user.border = url;
-    console.log(`[Border] ${socket.user.username} broadcast border: ${url || '(removed)'}`);
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).border = url || null;
-        emitOnlineUsers(code);
-      }
-    }
-  });
-
-  // ── Status ──────────────────────────────────────────────
-  socket.on('set-status', (data) => {
-    const next = parseStatus(data);
-    if (!next) return;
-    const { status, statusText } = next;
-
-    // A status line is displayed next to the name in every member list, so a
-    // link parked there is as good as posting it in every channel at once.
-    if (statusText && enforceAutomod(statusText, { surface: 'profile' })) return;
-
-    try {
-      updateStatus(db, socket.user.id, next);
-    } catch (err) {
-      console.error('Set status error:', err);
-      return;
-    }
-
-    socket.user.status = status;
-    socket.user.statusText = statusText;
-
-    for (const [code, users] of channelUsers) {
-      if (users.has(socket.user.id)) {
-        users.get(socket.user.id).status = status;
-        users.get(socket.user.id).statusText = statusText;
-        emitOnlineUsers(code);
-      }
-    }
-    // DM partners see the new status too, with the DM not on screen (#5574).
-    if (emitDmPresence) emitDmPresence(socket.user.id);
-
-    socket.emit('status-updated', { status, statusText });
-  });
-
-  // Banner color: an exact #rrggbb, or null to go back to the avatar's
-  // color. Anything else is refused rather than quietly reset.
-  socket.on('set-banner-color', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const color = data.color === null ? null : cleanHexColor(data.color);
-    if (data.color !== null && !color) return socket.emit('error-msg', 'Invalid banner color');
-    try {
-      await profile.setBannerColor(asyncDb, socket.user.id, color);
-      socket.user.bannerColor = color;
-      socket.emit('banner-color-updated', { color });
-    } catch (err) {
-      console.error('Set banner color error:', err);
-    }
-  });
-
-  // Profile theme: two exact #rrggbb colors, top and bottom, or both null to
-  // turn it off. Anything else is refused.
-  socket.on('set-profile-theme', async (data) => {
-    if (!data || typeof data !== 'object') return;
-    const off = data.top === null && data.bottom === null;
-    const theme = off ? null : cleanProfileTheme(data.top, data.bottom);
-    if (!off && !theme) return socket.emit('error-msg', 'Invalid profile theme');
-    try {
-      await profile.setProfileTheme(asyncDb, socket.user.id, theme);
-      socket.user.profileTheme = theme;
-      socket.emit('profile-theme-updated', { theme });
-    } catch (err) {
-      console.error('Set profile theme error:', err);
-    }
-  });
   // ── Push Notifications ──────────────────────────────────
   socket.on('push-subscribe', async (data) => {
     if (!data || typeof data !== 'object') return;
@@ -482,8 +364,10 @@ module.exports = function register(socket, ctx) {
     if (!data || !data.email || typeof data.email !== 'string') {
       return callback({ ok: false, error: 'Invalid email.' });
     }
-    const email = data.email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+    // Length first, and labels that cannot overlap: on a long address the
+    // pattern used to hold up the whole server.
+    const email = data.email.length <= 300 ? data.email.trim().toLowerCase() : '';
+    if (!email || email.length > 200 || !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(email)) {
       return callback({ ok: false, error: 'Invalid email address.' });
     }
 
@@ -520,140 +404,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.error('Beta signup error:', err);
       callback({ ok: false, error: 'Server error. Try again later.' });
-    }
-  });
-
-  // ── Global display name (Manage Display Names permission) ──
-  // Lets a moderator change another member's real display name (the one
-  // everyone sees), reusing the same validation and broadcast path as a
-  // self-rename. A blank displayName resets the target back to their username.
-  socket.on('rename-user-global', (data) => {
-    if (!data || typeof data !== 'object') return;
-    if (!socket.user.isAdmin && !userHasPermission(socket.user.id, 'manage_display_names')) {
-      return socket.emit('error-msg', 'You do not have permission to manage display names');
-    }
-    const targetId = parseInt(data.targetId, 10);
-    if (!Number.isFinite(targetId) || targetId <= 0) return;
-
-    const target = db.prepare('SELECT id, username, display_name, is_admin FROM users WHERE id = ?').get(targetId);
-    if (!target) return socket.emit('error-msg', 'User not found');
-
-    // (#5482) Renaming someone is a moderation action, so it respects rank the
-    // same way kick, ban and mute do. Without this, anyone holding the
-    // permission could rename the server owner.
-    if (!socket.user.isAdmin) {
-      if (target.is_admin) {
-        return socket.emit('error-msg', 'You cannot change an admin\'s display name');
-      }
-      const myLevel = getUserEffectiveLevel(socket.user.id);
-      const targetLevel = getUserEffectiveLevel(targetId);
-      if (targetLevel >= myLevel) {
-        return socket.emit('error-msg', 'You cannot change the display name of someone at or above your level');
-      }
-    }
-
-    // Blank still means "reset to the login username", so only a non-empty
-    // value goes through validation.
-    const submitted = typeof data.displayName === 'string' ? data.displayName.trim() : '';
-    let raw = '';
-    if (submitted) {
-      const checked = normalizeDisplayName(submitted);
-      if (checked.error) return socket.emit('error-msg', checked.error);
-      raw = checked.value;
-    }
-    const oldName = target.display_name || target.username;
-
-    let newName, newDisplayCol;
-    if (raw) {
-      // (#5482) Same automod pass a self-rename gets. The deny-list is what
-      // reserves impersonation-prone names like "Admin" / "Moderator", and
-      // holding this permission is no reason to be able to hand one out.
-      if (enforceAutomod(raw, { surface: 'profile' })) return;
-      if (!socket.user.isAdmin) {
-        const blocked = nameRefusal(db, raw);
-        if (blocked) return socket.emit('error-msg', blocked);
-      }
-      try {
-        if (profile.conflictingDisplayName(db, targetId, raw)) {
-          return socket.emit('error-msg', 'That display name is already taken on this server');
-        }
-      } catch (err) {
-        console.error('Display name conflict check failed:', err);
-        return socket.emit('error-msg', 'Failed to update display name');
-      }
-      newName = raw;
-      newDisplayCol = raw;
-    } else {
-      // Reset back to the login username
-      newName = target.username;
-      newDisplayCol = null;
-    }
-
-    // (#5482) Lock while a moderator-set name is in force; a reset to the
-    // username hands control back. Admins are never locked (see rename-user),
-    // so this can't strand anyone.
-    const locked = raw ? 1 : 0;
-
-    try {
-      db.prepare('UPDATE users SET display_name = ?, display_name_locked = ? WHERE id = ?')
-        .run(newDisplayCol, locked, targetId);
-    } catch (err) {
-      console.error('Global rename error:', err);
-      return socket.emit('error-msg', 'Failed to update display name');
-    }
-
-    // Refresh presence maps silently: no user-renamed system message, since a
-    // moderator changing someone's name shouldn't announce itself in-channel.
-    for (const [code, users] of channelUsers) {
-      if (users.has(targetId)) {
-        users.get(targetId).username = newName;
-        emitOnlineUsers(code);
-      }
-    }
-    for (const [code, users] of voiceUsers) {
-      if (users.has(targetId)) {
-        users.get(targetId).username = newName;
-        broadcastVoiceUsers(code);
-      }
-    }
-
-    // Update the target's own connected sessions (token + UI) as if they renamed
-    for (const [, s] of io.sockets.sockets) {
-      if (s.user && s.user.id === targetId) {
-        s.user.displayName = newName;
-        const newToken = generateToken({ id: s.user.id, username: s.user.username, isAdmin: s.user.isAdmin, displayName: newName });
-        s.emit('renamed', {
-          token: newToken,
-          user: { id: s.user.id, username: s.user.username, isAdmin: s.user.isAdmin, displayName: newName },
-          oldName
-        });
-      }
-    }
-
-    // Notify DM partners so their sidebars update
-    try {
-      const dmPartners = db.prepare(`
-        SELECT DISTINCT cm2.user_id FROM channel_members cm1
-        JOIN channels c ON c.id = cm1.channel_id AND c.is_dm = 1
-        JOIN channel_members cm2 ON cm2.channel_id = c.id AND cm2.user_id != ?
-        WHERE cm1.user_id = ?
-      `).all(targetId, targetId);
-      for (const partner of dmPartners) {
-        for (const [, s] of io.sockets.sockets) {
-          if (s.user && s.user.id === partner.user_id) {
-            s.emit('dm-name-updated', { userId: targetId, newName });
-          }
-        }
-      }
-    } catch (err) {
-      console.error('DM name update broadcast error:', err);
-    }
-
-    console.log(`✏️  ${socket.user.username} set display name of ${target.username} to ${newName}`);
-    if (oldName !== newName) {
-      _audit({ actor: socket.user, action: 'user_rename',
-        target_type: 'user', target_id: targetId, target_name: newName,
-        details: { oldName, newName } });
     }
   });
 };

@@ -18,12 +18,12 @@
 @import url('/css/style-tags-uploads-search.css?v=4.29.79');
 @import url('/css/style-e2e-spoilers.css?v=4.26.17');
 @import url('/css/style-settings.css?v=4.34.7003');
-@import url('/css/style-mobile.css?v=4.33.7926');
+@import url('/css/style-mobile.css?v=4.35.7303');
 @import url('/css/style-streams-markdown.css?v=4.33.7924');
 @import url('/css/style-presence-connections.css?v=4.33.7912');
 @import url('/css/style-media-controls.css?v=4.29.63');
-@import url('/css/style-roles-layout-polls.css?v=4.34.7104');
-@import url('/css/style-admin-panels.css?v=4.34.7104');
+@import url('/css/style-roles-layout-polls.css?v=4.35.7303');
+@import url('/css/style-admin-panels.css?v=4.35.7200');
 @import url('/css/style-channel-types.css?v=4.27.42');
 @import url('/css/style-channel-manager.css?v=4.34.7002');
 @import url('/css/style-gallery-ferry-forums.css?v=4.33.7924');
@@ -36,6 +36,7 @@
 @import url('/css/style-emoji-chooser.css?v=4.27.54');
 @import url('/css/style-tooltips.css?v=4.27.51');
 @import url('/css/style-accessibility.css?v=4.33.7917');
+@import url('/css/style-browser-sign-in.css?v=4.35.7302');
 
 /* The rules themselves live in the files imported above, in this order. Later
    files win over earlier ones on equal specificity, as they did when this was

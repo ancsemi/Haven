@@ -150,6 +150,9 @@ module.exports = function register(socket, ctx) {
     const done = reply(cb);
     const a = bots.access(db, socket.user, botId(data), userHasPermission);
     if (!a) return done({ error: 'Bot not found' });
+    if (bots.tokenOpensTooMuch(db, socket.user, a.bot)) {
+      return done({ error: 'This bot is in a channel you cannot open, so only the admin or whoever made the bot can make a new token' });
+    }
     let token;
     try { token = issueBotToken(db, a.bot); } catch (err) {
       console.error('[bots] token failed:', err.message);

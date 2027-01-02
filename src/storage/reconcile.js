@@ -7,6 +7,7 @@
 // object is gone are dropped, and sizes and states are corrected.
 
 const { DELETED_PREFIX } = require('./paths');
+const { transactionSteps } = require('../db/transactionSteps');
 
 const SKIP_PREFIX = 'bot-audio/';   // temporary, never part of media storage
 const toSqlTime = (d) => new Date(d).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
@@ -28,34 +29,36 @@ async function reconcile(db, storage) {
     found.set(rel, { bytes: obj.size, state: deleted ? 'deleted' : 'live', at: obj.lastModified });
   }
 
-  const rows = new Map(db.prepare('SELECT rel_path, bytes, state, created_at, deleted_at FROM media_objects').all().map(r => [r.rel_path, r]));
   const touchedSince = (row) => (row.created_at && row.created_at >= startedAt) || (row.deleted_at && row.deleted_at >= startedAt);
-  const insert = db.prepare(`INSERT INTO media_objects (rel_path, bytes, state, created_at, deleted_at)
-                             VALUES (?, ?, ?, ?, ?)`);
-  const fix = db.prepare(`UPDATE media_objects SET bytes = ?, state = ?,
-                            deleted_at = CASE WHEN ? = 'deleted' THEN COALESCE(deleted_at, ?) ELSE NULL END
-                          WHERE rel_path = ?`);
-  const drop = db.prepare('DELETE FROM media_objects WHERE rel_path = ?');
   const summary = { added: 0, fixed: 0, dropped: 0, objects: found.size };
 
-  db.transaction(() => {
+  await transactionSteps(db, function* (db) {
+    // On PostgreSQL, uploads wait with their index rows until this is done.
+    if (db.kind === 'postgres') yield db.exec('LOCK TABLE media_objects IN SHARE ROW EXCLUSIVE MODE');
+    const rows = new Map((yield db.prepare('SELECT rel_path, bytes, state, created_at, deleted_at FROM media_objects').all()).map(r => [r.rel_path, r]));
+    const insert = db.prepare(`INSERT INTO media_objects (rel_path, bytes, state, created_at, deleted_at)
+                               VALUES (?, ?, ?, ?, ?)`);
+    const fix = db.prepare(`UPDATE media_objects SET bytes = ?, state = ?,
+                              deleted_at = CASE WHEN ? = 'deleted' THEN COALESCE(deleted_at, ?) ELSE NULL END
+                            WHERE rel_path = ?`);
+    const drop = db.prepare('DELETE FROM media_objects WHERE rel_path = ?');
     for (const [rel, obj] of found) {
       const row = rows.get(rel);
       const at = toSqlTime(obj.at);
       if (!row) {
-        insert.run(rel, obj.bytes, obj.state, at, obj.state === 'deleted' ? at : null);
+        yield insert.run(rel, obj.bytes, obj.state, at, obj.state === 'deleted' ? at : null);
         summary.added++;
       } else if (touchedSince(row)) {
         continue;
       } else if (row.bytes !== obj.bytes || row.state !== obj.state) {
-        fix.run(obj.bytes, obj.state, obj.state, at, rel);
+        yield fix.run(obj.bytes, obj.state, obj.state, at, rel);
         summary.fixed++;
       }
     }
     for (const [rel, row] of rows) {
-      if (!found.has(rel) && !touchedSince(row)) { drop.run(rel); summary.dropped++; }
+      if (!found.has(rel) && !touchedSince(row)) { yield drop.run(rel); summary.dropped++; }
     }
-  })();
+  });
   return summary;
 }
 

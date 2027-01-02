@@ -25,6 +25,7 @@
 
 const crypto = require('crypto');
 const { sanitizeText } = require('./socketHandlers/helpers');
+const { run } = require('./db/transactionSteps');
 const { cleanWebhookAvatarUrl } = require('./webhookFields');
 const checks = require('../public/js/bot-parts.js')({ sanitizeText, pictureUrl: cleanWebhookAvatarUrl });
 
@@ -38,15 +39,15 @@ function ensureTable(db) {
   `);
 }
 
+// record, lookup and get answer at once on SQLite, with a promise on
+// PostgreSQL.
+
 // Saves the parts for a message; with neither, the row goes.
 function record(db, messageId, { embeds, components }) {
   const e = embeds && embeds.length ? JSON.stringify(embeds) : null;
   const c = components && components.length ? JSON.stringify(components) : null;
-  if (!e && !c) {
-    db.prepare('DELETE FROM message_bot_parts WHERE message_id = ?').run(messageId);
-    return;
-  }
-  db.prepare(`
+  if (!e && !c) return db.prepare('DELETE FROM message_bot_parts WHERE message_id = ?').run(messageId);
+  return db.prepare(`
     INSERT INTO message_bot_parts (message_id, embeds, components) VALUES (?, ?, ?)
     ON CONFLICT(message_id) DO UPDATE SET embeds = excluded.embeds, components = excluded.components
   `).run(messageId, e, c);
@@ -64,14 +65,18 @@ function lookup(db, messageIds) {
   const out = new Map();
   if (!messageIds || !messageIds.length) return out;
   const ph = messageIds.map(() => '?').join(',');
-  db.prepare(`SELECT message_id, embeds, components FROM message_bot_parts WHERE message_id IN (${ph})`)
-    .all(...messageIds).forEach(r => out.set(r.message_id, parse(r)));
-  return out;
+  return run(db, (function* () {
+    const rows = yield db.prepare(`SELECT message_id, embeds, components FROM message_bot_parts WHERE message_id IN (${ph})`).all(...messageIds);
+    for (const row of rows) out.set(row.message_id, parse(row));
+    return out;
+  })());
 }
 
 function get(db, messageId) {
-  const row = db.prepare('SELECT embeds, components FROM message_bot_parts WHERE message_id = ?').get(messageId);
-  return row ? parse(row) : {};
+  return run(db, (function* () {
+    const row = yield db.prepare('SELECT embeds, components FROM message_bot_parts WHERE message_id = ?').get(messageId);
+    return row ? parse(row) : {};
+  })());
 }
 
 // An ephemeral message is shown to one person and never stored, so it is

@@ -1609,6 +1609,14 @@ has:
 Backups stream to and from disk rather than being held in memory, so a large
 uploads folder will not run the server out of RAM.
 
+On a server that uses PostgreSQL (still a preview), the ZIP holds a `postgres/`
+folder with one file per table instead of `haven.db`. It can be restored on
+another PostgreSQL server, but not on one that uses SQLite, or the other way
+round. The database from before a restore is kept as
+`haven-postgres.pre-restore.zip`; that copy still has everyone's two-factor
+secrets in it, so keep it private. Scheduled auto-backups do not run there yet:
+use `pg_dump` on a schedule instead, and copy the `uploads/` folder along with it.
+
 ### Exporting your data
 
 Use this when you need a copy of what your server holds, for your own records or to answer a member who asks what is stored about them.
@@ -1622,6 +1630,7 @@ What is inside the ZIP:
 - `manifest.json`: the Haven version, when the export was made, and what it includes
 - `structure.json` (when you tick Channels & roles, Users or Server settings): those lists as plain JSON, readable in any text editor. Password hashes, two-factor secrets, recovery codes and email addresses are left out
 - `haven.db` (when you tick Messages): a copy of the whole database. It is a SQLite file, so any SQLite viewer opens it. Messages are in its `messages` table with the channel, the sender's user id and the time; the user ids match the `users` list in `structure.json`. Two-factor secrets are removed from the copy, but it still holds every account's email and password hash, so keep the file somewhere safe and do not hand the whole thing to anyone
+- `postgres/` (instead of `haven.db`, on a server that uses PostgreSQL): the same data as text, one file per table with one JSON object per line. Treat it as carefully as `haven.db`
 - `uploads/` (when you tick Uploaded files): every uploaded picture and file
 
 Direct messages are left out unless you tick them, and even then they are normally end-to-end encrypted: only the people holding the original keys can read those.

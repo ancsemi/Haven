@@ -366,10 +366,15 @@ _formatContent(str, opts) {
   // Use placeholders to prevent @mention regex from matching inside URLs
   const autoLinks = [];
   html = html.replace(
-    /\bhttps?:\/\/[a-zA-Z0-9\-._~:/?#\[\]@!$&()*+,;=%]+/g,
-    (url) => {
+    // Ends before an escaped " < or >, and before a ' that closes the address.
+    /\bhttps?:\/\/(?:(?!&(?:quot|lt|gt);|&#39;(?![a-zA-Z0-9]))[a-zA-Z0-9\-._~:/?#\[\]@!$&()*+,;=%])+/g,
+    (match, offset, all) => {
+      // Punctuation is cut off only at a space, a quote or the end of the
+      // text: before any other character the address may still go on.
+      const atEnd = /^[ \t\n&]?$/.test(all.charAt(offset + match.length));
+      const url = atEnd ? this._trimLinkEnd(match) : match;
       const safeUrl = this._rawHttpUrl(url);
-      if (!safeUrl) return url;
+      if (!safeUrl) return match;
       const idx = autoLinks.length;
       if (this._isRemoteImageUrl(safeUrl)) {
         autoLinks.push((this._isImageHidden && this._isImageHidden(safeUrl))
@@ -378,7 +383,7 @@ _formatContent(str, opts) {
       } else {
         autoLinks.push(`<a href="${this._escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" title="${this._escapeHtml(safeUrl)}">${this._escapeHtml(this._shortLinkLabel(safeUrl))}</a>`);
       }
-      return ph('AUTOLINK', idx);
+      return ph('AUTOLINK', idx) + match.slice(url.length);
     }
   );
 

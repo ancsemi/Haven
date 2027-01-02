@@ -1,6 +1,9 @@
 // ── Permission system helpers (factory, closes over db) ──
 const roleGate = require('../roleGate');
+const { transactionSteps } = require('../db/transactionSteps');
 const nameColor = require('../nameColor');
+const { memberRoles } = require('../db/memberRoles');
+const { runSync } = require('../db/transactionSteps');
 const { parseRoleGate } = roleGate;
 
 // A failed read of the per-user overrides (user_role_perms) means an explicit
@@ -216,50 +219,7 @@ module.exports = function createPermissions(db) {
   // { id, name, level, color, icon, scope, channel_id }. Used for multi-role
   // display so the member tooltip / chat hover can list all roles a user holds.
   function getUserAllRoles(userId, channelId = null) {
-    // Dedupe by role.id for display purposes: if a user holds the same
-    // role in multiple channels (or both server-wide and a channel), we
-    // surface it once with the highest effective level. Channel scope is
-    // not meaningful in chat/tooltip/profile-card surfaces; permission
-    // checks use getUserEffectiveLevel/getUserPermissions, which correctly
-    // walk every assignment row independently. (Without this dedupe,
-    // hover cards rendered "Channel Mod Channel Mod" for users who held
-    // the same role in two channels; issue raised on experimental/multi-role.)
-    const byId = new Map();
-    const consider = (r) => {
-      const existing = byId.get(r.id);
-      if (!existing || (r.level || 0) > (existing.level || 0)) byId.set(r.id, r);
-    };
-
-    const serverRows = db.prepare(`
-      SELECT r.id, r.name, COALESCE(ur.custom_level, r.level) as level,
-             r.color, r.color2, r.color_shimmer, r.icon, r.transparent, r.scope, ur.channel_id
-      FROM roles r JOIN user_roles ur ON r.id = ur.role_id
-      WHERE ur.user_id = ? AND ur.channel_id IS NULL
-    `).all(userId);
-    serverRows.forEach(consider);
-
-    if (channelId) {
-      const chain = getChannelRoleChain(channelId);
-      if (chain.length > 0) {
-        const placeholders = chain.map(() => '?').join(',');
-        const chRows = db.prepare(`
-          SELECT r.id, r.name, COALESCE(ur.custom_level, r.level) as level,
-                 r.color, r.color2, r.color_shimmer, r.icon, r.transparent, r.scope, ur.channel_id
-          FROM roles r JOIN user_roles ur ON r.id = ur.role_id
-          WHERE ur.user_id = ? AND ur.channel_id IN (${placeholders})
-        `).all(userId, ...chain);
-        chRows.forEach(consider);
-      }
-    }
-
-    const out = Array.from(byId.values());
-    // These rows ride on every member list entry, so a role without a
-    // gradient leaves the gradient fields out instead of sending empty ones.
-    for (const r of out) {
-      if (!r.color2) { delete r.color2; delete r.color_shimmer; }
-    }
-    out.sort((a, b) => (b.level || 0) - (a.level || 0));
-    return out;
+    return runSync(memberRoles(db, userId, channelId ? getChannelRoleChain(channelId) : []));
   }
 
   // ── Role gate ───────────────────────────────────────────
@@ -268,41 +228,10 @@ module.exports = function createPermissions(db) {
     return roleGate.roleGateAllows(db, userId, channel);
   }
 
-  // ── Required roles are membership (#5649) ───────────────
-  // Whoever passes a channel's gate is a member of it; a row the gate added
-  // goes away when they stop passing. Rows added by hand are left alone (the
-  // gate still hides the channel from them while they lack the roles).
-  // Returns the rows that changed, so the socket layer can move people in
-  // and out of the rooms. Pass channelId or userId to narrow it.
-  // Guests get only the channels the admin opened to them, and a banned
-  // account is put in nothing.
-  const GATE_USERS = 'SELECT id, is_admin, is_guest, EXISTS (SELECT 1 FROM bans b WHERE b.user_id = users.id) AS banned FROM users';
-  function syncRoleGateMemberships({ channelId = null, userId = null } = {}) {
-    const chans = channelId
-      ? db.prepare('SELECT id, code, role_gate FROM channels WHERE id = ? AND is_dm = 0').all(channelId)
-      : db.prepare('SELECT id, code, role_gate FROM channels WHERE role_gate IS NOT NULL AND is_dm = 0').all();
-    if (!chans.length) return [];
-    const users = userId
-      ? db.prepare(`${GATE_USERS} WHERE id = ?`).all(userId)
-      : db.prepare(GATE_USERS).all();
-    const ins = db.prepare('INSERT OR IGNORE INTO channel_members (channel_id, user_id, via_role_gate) VALUES (?, ?, 1)');
-    const del = db.prepare('DELETE FROM channel_members WHERE channel_id = ? AND user_id = ? AND via_role_gate = 1');
-    const changes = [];
-    const run = db.transaction(() => {
-      for (const ch of chans) {
-        const gate = parseRoleGate(ch.role_gate);
-        for (const u of users) {
-          if (u.is_admin) continue;
-          if (gate && !u.is_guest && !u.banned && roleGateAllows(u.id, ch)) {
-            if (ins.run(ch.id, u.id).changes) changes.push({ userId: u.id, channelId: ch.id, code: ch.code, joined: true });
-          } else if (del.run(ch.id, u.id).changes) {
-            changes.push({ userId: u.id, channelId: ch.id, code: ch.code, joined: false });
-          }
-        }
-      }
-    });
-    run();
-    return changes;
+  // Whoever passes a channel's gate is a member of it (src/roleGate.js).
+  // Returns the rows that changed. Pass channelId or userId to narrow it.
+  function syncRoleGateMemberships(only) {
+    return transactionSteps(db, tx => roleGate.syncGateMemberships(tx, only));
   }
 
   // ── Per-role upload cap ─────────────────────────────────

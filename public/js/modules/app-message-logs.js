@@ -130,6 +130,9 @@ _setupMessageLogs() {
       </div>`;
   };
 
+  const deleteHtml = (entry) => (this.user?.isAdmin
+    ? `<button class="btn-xs message-log-delete" data-delete-entry="${entry.id}">${esc(t('message_logs.delete_btn'))}</button>` : '');
+
   const preserveHtml = (entry) => {
     if (entry.preserved) {
       return `<span class="message-log-preserved" title="${esc(t('message_logs.preserve_hint'))}">📌 ${esc(t('message_logs.preserved_by', { name: entry.preserved.by || '', time: time(entry.preserved.at) }))}</span>
@@ -155,7 +158,7 @@ _setupMessageLogs() {
             <div>${a.id != null || a.username ? person(a) : `<span class="audit-actor">${esc(a.display || a.webhook || '')}</span>`} <span class="audit-action">${esc(where)}</span></div>
             <div class="audit-meta">${esc(t('message_logs.sent', { time: time(entry.sentAt) }))} · #${entry.messageId}</div>
           </div>
-          <div class="message-log-actions">${preserveHtml(entry)}</div>
+          <div class="message-log-actions">${preserveHtml(entry)}${deleteHtml(entry)}</div>
         </div>
         ${status}${edited}${body}${editsHtml(entry)}${filesHtml(entry)}
       </div>`;
@@ -198,6 +201,16 @@ _setupMessageLogs() {
   listEl.addEventListener('click', async (e) => {
     const keep = e.target.closest('[data-preserve]');
     if (keep) return setPreserved(Number(keep.dataset.preserve), true);
+    const del = e.target.closest('[data-delete-entry]');
+    if (del) {
+      if (!await this._confirm(t('message_logs.delete_confirm'), { danger: true })) return;
+      this.socket.emit('delete-message-log-entry', { id: Number(del.dataset.deleteEntry) }, (resp) => {
+        if (!resp || resp.error) return this._showToast?.(resp?.error || t('message_logs.failed'), 'error');
+        this._showToast?.(t('message_logs.deleted_entry'), 'success');
+        load(false);
+      });
+      return;
+    }
     const drop = e.target.closest('[data-unpreserve]');
     if (drop && await this._confirm(t('message_logs.unpreserve_confirm'), { danger: true })) setPreserved(Number(drop.dataset.unpreserve), false);
   });

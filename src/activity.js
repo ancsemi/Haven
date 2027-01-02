@@ -43,6 +43,7 @@
  */
 
 const crypto = require('crypto');
+const { runSync, runAsync } = require('./db/transactionSteps');
 
 // ── Token encryption ──────────────────────────────────────
 // Key is derived from JWT_SECRET, so rotating that secret invalidates stored
@@ -183,10 +184,15 @@ function createActivity({ db, getOnlineUserIds, onChange, onConnectionsChanged }
   let lastfmCursor  = 0;
 
   // ── Preferences ─────────────────────────────────────────
-  function prefsFor(userId) {
+  // Read as steps: the answers others see (sharingEnabled, getPublicActivity)
+  // are promises on PostgreSQL. The pollers run on SQLite only.
+  const read = db.kind === 'postgres' ? runAsync : runSync;
+  const prefsFor = userId => runSync(readPrefs(userId));
+
+  function* readPrefs(userId) {
     let rows = [];
     try {
-      rows = db.prepare(
+      rows = yield db.prepare(
         `SELECT key, value FROM user_preferences
          WHERE user_id = ? AND key IN ('share_activity','share_game_activity','share_music_activity')`
       ).all(userId);
@@ -210,9 +216,11 @@ function createActivity({ db, getOnlineUserIds, onChange, onConnectionsChanged }
     };
   }
 
-  function isInvisible(userId) {
+  const isInvisible = userId => runSync(readInvisible(userId));
+
+  function* readInvisible(userId) {
     try {
-      const row = db.prepare('SELECT status FROM users WHERE id = ?').get(userId);
+      const row = yield db.prepare('SELECT status FROM users WHERE id = ?').get(userId);
       return !!row && row.status === 'invisible';
     } catch {
       // Unknown status: treat them as invisible, so someone who chose to hide
@@ -222,10 +230,9 @@ function createActivity({ db, getOnlineUserIds, onChange, onConnectionsChanged }
   }
 
   /** True if this user has opted into sharing anything at all right now. */
-  function sharingEnabled(userId) {
-    if (isInvisible(userId)) return false;
-    return prefsFor(userId).master;
-  }
+  const sharingEnabled = userId => read((function* () {
+    return !(yield* readInvisible(userId)) && (yield* readPrefs(userId)).master;
+  })());
 
   // ── Read side ───────────────────────────────────────────
   /**
@@ -235,10 +242,13 @@ function createActivity({ db, getOnlineUserIds, onChange, onConnectionsChanged }
    */
   function getPublicActivity(userId) {
     const entry = activity.get(userId);
-    if (!entry) return null;
-    if (isInvisible(userId)) return null;
+    return entry ? read(publicActivity(userId, entry)) : null;
+  }
 
-    const prefs = prefsFor(userId);
+  function* publicActivity(userId, entry) {
+    if (yield* readInvisible(userId)) return null;
+
+    const prefs = yield* readPrefs(userId);
     if (!prefs.master) return null;
 
     const playing   = prefs.games ? entry.playing   || null : null;
