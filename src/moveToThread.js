@@ -50,6 +50,8 @@
 
 const forumBlog = require('./forumBlog');
 const mediaGroup = require('./mediaGroup');
+const { runSync } = require('./db/transactionSteps');
+const { threadReadUpsert } = require('./db/readPositions');
 
 const MAX_SELECTED = 200;
 
@@ -63,20 +65,28 @@ function placeholders(n) {
 // the base included. Someone with replies still to read keeps their place, so
 // nothing they had not seen is marked read for them. Worked out before the
 // move, so only the thread's own replies are looked at.
-function caughtUpReaders(db, rootId, rootUserId) {
-  const people = new Map(db.prepare('SELECT user_id, last_read_reply_id FROM thread_reads WHERE thread_id = ?')
-    .all(rootId).map(r => [r.user_id, r.last_read_reply_id]));
+//
+// Everything below is steps (src/db/transactionSteps.js) that run inside the
+// caller's transaction on either backend; moveIntoThread is SQLite's, in a
+// transaction of its own.
+function* caughtUpReaders(db, rootId, rootUserId) {
+  const people = new Map((yield db.prepare('SELECT user_id, last_read_reply_id FROM thread_reads WHERE thread_id = ?')
+    .all(rootId)).map(r => [r.user_id, r.last_read_reply_id]));
   if (rootUserId != null && !people.has(rootUserId)) people.set(rootUserId, 0);
   const unseen = db.prepare(`SELECT 1 FROM messages WHERE thread_id = ? AND id > ?
     AND (user_id IS NULL OR user_id != ?) LIMIT 1`);
-  return [...people].filter(([userId, lastRead]) => !unseen.get(rootId, lastRead, userId)).map(([userId]) => userId);
+  const caughtUp = [];
+  for (const [userId, lastRead] of people) {
+    if (!(yield unseen.get(rootId, lastRead, userId))) caughtUp.push(userId);
+  }
+  return caughtUp;
 }
 
-function markCaughtUp(db, rootId, userIds) {
+function* markCaughtUp(db, rootId, userIds) {
   const upsert = db.prepare(`INSERT INTO thread_reads (user_id, thread_id, last_read_reply_id)
     VALUES (?, ?, COALESCE((SELECT MAX(id) FROM messages WHERE thread_id = ?), 0))
-    ON CONFLICT(user_id, thread_id) DO UPDATE SET last_read_reply_id = MAX(last_read_reply_id, excluded.last_read_reply_id)`);
-  for (const userId of userIds) upsert.run(userId, rootId, rootId);
+    ${threadReadUpsert(db)}`);
+  for (const userId of userIds) yield upsert.run(userId, rootId, rootId);
 }
 
 // Before a move into channel `channelId`: a reply banner on a moving message
@@ -86,7 +96,7 @@ function markCaughtUp(db, rootId, userIds) {
 // messages that move together stay.
 function dropStrayBanners(db, tops, channelId) {
   const tph = placeholders(tops.length);
-  db.prepare(`UPDATE messages SET reply_to = NULL
+  return db.prepare(`UPDATE messages SET reply_to = NULL
     WHERE (id IN (${tph}) OR thread_id IN (${tph})) AND reply_to IS NOT NULL
       AND EXISTS (SELECT 1 FROM messages r WHERE r.id = messages.reply_to AND r.channel_id != ?
         AND r.id NOT IN (${tph}) AND (r.thread_id IS NULL OR r.thread_id NOT IN (${tph})))`)
@@ -98,13 +108,13 @@ function dropStrayBanners(db, tops, channelId) {
 // rules for posting. Text needs text on; files alone may go where only
 // uploads are on; files need uploads on, unless the admin moves them.
 // Returns an error, or null.
-function landingRefusal(db, to, tops, isAdmin) {
+function* landingRefusal(db, to, tops, isAdmin) {
   if (to.text_enabled === 0 && to.media_enabled === 0) return 'Text messages are disabled in that channel';
   const textOff = to.text_enabled === 0;
   const mediaOff = to.media_enabled === 0 && !isAdmin;
   if (!textOff && !mediaOff) return null;
   const tph = placeholders(tops.length);
-  const rows = db.prepare(`SELECT content FROM messages WHERE id IN (${tph}) OR thread_id IN (${tph})`).all(...tops, ...tops);
+  const rows = yield db.prepare(`SELECT content FROM messages WHERE id IN (${tph}) OR thread_id IN (${tph})`).all(...tops, ...tops);
   for (const { content } of rows) {
     if (textOff && !mediaGroup.isMediaOnly(content)) return 'Some of these messages have text, and text messages are disabled in that channel';
     if (mediaOff && mediaGroup.hasMedia(content)) return 'Some of these messages have files, and media uploads are disabled in that channel';
@@ -113,16 +123,17 @@ function landingRefusal(db, to, tops, isAdmin) {
 }
 
 // Checks inside the transaction. Returns { error } or { root, tops }, where
-// tops are the selected top-level messages that actually move.
-function plan(db, { from, to, rootId, ids, isAdmin }) {
+// tops are the selected top-level messages that actually move. The base and
+// the selection are locked, so a second move or a delete waits for this one.
+function* plan(db, { from, to, rootId, ids, isAdmin }) {
   if (!from || !to) return { error: 'Channel not found' };
   if (from.is_dm || to.is_dm) return { error: 'Cannot move messages to or from DMs' };
-  const blog = forumBlog.blogOn(db, from.id) || forumBlog.blogOn(db, to.id);
+  const blog = (yield* forumBlog.blogMode(db, from.id)).on || (yield* forumBlog.blogMode(db, to.id)).on;
   if (blog && from.id !== to.id) return { error: 'Messages cannot be moved into or out of a blog forum' };
   if (ids.length === 0 || ids.length > MAX_SELECTED) return { error: `Select between 1 and ${MAX_SELECTED} messages` };
   if (ids.includes(rootId)) return { error: 'Pick a message that is not one of the selected ones' };
 
-  const root = db.prepare('SELECT id, channel_id, thread_id, user_id FROM messages WHERE id = ?').get(rootId);
+  const root = yield db.prepare('SELECT id, channel_id, thread_id, user_id FROM messages WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(rootId);
   if (!root) return { error: 'That message no longer exists' };
   if (root.channel_id !== to.id) return { error: 'That message is not in that channel any more' };
   if (root.thread_id) {
@@ -132,7 +143,8 @@ function plan(db, { from, to, rootId, ids, isAdmin }) {
   }
 
   const ph = placeholders(ids.length);
-  const rows = db.prepare(`SELECT id, thread_id, user_id, poll_data, persona_id, persona_username FROM messages WHERE id IN (${ph}) AND channel_id = ?`).all(...ids, from.id);
+  const rows = yield db.prepare(`SELECT id, thread_id, user_id, poll_data, persona_id, persona_username FROM messages
+    WHERE id IN (${ph}) AND channel_id = ? ORDER BY id${db.sql.lock('noKeyUpdate')}`).all(...ids, from.id);
   if (rows.length !== ids.length) return { error: 'Some messages were not found in that channel' };
   const selected = new Set(ids);
   const tops = [];
@@ -149,13 +161,13 @@ function plan(db, { from, to, rootId, ids, isAdmin }) {
   if (tops.some(r => r.persona_id || r.persona_username)) return { error: 'Messages sent as a persona cannot go into a thread' };
   const topIds = tops.map(r => r.id);
   const tph = placeholders(topIds.length);
-  if (db.prepare(`SELECT 1 FROM role_menus WHERE message_id IN (${tph}) LIMIT 1`).get(...topIds)) {
+  if (yield db.prepare(`SELECT 1 FROM role_menus WHERE message_id IN (${tph}) LIMIT 1`).get(...topIds)) {
     return { error: 'Role menus cannot go into a thread' };
   }
-  if (from.is_forum && db.prepare(`SELECT 1 FROM ferry_forum_threads WHERE topic_message_id IN (${tph}) LIMIT 1`).get(...topIds)) {
+  if (from.is_forum && (yield db.prepare(`SELECT 1 FROM ferry_forum_threads WHERE topic_message_id IN (${tph}) LIMIT 1`).get(...topIds))) {
     return { error: 'A topic linked to a Discord post cannot be moved into a thread' };
   }
-  const landing = from.id !== to.id && landingRefusal(db, to, topIds, isAdmin);
+  const landing = from.id !== to.id && (yield* landingRefusal(db, to, topIds, isAdmin));
   if (landing) return { error: landing };
   return { root, tops: topIds };
 }
@@ -166,36 +178,36 @@ function plan(db, { from, to, rootId, ids, isAdmin }) {
 //   selected      the selected top-level ids, which leave the channel feed
 //   moved         every id now in the thread because of this move
 //   absorbedRoots selected messages whose own replies came along
-function moveIntoThread(db, { from, to, rootId, messageIds, isAdmin = false }) {
+function* moveIntoThreadSteps(db, { from, to, rootId, messageIds, isAdmin = false }) {
   const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(id => Number.isInteger(id) && id > 0))];
   if (!Number.isInteger(rootId) || rootId <= 0) return { error: 'Invalid message' };
+  const p = yield* plan(db, { from, to, rootId, ids, isAdmin });
+  if (p.error) return p;
+  const tops = p.tops;
+  const tph = placeholders(tops.length);
+  const caughtUp = yield* caughtUpReaders(db, rootId, p.root.user_id);
+  const replies = yield db.prepare(`SELECT id, thread_id FROM messages WHERE thread_id IN (${tph})`).all(...tops);
+  const absorbedRoots = [...new Set(replies.map(r => r.thread_id))].sort((a, b) => a - b);
 
-  const run = db.transaction(() => {
-    const p = plan(db, { from, to, rootId, ids, isAdmin });
-    if (p.error) return p;
-    const tops = p.tops;
-    const tph = placeholders(tops.length);
-    const caughtUp = caughtUpReaders(db, rootId, p.root.user_id);
-    const replies = db.prepare(`SELECT id, thread_id FROM messages WHERE thread_id IN (${tph})`).all(...tops);
-    const absorbedRoots = [...new Set(replies.map(r => r.thread_id))].sort((a, b) => a - b);
+  yield db.prepare(`UPDATE messages SET reply_to = thread_id WHERE thread_id IN (${tph}) AND reply_to IS NULL`).run(...tops);
+  yield dropStrayBanners(db, tops, to.id);
+  yield db.prepare(`UPDATE messages SET thread_id = ?, channel_id = ? WHERE thread_id IN (${tph})`).run(rootId, to.id, ...tops);
+  yield db.prepare(`UPDATE messages SET thread_id = ?, channel_id = ? WHERE id IN (${tph})`).run(rootId, to.id, ...tops);
+  if (from.id !== to.id) {
+    yield db.prepare(`UPDATE pinned_messages SET channel_id = ? WHERE channel_id != ?
+      AND message_id IN (SELECT id FROM messages WHERE thread_id = ?)`).run(to.id, to.id, rootId);
+  }
+  // They are no longer threads or topics: nothing left to have read or muted.
+  yield db.prepare(`DELETE FROM thread_reads WHERE thread_id IN (${tph})`).run(...tops);
+  yield db.prepare(`DELETE FROM forum_topic_mutes WHERE topic_id IN (${tph})`).run(...tops);
+  yield* markCaughtUp(db, rootId, caughtUp);
 
-    db.prepare(`UPDATE messages SET reply_to = thread_id WHERE thread_id IN (${tph}) AND reply_to IS NULL`).run(...tops);
-    dropStrayBanners(db, tops, to.id);
-    db.prepare(`UPDATE messages SET thread_id = ?, channel_id = ? WHERE thread_id IN (${tph})`).run(rootId, to.id, ...tops);
-    db.prepare(`UPDATE messages SET thread_id = ?, channel_id = ? WHERE id IN (${tph})`).run(rootId, to.id, ...tops);
-    if (from.id !== to.id) {
-      db.prepare(`UPDATE pinned_messages SET channel_id = ? WHERE channel_id != ?
-        AND message_id IN (SELECT id FROM messages WHERE thread_id = ?)`).run(to.id, to.id, rootId);
-    }
-    // They are no longer threads or topics: nothing left to have read or muted.
-    db.prepare(`DELETE FROM thread_reads WHERE thread_id IN (${tph})`).run(...tops);
-    db.prepare(`DELETE FROM forum_topic_mutes WHERE topic_id IN (${tph})`).run(...tops);
-    markCaughtUp(db, rootId, caughtUp);
-
-    const moved = [...tops, ...replies.map(r => r.id)].sort((a, b) => a - b);
-    return { selected: [...tops].sort((a, b) => a - b), moved, absorbedRoots };
-  });
-  return run();
+  const moved = [...tops, ...replies.map(r => r.id)].sort((a, b) => a - b);
+  return { selected: [...tops].sort((a, b) => a - b), moved, absorbedRoots };
 }
 
-module.exports = { MAX_SELECTED, moveIntoThread, dropStrayBanners, landingRefusal, placeholders };
+function moveIntoThread(db, options) {
+  return db.transaction(() => runSync(moveIntoThreadSteps(db, options)))();
+}
+
+module.exports = { MAX_SELECTED, moveIntoThread, moveIntoThreadSteps, dropStrayBanners, landingRefusal, placeholders };

@@ -15,7 +15,7 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'haven-feed-index-'));
 process.env.HAVEN_DATA_DIR = DATA;
 const { initDatabase } = require('../src/database');
 const createReadPositions = require('../src/db/readPositions');
-const { deletableSql } = require('../src/protectedMessages');
+const { dueSql } = require('../src/burnAfterRead');
 const db = initDatabase();
 
 test.after(() => {
@@ -24,6 +24,7 @@ test.after(() => {
 });
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/socketHandlers/messages.js'), 'utf8');
+const sending = fs.readFileSync(path.join(__dirname, '..', 'src/socketHandlers/messageSending.js'), 'utf8');
 const plan = (sql, ...args) => db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map(r => r.detail).join(' | ');
 
 test('the index exists and covers a channel\'s top-level messages in the order shown', () => {
@@ -43,11 +44,13 @@ test('the newest page and scrolling back read the index and sort nothing', () =>
 });
 
 test('the three newest-first page reads in get-messages name the index', () => {
-  const handler = source.slice(source.indexOf("socket.on('get-messages'"), source.indexOf("socket.on('get-messages'") + 9000);
-  assert.equal((handler.match(/FROM messages m INDEXED BY idx_messages_channel_feed LEFT JOIN users u/g) || []).length, 3);
+  const handler = sending.slice(sending.indexOf("on('get-messages'"), sending.indexOf("on('get-messages'") + 6000);
+  assert.match(sending, /const feedIndex = pg \? '' : 'INDEXED BY idx_messages_channel_feed';/);
+  assert.match(handler, /FROM messages m \$\{index\} LEFT JOIN users u/);
+  assert.equal((handler.match(/page\(feedIndex, '[^']*', 'DESC'/g) || []).length, 3);
   // Catching up after a reconnect asks for the few messages past an id: the
   // id index is the right one there, so that read is left to the planner.
-  assert.match(handler, /FROM messages m LEFT JOIN users u ON m\.user_id = u\.id\s+WHERE m\.channel_id = \? AND m\.id > \? AND m\.thread_id IS NULL\s+ORDER BY m\.created_at ASC/);
+  assert.match(handler, /page\('', 'AND m\.id > \? AND m\.thread_id IS NULL', 'ASC', \[Math\.max\(after, floor\)\]/);
 });
 
 test('pages come back in time order, newest first, whatever order the rows were stored in', () => {
@@ -75,6 +78,5 @@ test('the channel list, mark all read and the burn sweep seek an index instead o
   assert.equal(await createReadPositions(db).markAllRead(902), 1);
   assert.equal(db.prepare('SELECT last_read_message_id AS n FROM read_positions WHERE user_id = 902 AND channel_id = ?').get(ids[0]).n, top);
   assert.match(plan(latest, ...ids), /CORRELATED SCALAR SUBQUERY/);
-  const sweep = source.match(/const expired = db\.prepare\(`([\s\S]*?)`\)\.all\(\);/)[1].replace("${protectedMessages.deletableSql('m')}", deletableSql('m'));
-  assert.match(plan(sweep), /SEARCH m USING INDEX idx_messages_burning/);
+  assert.match(plan(dueSql(db)), /SEARCH m USING INDEX idx_messages_burning/);
 });

@@ -80,4 +80,4 @@ function* changeRole(db, { tagId, roleId }) {
   return { ok: true, tag: { id: tag.id, name: tag.name, roleId } };
 }
 
-module.exports = { heldRoleIds, tagAccess, canUseTag, usableTagSql, setTagRole };
+module.exports = { heldRoleIds, heldRoleSteps, tagAccess, canUseTag, usableTagSql, setTagRole };

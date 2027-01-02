@@ -6,6 +6,8 @@
 // reply banner does. Only a message in the same channel can be named, which
 // keeps a quote from pointing anyone at a channel they cannot see.
 
+const { runSync } = require('./db/transactionSteps');
+
 function ensureTable(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS message_quotes (
@@ -17,21 +19,25 @@ function ensureTable(db) {
 
 // Stores the link when the quoted message is in the same channel and is not
 // set to disappear. Returns the quoted id, or null when nothing was stored.
-function record(db, { messageId, quoteOf, channelId }) {
+// Steps for either backend (src/db/transactionSteps.js).
+function* recordSteps(db, { messageId, quoteOf, channelId }) {
   if (!Number.isInteger(quoteOf) || quoteOf <= 0 || quoteOf === messageId) return null;
-  const quoted = db.prepare('SELECT channel_id, destruct_at FROM messages WHERE id = ?').get(quoteOf);
+  const quoted = yield db.prepare('SELECT channel_id, destruct_at FROM messages WHERE id = ?').get(quoteOf);
   if (!quoted || quoted.channel_id !== channelId || quoted.destruct_at) return null;
-  db.prepare('INSERT OR REPLACE INTO message_quotes (message_id, quote_of) VALUES (?, ?)').run(messageId, quoteOf);
+  yield db.prepare(`INSERT INTO message_quotes (message_id, quote_of) VALUES (?, ?)
+    ON CONFLICT (message_id) DO UPDATE SET quote_of = excluded.quote_of`).run(messageId, quoteOf);
   return quoteOf;
 }
+const record = (db, options) => runSync(recordSteps(db, options));
 
-function lookup(db, messageIds) {
+function* lookupSteps(db, messageIds) {
   const out = new Map();
   if (!messageIds || !messageIds.length) return out;
   const ph = messageIds.map(() => '?').join(',');
-  db.prepare(`SELECT message_id, quote_of FROM message_quotes WHERE message_id IN (${ph})`)
-    .all(...messageIds).forEach(r => out.set(r.message_id, r.quote_of));
+  (yield db.prepare(`SELECT message_id, quote_of FROM message_quotes WHERE message_id IN (${ph})`)
+    .all(...messageIds)).forEach(r => out.set(r.message_id, r.quote_of));
   return out;
 }
+const lookup = (db, messageIds) => runSync(lookupSteps(db, messageIds));
 
-module.exports = { ensureTable, record, lookup };
+module.exports = { ensureTable, record, recordSteps, lookup, lookupSteps };

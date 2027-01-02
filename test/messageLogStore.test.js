@@ -6,7 +6,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const Database = require('better-sqlite3');
+const { SqliteDatabase: Database } = require('../src/db/sqlite');
 
 const store = require('../src/messageLogStore');
 

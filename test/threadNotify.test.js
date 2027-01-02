@@ -116,8 +116,8 @@ test('replies are wired through the unread module and the server names followers
   const app = read('public/js/app.js');
   assert.match(app, /import ThreadUnreadMethods from '\.\/modules\/app-thread-unread\.js\?v=[0-9.]+';/);
   assert.match(app, /this\._setupThreadUnread\(\);/);
-  const msgs = read('src/socketHandlers/messages.js');
-  assert.match(msgs, /const followers = threadNotify\.followerIds\(db, parentId\);/);
+  const msgs = read('src/socketHandlers/messageThreads.js');
+  assert.match(msgs, /const followers = \(yield threadNotify\.followerIds\(tx, parentId, scope\(channel\)\)\)/);
   assert.match(msgs, /followerIds: followers,/);
   assert.match(msgs, /threadStartedFor: startedFor/);
   assert.match(read('public/js/modules/app-thread-unread.js'), /data\.threadStartedFor === this\.user\.id/);
