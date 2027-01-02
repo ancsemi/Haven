@@ -2,7 +2,6 @@
 
 // Explicit migration preview: these handlers use PostgreSQL only. The full
 // SQLite socket runtime keeps its existing atomic write paths and workers.
-const path = require('path');
 const { verifyTokenAsync, generateTokenAsync, generateChannelCode } = require('../auth');
 const createPermissions = require('./asyncPermissions');
 const createChannelLists = require('./channelList');
@@ -51,8 +50,7 @@ const registerTags = require('./tags');
 const registerPolls = require('./polls');
 const registerMessageMarks = require('./messageMarks');
 const { decoratePolls } = registerPolls;
-const { NEVER_SENT_SETTINGS, ADMIN_ONLY_SETTINGS, createSettingEffects } = require('./settingEffects');
-const { compatibleThemeFiles, validatedThemeDefault } = require('../themeMetadata');
+const { createSettingEffects } = require('./settingEffects');
 const writeAudit = require('../db/postgres/audit');
 const { sweepExpiredChannels } = require('../db/channelDeletion');
 const { notifyExpiry } = require('./channelManagement');
@@ -66,8 +64,8 @@ const registerModerationReview = require('./moderationReview');
 const { timeoutNotices } = require('../staffTimeoutNotice');
 const createReadPositions = require('../db/readPositions');
 const registerCalendar = require('./calendar');
+const registerChannelPresence = require('./channelPresence');
 const automod = require('../automod');
-const THEMES_DIR = path.join(__dirname, '..', '..', 'themes');
 
 function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPolicyChange = () => {} } = {}) {
   const permissions = createPermissions(db);
@@ -104,6 +102,26 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
   const groupState = { groupInviteLog: new Map() };
   const viewers = new Map();
   const nsfwMarks = { io, db, logAudit, roomAudience, nsfwChanges: new Map() };
+  // What opening channels and the member lists do here (channelPresence.js).
+  const channelPresence = {
+    io, db, postingChecks: posting.postingChecks, statusChanges: presence.statusChanges,
+    presence: {
+      channelList(socket) {
+        listSubscribers.add(socket);
+        return sendChannelList(socket, socket.user.isAdmin);
+      },
+      async enter(socket, code) {
+        const previous = socket.currentChannel;
+        socket.currentChannel = code;
+        socket.join('channel:' + code);
+        viewers.set(socket.id, code);
+        if (previous && previous !== code) await presence.emitMembers(previous);
+        await presence.emitMembers(code);
+      },
+      show: code => presence.emitMembers(code),
+      statusChanged: userId => refreshAccount(userId),
+    },
+  };
   const scheduleSweep = registerScheduledMessages.startScheduleSweep({ io, db, roomAudience, postingChecks: posting.postingChecks });
   // Snapshot recipients while the room and its grants still exist. A stale
   // Socket.IO subscription alone does not grant access to forum or timer events.
@@ -246,7 +264,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     return limited;
   }
   const moderation = { io, db, timeoutChanges: new Map(), notifyStaffOfTimeout };
-  const settings = async () => Object.fromEntries((await db.prepare('SELECT key, value FROM server_settings').all()).map(row => [row.key, row.value]));
   io.use(async (socket, next) => {
     try {
       if (isIpBanned(socket.handshake.address)) return next(new Error('Your IP has been banned from this server'));
@@ -378,52 +395,11 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
       else socket.emit('error-msg', error);
     });
 
-    on('get-channels', async () => {
-      listSubscribers.add(socket);
-      await sendChannelList(socket, socket.user.isAdmin);
-    });
-    on('get-server-settings', async () => {
-      const saved = await settings();
-      const visible = {};
-      for (const [key, value] of Object.entries(saved)) {
-        if (!NEVER_SENT_SETTINGS.has(key) && (!ADMIN_ONLY_SETTINGS.has(key) || socket.user.isAdmin)) visible[key] = value;
-      }
-      let published = [];
-      try { published = JSON.parse(saved.published_themes || '[]'); } catch { /* no published files */ }
-      const files = compatibleThemeFiles(THEMES_DIR, published);
-      visible.published_themes = JSON.stringify(files);
-      visible.default_theme = validatedThemeDefault(THEMES_DIR, saved.default_theme || '', files);
-      visible.server_name_effective = saved.server_name || (process.env.SERVER_NAME || '').trim();
-      visible.max_upload_mb_effective = String(await permissions.getUserUploadMb(socket.user.id));
-      visible.gif_search_available = 'false'; // external integrations are outside this preview
-      socket.emit('server-settings', visible, {});
-    });
+    registerChannelPresence(socket, channelPresence, on);
     on('get-voice-counts', async () => {
       const channels = await db.prepare('SELECT c.id, c.code, c.role_gate FROM channels c JOIN channel_members cm ON cm.channel_id = c.id WHERE cm.user_id = ?').all(socket.user.id);
       for (const ch of channels) if (socket.user.isAdmin || await permissions.roleGateAllows(socket.user.id, ch)) socket.emit('voice-count-update', { code: ch.code, count: 0, users: [] });
     });
-    on('enter-channel', async data => {
-      const ch = await accessible(socket, data?.code);
-      if (ch.is_group) throw new Error('This channel type is not available on this server yet');
-      const previous = socket.currentChannel;
-      socket.currentChannel = ch.code;
-      socket.join('channel:' + ch.code);
-      viewers.set(socket.id, ch.code);
-      if (previous && previous !== ch.code) await presence.emitMembers(previous);
-      await presence.emitMembers(ch.code);
-    });
-    on('request-online-users', async data => {
-      const ch = await accessible(socket, data?.code);
-      socket.join('channel:' + ch.code);
-      await presence.emitMembers(ch.code);
-    });
-    on('get-channel-members', async data => {
-      const ch = await accessible(socket, data?.code);
-      const rows = await channelMembers(db, ch, permissions);
-      const members = rows.map(({ id, username, loginName, birthday }) => ({ id, username, loginName, birthday }));
-      socket.emit('channel-members', { channelCode: ch.code, members });
-    });
-    on('set-status', data => presence.setStatus(socket, data));
     on('start-dm', data => posting.startDm(socket, data));
     on('send-message', data => posting.send(socket, data));
     on('get-channel-threads', data => threads.list(socket, data));
@@ -540,7 +516,7 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
     registerDmReceipts(socket, { io, db }, on);
     // Cosmetic presence pings do not write anything until their full feature
     // paths are migrated. They still go through session/rate checks.
-    for (const event of ['visibility-change','get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
+    for (const event of ['get-my-badges','get-user-badges','get-game-activity','user-active']) on(event, async () => {});
     socket.on('disconnect', () => {
       listSubscribers.delete(socket);
       const code = viewers.get(socket.id);
@@ -594,7 +570,6 @@ function setupPostgresPreview(io, db, { isIpBanned = () => false, onReferrerPoli
 // Reads the browser issues on every connection, for features that are not in
 // the preview: they answer that nothing is connected.
 function registerBootstrapReads(socket, on) {
-  on('ping-check', async () => socket.emit('pong-check'));
   on('get-listening', async () => socket.emit('listening-state', { token: null }));
   on('get-connections', async () => socket.emit('connections', {
     connections: [], available: { steam: false, spotify: false, lastfm: false },

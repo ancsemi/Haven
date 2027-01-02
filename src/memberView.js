@@ -110,20 +110,9 @@ function createMemberView({ db, userHasPermission, roleGateAllows }) {
   }
   function setHiding(on) { hiding = !!on; }
 
-  function isStaff(user) {
-    return !!user.isAdmin || STAFF_PERMS.some(p => userHasPermission(user.id, p));
-  }
-
   /** May this person see who is in this channel? Fails closed. */
   function canViewChannelMembers(user, channelId) {
-    if (!user) return false;
-    if (!hidingOn()) return true;
-    try {
-      return !!user.isAdmin || userHasPermission(user.id, 'view_channel_members', channelId) || isStaff(user);
-    } catch (err) {
-      console.warn('[members] could not check who may see the member list, hiding it:', err.message);
-      return false;
-    }
+    return runSync(seesChannelMembers(db, { userHasPermission }, user, channelId, hidingOn()));
   }
 
   /** The same answer for a connection's member list updates, which ask on
