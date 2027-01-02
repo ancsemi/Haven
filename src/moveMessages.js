@@ -59,56 +59,59 @@ const { runSync } = require('./db/transactionSteps');
 //   moved   the selected top-level ids, which leave the source feed
 //   brought replies that came along in the threads of those messages
 //   kept    selected replies that stayed in their thread
-function moveToChannel(db, { from, to, messageIds, isAdmin = false }) {
+// Steps (src/db/transactionSteps.js) inside the caller's transaction, on
+// either backend; moveToChannel is SQLite's, in a transaction of its own.
+function* moveToChannelSteps(db, { from, to, messageIds, isAdmin = false }) {
   const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(id => Number.isInteger(id) && id > 0))];
+  if (!from || !to) return { error: 'Channel not found' };
+  if (from.id === to.id) return { error: 'Invalid channels' };
+  if (from.is_dm || to.is_dm) return { error: 'Cannot move messages to or from DMs' };
+  const blog = (yield* forumBlog.blogMode(db, from.id)).on || (yield* forumBlog.blogMode(db, to.id)).on;
+  if (blog && !(from.is_forum && to.is_forum)) return { error: 'Messages cannot be moved into or out of a blog forum' };
+  if (ids.length === 0 || ids.length > MAX_SELECTED) return { error: `Select between 1 and ${MAX_SELECTED} messages` };
 
-  const run = db.transaction(() => {
-    if (!from || !to) return { error: 'Channel not found' };
-    if (from.id === to.id) return { error: 'Invalid channels' };
-    if (from.is_dm || to.is_dm) return { error: 'Cannot move messages to or from DMs' };
-    const blog = forumBlog.blogOn(db, from.id) || forumBlog.blogOn(db, to.id);
-    if (blog && !(from.is_forum && to.is_forum)) return { error: 'Messages cannot be moved into or out of a blog forum' };
-    if (ids.length === 0 || ids.length > MAX_SELECTED) return { error: `Select between 1 and ${MAX_SELECTED} messages` };
+  // Locked, so a second move of the same messages waits for this one.
+  const rows = yield db.prepare(`SELECT id, thread_id FROM messages WHERE id IN (${placeholders(ids.length)}) AND channel_id = ?
+    ORDER BY id${db.sql.lock('noKeyUpdate')}`).all(...ids, from.id);
+  if (rows.length !== ids.length) return { error: 'Some messages were not found in the source channel' };
 
-    const rows = db.prepare(`SELECT id, thread_id FROM messages WHERE id IN (${placeholders(ids.length)}) AND channel_id = ?`)
-      .all(...ids, from.id);
-    if (rows.length !== ids.length) return { error: 'Some messages were not found in the source channel' };
+  const selected = new Set(ids);
+  const tops = [];
+  const kept = [];
+  for (const r of rows) {
+    if (!r.thread_id) tops.push(r.id);
+    else if (!selected.has(r.thread_id)) kept.push(r.id);
+    // else: it moves with its root
+  }
+  if (tops.length === 0) return { error: 'Those messages are replies in a thread that is staying put' };
+  if (blog && kept.length) return { error: 'In a blog forum only whole topics can be moved' };
+  tops.sort((a, b) => a - b);
+  kept.sort((a, b) => a - b);
 
-    const selected = new Set(ids);
-    const tops = [];
-    const kept = [];
-    for (const r of rows) {
-      if (!r.thread_id) tops.push(r.id);
-      else if (!selected.has(r.thread_id)) kept.push(r.id);
-      // else: it moves with its root
-    }
-    if (tops.length === 0) return { error: 'Those messages are replies in a thread that is staying put' };
-    if (blog && kept.length) return { error: 'In a blog forum only whole topics can be moved' };
-    tops.sort((a, b) => a - b);
-    kept.sort((a, b) => a - b);
+  const tph = placeholders(tops.length);
+  const moving = `SELECT id FROM messages WHERE id IN (${tph}) OR thread_id IN (${tph})`;
+  if (yield db.prepare(`SELECT 1 FROM role_menus WHERE message_id IN (${moving}) LIMIT 1`).get(...tops, ...tops)) {
+    return { error: 'Role menus cannot be moved to another channel' };
+  }
+  if (yield db.prepare(`SELECT 1 FROM ferry_forum_threads WHERE topic_message_id IN (${tph}) LIMIT 1`).get(...tops)) {
+    return { error: 'A topic linked to a Discord post cannot be moved to another channel' };
+  }
+  const landing = yield* landingRefusal(db, to, tops, isAdmin);
+  if (landing) return { error: landing };
+  const brought = (yield db.prepare(`SELECT id FROM messages WHERE thread_id IN (${tph}) ORDER BY id`).all(...tops)).map(r => r.id);
 
-    const tph = placeholders(tops.length);
-    const moving = `SELECT id FROM messages WHERE id IN (${tph}) OR thread_id IN (${tph})`;
-    if (db.prepare(`SELECT 1 FROM role_menus WHERE message_id IN (${moving}) LIMIT 1`).get(...tops, ...tops)) {
-      return { error: 'Role menus cannot be moved to another channel' };
-    }
-    if (db.prepare(`SELECT 1 FROM ferry_forum_threads WHERE topic_message_id IN (${tph}) LIMIT 1`).get(...tops)) {
-      return { error: 'A topic linked to a Discord post cannot be moved to another channel' };
-    }
-    const landing = landingRefusal(db, to, tops, isAdmin);
-    if (landing) return { error: landing };
-    const brought = db.prepare(`SELECT id FROM messages WHERE thread_id IN (${tph}) ORDER BY id`).all(...tops).map(r => r.id);
+  yield dropStrayBanners(db, tops, to.id);
+  yield db.prepare(`UPDATE messages SET channel_id = ? WHERE id IN (${tph}) OR thread_id IN (${tph})`).run(to.id, ...tops, ...tops);
+  yield db.prepare(`UPDATE pinned_messages SET channel_id = ? WHERE channel_id != ?
+    AND message_id IN (${moving})`)
+    .run(to.id, to.id, ...tops, ...tops);
+  yield* keepForumTags(db, to.id, tops);
 
-    dropStrayBanners(db, tops, to.id);
-    db.prepare(`UPDATE messages SET channel_id = ? WHERE id IN (${tph}) OR thread_id IN (${tph})`).run(to.id, ...tops, ...tops);
-    db.prepare(`UPDATE pinned_messages SET channel_id = ? WHERE channel_id != ?
-      AND message_id IN (${moving})`)
-      .run(to.id, to.id, ...tops, ...tops);
-    runSync(keepForumTags(db, to.id, tops));
+  return { moved: tops, brought, kept };
+}
 
-    return { moved: tops, brought, kept };
-  });
-  return run();
+function moveToChannel(db, options) {
+  return db.transaction(() => runSync(moveToChannelSteps(db, options)))();
 }
 
 // A topic moved into a forum takes on that forum's setup (#5809): it keeps
@@ -136,4 +139,4 @@ function* keepForumTags(db, channelId, topIds) {
   }
 }
 
-module.exports = { moveToChannel, keepForumTags };
+module.exports = { moveToChannel, moveToChannelSteps, keepForumTags };

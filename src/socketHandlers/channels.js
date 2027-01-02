@@ -1,12 +1,10 @@
-// ── Channel CRUD, sub-channels, settings, reordering, categories, DMs ──
+// ── Channel CRUD, sub-channels, settings, reordering, categories ──
 
-const { isInt, NEW_DMS_PER_HOUR } = require('./helpers');
 const { reachableChannel, closedChannel } = require('./channelAccess');
 const registerChannelStructure = require('./channelStructure');
 const registerChannelMembership = require('./channelMembership');
 const registerChannelSettings = require('./channelSettings');
 const registerChannelFunctions = require('./channelFunctions');
-const directMessages = require('../db/directMessages');
 
 module.exports = function register(socket, ctx) {
   const {
@@ -20,9 +18,6 @@ module.exports = function register(socket, ctx) {
   // call time. Read once above, it was always undefined: the auto-role loops
   // threw after the first role and the rest were never granted.
   const applyRoleChannelAccess = (...args) => (typeof ctx.applyRoleChannelAccess === 'function' ? ctx.applyRoleChannelAccess(...args) : undefined);
-  const { refuseYoungAccount } = require('./postingWait')(socket, ctx);
-  // New one to one conversations per hour: NEW_DMS_PER_HOUR (helpers.js).
-  // Existing conversations are not counted.
   const { voiceUsers, activeMusic, musicQueues } = state;
   const _audit = (typeof logAudit === 'function') ? logAudit : () => {};
   // One entry per changed channel setting: which setting, and what it is now.
@@ -289,75 +284,6 @@ module.exports = function register(socket, ctx) {
     } catch (err) {
       console.warn(`[ChannelRotation] Manual rotation failed for channel ${channelId}:`, err.message);
       socket.emit('error-msg', 'Channel code rotation failed. Please try again.');
-    }
-  });
-
-  // ── Direct Messages ─────────────────────────────────────
-  socket.on('start-dm', (data) => {
-    if (!data || typeof data !== 'object') return;
-    // (#5381) Guests have no E2E key (no password → no PBKDF2-derived
-    // wrap key), so DMs would be unencryptable. The DM tab is hidden in
-    // the guest UI; this is the server-side enforcement.
-    if (socket.user.isGuest) {
-      return socket.emit('error-msg', 'Guests cannot send direct messages');
-    }
-    const targetId = isInt(data.targetUserId) ? data.targetUserId : null;
-    if (!targetId) return;
-    const isSelfDm = targetId === socket.user.id;
-    const target = directMessages.target(db, targetId);
-    if (!target) return socket.emit('error-msg', 'User not found');
-    const existingDm = directMessages.existing(db, socket.user.id, targetId);
-    if (existingDm) {
-      socket.emit('dm-opened', {
-        id: existingDm.id, code: existingDm.code, name: existingDm.name,
-        is_dm: 1, is_self_dm: isSelfDm ? 1 : 0,
-        dm_target: { id: target.id, username: target.username }
-      });
-      return;
-    }
-    if (!isSelfDm) {
-      if (refuseYoungAccount(null)) return;
-      // Someone who may not see the server's members cannot open a new
-      // conversation with one of them (#5931). A conversation that already
-      // exists was answered above.
-      if (!ctx.memberView.canSeeMember(socket.user, targetId)) {
-        return socket.emit('error-msg', 'You cannot message this person yet.');
-      }
-      if (!socket.user.isAdmin) {
-        let started;
-        try {
-          started = directMessages.recentCount(db, socket.user.id).n;
-        } catch (err) {
-          console.warn('[dm] could not count new conversations, refusing:', err.message);
-          return socket.emit('error-msg', 'Could not start the conversation. Try again in a moment.');
-        }
-        if (started >= NEW_DMS_PER_HOUR) {
-          return socket.emit('error-msg', 'You have started a lot of new conversations in the last hour. Try again later.');
-        }
-      }
-    }
-    const code = generateUniqueSharedCode();
-    try {
-      const result = directMessages.create(db, code, socket.user.id, isSelfDm);
-      const channelId = result.lastInsertRowid;
-      directMessages.join(db, channelId, socket.user.id);
-      // Self-DMs only have one member; PRIMARY KEY prevents duplicate insert.
-      if (!isSelfDm) {
-        directMessages.join(db, channelId, targetId);
-      }
-      socket.join(`channel:${code}`);
-      socket.emit('dm-opened', { id: channelId, code, name: 'DM', is_dm: 1, is_self_dm: isSelfDm ? 1 : 0, dm_target: { id: target.id, username: target.username } });
-      if (!isSelfDm) {
-        for (const [, s] of io.of('/').sockets) {
-          if (s.user && s.user.id === targetId) {
-            s.join(`channel:${code}`);
-            s.emit('dm-opened', { id: channelId, code, name: 'DM', is_dm: 1, dm_target: { id: socket.user.id, username: socket.user.displayName } });
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Start DM error:', err);
-      socket.emit('error-msg', 'Failed to create DM');
     }
   });
 };

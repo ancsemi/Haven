@@ -26,31 +26,34 @@
 
 const forumBlog = require('./forumBlog');
 const { MAX_SELECTED, placeholders } = require('./moveToThread');
+const { runSync } = require('./db/transactionSteps');
 
 // `channel` is a channels row, rootId the message the thread hangs from.
 // Returns { error } or { moved }: the reply ids now in the channel feed.
-function moveOutOfThread(db, { channel, rootId, messageIds }) {
+// Steps inside the caller's transaction, on either backend; moveOutOfThread
+// is SQLite's, in a transaction of its own.
+function* moveOutOfThreadSteps(db, { channel, rootId, messageIds }) {
   const ids = [...new Set((Array.isArray(messageIds) ? messageIds : []).filter(id => Number.isInteger(id) && id > 0))];
   if (!Number.isInteger(rootId) || rootId <= 0) return { error: 'Invalid message' };
+  if (!channel) return { error: 'Channel not found' };
+  if (channel.is_dm) return { error: 'Cannot move messages to or from DMs' };
+  if ((yield* forumBlog.blogMode(db, channel.id)).on) return { error: 'Replies cannot be taken out of a post in a blog forum' };
+  if (ids.length === 0 || ids.length > MAX_SELECTED) return { error: `Select between 1 and ${MAX_SELECTED} messages` };
+  if (ids.includes(rootId)) return { error: 'The message a thread starts from is already in the channel' };
 
-  const run = db.transaction(() => {
-    if (!channel) return { error: 'Channel not found' };
-    if (channel.is_dm) return { error: 'Cannot move messages to or from DMs' };
-    if (forumBlog.blogOn(db, channel.id)) return { error: 'Replies cannot be taken out of a post in a blog forum' };
-    if (ids.length === 0 || ids.length > MAX_SELECTED) return { error: `Select between 1 and ${MAX_SELECTED} messages` };
-    if (ids.includes(rootId)) return { error: 'The message a thread starts from is already in the channel' };
+  const root = yield db.prepare('SELECT id, channel_id, thread_id FROM messages WHERE id = ?' + db.sql.lock('noKeyUpdate')).get(rootId);
+  if (!root || root.channel_id !== channel.id || root.thread_id) return { error: 'That thread no longer exists' };
 
-    const root = db.prepare('SELECT id, channel_id, thread_id FROM messages WHERE id = ?').get(rootId);
-    if (!root || root.channel_id !== channel.id || root.thread_id) return { error: 'That thread no longer exists' };
+  const rows = yield db.prepare(`SELECT id FROM messages WHERE id IN (${placeholders(ids.length)}) AND channel_id = ? AND thread_id = ?
+    ORDER BY id${db.sql.lock('noKeyUpdate')}`).all(...ids, channel.id, rootId);
+  if (rows.length !== ids.length) return { error: 'Some selected messages are no longer replies in this thread' };
 
-    const rows = db.prepare(`SELECT id FROM messages WHERE id IN (${placeholders(ids.length)}) AND channel_id = ? AND thread_id = ?`)
-      .all(...ids, channel.id, rootId);
-    if (rows.length !== ids.length) return { error: 'Some selected messages are no longer replies in this thread' };
-
-    db.prepare(`UPDATE messages SET thread_id = NULL WHERE id IN (${placeholders(ids.length)})`).run(...ids);
-    return { moved: [...ids].sort((a, b) => a - b) };
-  });
-  return run();
+  yield db.prepare(`UPDATE messages SET thread_id = NULL WHERE id IN (${placeholders(ids.length)})`).run(...ids);
+  return { moved: [...ids].sort((a, b) => a - b) };
 }
 
-module.exports = { moveOutOfThread };
+function moveOutOfThread(db, options) {
+  return db.transaction(() => runSync(moveOutOfThreadSteps(db, options)))();
+}
+
+module.exports = { moveOutOfThread, moveOutOfThreadSteps };

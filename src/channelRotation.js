@@ -261,5 +261,6 @@ module.exports = {
   persistChannelCodeRotation,
   rotateCode,
   rotateLiveChannelState,
+  uniqueCodeSteps,
   schedulePendingVoiceLeave
 };
