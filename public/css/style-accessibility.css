@@ -244,8 +244,8 @@ html.lite-mode :is(.lp-image, .lp-avatar, .lp-play, .link-preview-gallery) {
 :root[data-large-targets="on"] .msg-toolbar button { width: 2.5rem !important; height: 2.5rem !important; }
 :root[data-large-targets="on"] .msg-toolbar button svg { width: 1.125rem !important; height: 1.125rem !important; }
 :root[data-large-targets="on"] .thread-msg-toolbar button { width: 2.25rem !important; height: 2.25rem !important; font-size: 0.9375rem !important; }
-/* Phones already size the message box buttons for touch, and a row of
-   bigger ones there would push the text box off the screen. */
+/* Phones already size the message box buttons for touch, and bigger ones
+   there would take a second row away from the messages. */
 @media (min-width: 481px) {
   :root[data-large-targets="on"] :is(.input-actions-box > button, .btn-composer-plus) { min-width: 2.75rem !important; min-height: 2.75rem !important; }
   :root[data-large-targets="on"] .btn-send { width: 3rem !important; height: 3rem !important; }
